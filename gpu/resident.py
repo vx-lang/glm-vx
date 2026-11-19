@@ -491,6 +491,8 @@ class ResidentGLM:
                 graph.close()
             if getattr(self, '_tp_peers', None) is not None:
                 self._tp_peers.close()
+            for peers in self.__dict__.get('_tp_peers_many', {}).values():
+                peers.close()
             for matmul in getattr(self, '_lt_matmuls', {}).values():
                 matmul.close()
             if getattr(self, '_lt', None) is not None:
@@ -2223,6 +2225,7 @@ class ResidentGLM:
         embeddings = np.zeros((MANY_TOKENS, hidden), np.float32)
         for i, token in enumerate(tokens):
             embeddings[i] = m._embedding(token)
+        self._many_peers(count)
         if self.graph:
             steps = np.zeros((MANY_TOKENS, self._many_block), np.float32)
             for i in range(count):
@@ -2298,20 +2301,60 @@ class ResidentGLM:
                     self._rmsnorm(self._many_row(x, i), self._weight(prefix + '.input_layernorm.weight'),
                                   self._many_row(norm, i), m.eps)
                 attended = self._attention_many(layer, norm, start, count, layer > 0, counts)
-                for i in range(count):  # under TP each row's sum over the ranks, as _attention's (forward()'s bits)
-                    self._tp_sum(self._many_row(attended, i))
+                self._tp_sum_rows(attended, count)  # under TP each row's sum over the ranks: forward()'s bits
                 for i in range(count):
                     self._add(self._many_row(x_next, i), self._many_row(x, i), self._many_row(attended, i), hidden)
                     self._rmsnorm(self._many_row(x_next, i), self._weight(prefix + '.post_attention_layernorm.weight'),
                                   self._many_row(norm, i), m.eps)
                 ffn = self._feed_forward_many(layer, norm, count)
-                for i in range(count):
-                    self._tp_sum(self._many_row(ffn, i))
+                self._tp_sum_rows(ffn, count)
                 for i in range(count):
                     self._add(self._many_row(x, i), self._many_row(x_next, i), self._many_row(ffn, i), hidden)
         finally:
             self.selected = selected
         self.selected_count = counts[-1]
+
+    def _tp_sum_rows(self, matrix, count):
+        """_tp_sum of rows 0 .. count - 1 of a [MANY_TOKENS, hidden] matrix in one all-reduce, not one a row (#63,
+        item 8: a verify step's sums cost one call's latency each). Each element is summed over the ranks in rank
+        order whatever the length, so every row has _tp_sum's bits. The one-shot sum needs a PeerSum of count rows
+        (_many_peers, made before a graph capture); without one, a row at a time."""
+        if self.tp is None:
+            return
+        if count == 1:
+            return self._tp_sum(self._many_row(matrix, 0))
+        n = count * self.hidden
+        flat = matrix.view((n,))
+        if self._tp_peers is not None:
+            peers = self.__dict__.get('_tp_peers_many', {}).get(count)
+            if peers is None:
+                for i in range(count):
+                    self._tp_sum(self._many_row(matrix, i))
+                return
+            self._spawn('tp_all_reduce', **peers.arguments(flat))
+            return
+        ranks = self.tp.size
+        gathered = self._many('tp_gathered', ranks * self.hidden).view((ranks * n,))
+        self.tp.collective.all_gather(flat, gathered, stream=self.stream)
+        self.launches['tp_all_gather'] = self.launches.get('tp_all_gather', 0) + 1
+        if self.spawn_built('sum_ranks'):
+            self._spawn('sum_ranks', out=flat, gathered=gathered, ranks=ranks, n=n)
+            return
+        rows = [gathered.view((n,), offset=r * n * 4) for r in range(ranks)]
+        self._add(flat, rows[0], rows[1], n)
+        for row in rows[2:]:
+            self._add(flat, flat, row, n)
+
+    def _many_peers(self, count):
+        """With the one-shot sum, the PeerSum _tp_sum_rows takes for count rows, made on first use: every rank
+        reaches it at the same forward_many (SPMD), before any graph capture (it exchanges IPC handles)."""
+        if self.tp is None or self._tp_peers is None or count < 2:
+            return
+        peers = self.__dict__.setdefault('_tp_peers_many', {})
+        if count not in peers:
+            from .tp import PeerSum, handles_by_collective
+            peers[count] = PeerSum(self.ctx, self.tp.rank, self.tp.size, count * self.hidden,
+                                   handles_by_collective(self.tp.collective, self.ctx, self.stream))
 
     def _many(self, name, width):
         """A [MANY_TOKENS, width] scratch matrix of forward_many, allocated on first use."""
@@ -3219,9 +3262,13 @@ class ResidentSequenceModel:
         """The next tokens of a greedy request after token_id (the last one emitted), at most budget: the MTP
         speculator's accepted drafts and the model's own next token (gpu/speculative.Speculator)."""
         self._check(cache)
+        tell = getattr(self.resident, 'speculative', None)  # tp_serve.Lockstep: the followers take the same step
+        if callable(tell):
+            tell(int(token_id), int(budget))
         if self._spec is None:
             from .speculative import Speculator
-            self._spec = Speculator(self.resident, draft_tokens=self.mtp_drafts)
+            local = getattr(self.resident, 'resident', self.resident)  # this rank's ResidentGLM under a Lockstep
+            self._spec = Speculator(local, draft_tokens=self.mtp_drafts)
             self._spec.begin(self._spec_tokens, self._spec_hiddens)
         return self._spec.step(int(token_id), int(budget))
 

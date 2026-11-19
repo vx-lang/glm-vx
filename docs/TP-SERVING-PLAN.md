@@ -489,6 +489,29 @@ TP.
 Peers could take a multi-row MoE kernel (2-4 tokens' experts in one launch, a shared expert read once) and
 multi-query mla_tc_at (k + 1 queries a launch).
 
+**Status (2026-11-19 night, CPU emulator only; nothing measured on a GPU yet).**
+- Step 1 done (177727b): gpu/tp.py's rules shard model.layers.78 like a MoE layer; eh_proj is replicated.
+- Step 2 is done another way. forward_many (the decode kernels a row at a time, not prefill_chunk) runs under TP:
+  per-row all-reduces, and argmax_pair per row with one all-gather of the pairs. lm_head is read once a verify step
+  with bf16_matvec4_rows (ed9d2c0). Two emulated ranks give greedy decoding's tokens with 1 and 3 drafts a step.
+- Step 5 done (c046fc5 and later). gpu/speculative.Speculator takes a step at a time.
+  - `ResidentGLM(mtp=True, mtp_drafts=K)` makes ResidentSequenceModel serve greedy requests through it. It keeps
+    the prompt's hidden states from prefill_token or prefill_chunk.
+  - The scheduler emits each step's tokens with the stop and length checks.
+  - Under TP, rank 0 sends `V token budget`, and each follower (tp_serve.replay) runs its own Speculator over the
+    same prompt state.
+  - Serve with `--tp-option mtp=true --tp-option mtp_drafts=3`.
+- Steps 3 (the cheap 2-4 row step: graphs, multi-row MoE) and 4 (device-side accept) are not done.
+  - With graph=True, forward_many and mtp_step are graphs of their own: one per token count, and one per
+    reuse_selection.
+  - The host still reads the verified tokens before each draft. Step 4 removes that wait.
+  - The routed experts still run a row at a time. Step 3 is to read them once.
+  - A verify step sums all its rows over the ranks in one all-reduce per sum point (`_tp_sum_rows`), not one per
+    row: 2 a layer, as decode. Bits are per-row _tp_sum's (rank-order sums per element).
+    - Checked on two emulated ranks with the all-gather sum.
+    - The one-shot (PeerSum) form, with one PeerSum per row count, is checked only on a GPU (tp_real --mtp).
+  - The first GPU run (validation/tp_real --mtp K) will show what this costs.
+
 ### 9. Decode ideas from Xingyu Dang's megakernel post (vx-7e's summary, 2026-11-19; not filed as issues yet)
 
 Source: https://dangxingyu.github.io/megakernel/ (repo github.com/dangxingyu/megakernel-zoo). Per vx-7e's summary:
