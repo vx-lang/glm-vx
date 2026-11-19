@@ -296,3 +296,31 @@ def test_the_speculator_a_step_at_a_time_is_generate(model, k):
         assert spec.stats.drafted > 0
     finally:
         resident.close()
+
+
+@pytest.mark.parametrize('rows', [0, 3])
+def test_the_sequence_model_serves_greedy_requests_speculatively(model, rows):
+    # ResidentGLM(mtp_drafts=2): ResidentSequenceModel keeps the prompt's hidden states (prefill_token, or
+    # prefill_chunk's rows with prefill_rows), then speculative_tokens decodes; the tokens are greedy decoding's.
+    from gpu.resident import ResidentSequenceModel
+    plain = resident_of(model)
+    try:
+        want = speculative.greedy(plain, PROMPT, 9)
+    finally:
+        plain.close()
+    resident = resident_of(model, mtp_drafts=2, prefill_rows=rows)
+    try:
+        sequence = ResidentSequenceModel(model, resident)
+        assert callable(getattr(sequence, 'speculative_tokens', None)) and not sequence.greedy_ahead
+        cache = sequence.new_cache()
+        if rows:
+            sequence.prefill_tokens(PROMPT[:-1], cache)
+        else:
+            for t in PROMPT[:-1]:
+                sequence.prefill_token(t, cache)
+        out = [sequence.forward_greedy(PROMPT[-1], cache)]
+        while len(out) < 9:
+            out += sequence.speculative_tokens(out[-1], cache, 9 - len(out))
+        assert out == want
+    finally:
+        resident.close()

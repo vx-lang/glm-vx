@@ -213,7 +213,7 @@ class ResidentGLM:
                  topk='auto', long_topk='position', mla_kernel='decode', matvec_kernels='hand', mtp=False,
                  norm_block=256, fuse_glue=True, index_kernel='mma',
                  topk_blocks_from=65536, topk_bitmap=False, fold_shared=False, fuse_router=False, moe_down2=False, moe_mma=False, fuse_mla_q=False,
-                 device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens',
+                 device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens', mtp_drafts=0,
                  fuse_tp_norm=0, tp=None):
         if getattr(model, 'packed_weights', False):
             raise NotImplementedError('ResidentGLM supports expanded float32 weights only')
@@ -300,6 +300,11 @@ class ResidentGLM:
         if prefill_attention not in ('tokens', 'mha', 'mha_tc', 'mla_tc'):
             raise ValueError("prefill_attention must be 'tokens', 'mha', 'mha_tc' or 'mla_tc'")
         self.prefill_attention = prefill_attention
+        # mtp_drafts (#63, item 8): with mtp=True, ResidentSequenceModel serves greedy requests by MTP speculative
+        # decoding with this many drafts a step (gpu/speculative.Speculator); 0 decodes a token a step.
+        if type(mtp_drafts) is not int or not 0 <= mtp_drafts < MANY_TOKENS or (mtp_drafts and not mtp):
+            raise ValueError(f'mtp_drafts must be 0, or 1 to {MANY_TOKENS - 1} with mtp=True')
+        self.mtp_drafts = mtp_drafts
         if topk not in ('auto', 'sort', 'radix'):
             raise ValueError("topk must be 'auto', 'sort' or 'radix'")
         self._topk_choice = topk
@@ -2081,6 +2086,20 @@ class ResidentGLM:
         if self.device_topk:
             self._topk_kernel()
 
+    def final_hidden(self):
+        """The final hidden state after model.norm of the last token forward() took (MTP's input), downloaded: for a
+        forward(logits=False), which skips the norm."""
+        self._rmsnorm(self.x, self._weight('model.norm.weight'), self.norm, self.model.eps)
+        return np.frombuffer(self.norm.download(), dtype=np.float32).copy()
+
+    def prefill_hiddens(self, count):
+        """The final hidden states after model.norm of the last prefill_chunk's count tokens, downloaded, one array a
+        token (MTP's inputs for the prompt)."""
+        rows = self._prefill_rows('hidden_norm', self.hidden)
+        self._rmsnorm_rows(self._prefill_rows('x', self.hidden), self._weight('model.norm.weight'), rows, count, self.model.eps)
+        out = np.frombuffer(rows.view((count * self.hidden,)).download(), dtype=np.float32).reshape(count, self.hidden)
+        return [row.copy() for row in out]
+
     def forward_hidden(self, token_id):
         """forward(), and the final hidden state after model.norm: (logits, hidden), MTP's input."""
         logits = self.forward(token_id)
@@ -2452,8 +2471,8 @@ class ResidentGLM:
             raise ValueError(f'sequence exceeds max_tokens={self.max_tokens}')
         if start + count > int(c.get('max_position_embeddings', 2 ** 31 - 1)):
             raise ValueError('Request exceeds max_position_embeddings')
-        if self.mtp:
-            raise NotImplementedError('prefill_chunk does not keep the MTP layer\'s inputs yet')
+        # With mtp=True the MTP layer's rows for these tokens are its own: prefill_hiddens gives their inputs
+        # (ResidentSequenceModel / gpu/speculative.Speculator.begin run it).
         self._device_position = None
         hidden = self.hidden
         x = self._prefill_rows('x', hidden)
@@ -3110,9 +3129,21 @@ class ResidentSequenceModel:
         # (prefill_chunk, #63 item 5b): the scheduler calls prefill_tokens when the model has it.
         if getattr(resident, 'prefill_rows', 0):
             self.prefill_tokens = self._prefill_tokens
+        # A ResidentGLM(mtp=True, mtp_drafts=K) decodes greedy requests by MTP speculative decoding (#63, item 8): the
+        # scheduler calls speculative_tokens in place of forward_greedy once the prompt is in; the prompt's hidden
+        # states are kept for the MTP layer's rows. The speculator runs its own steps, so nothing runs ahead.
+        self.mtp_drafts = int(getattr(resident, 'mtp_drafts', 0) or 0)
+        self._spec_reset()
+        if self.mtp_drafts:
+            self.greedy_ahead = False
+            self.speculative_tokens = self._speculative_tokens
+
+    def _spec_reset(self):
+        self._spec, self._spec_tokens, self._spec_hiddens = None, [], []
 
     def new_cache(self):
         self._ahead = None  # reset() drops it with every other position
+        self._spec_reset()
         self.resident.reset()
         self._current = object()
         return self._current
@@ -3131,6 +3162,9 @@ class ResidentSequenceModel:
         self._check(cache)
         self._settle()
         self.resident.forward(token_id, logits=False)
+        if self.mtp_drafts:
+            self._spec_tokens.append(int(token_id))
+            self._spec_hiddens.append(self.resident.final_hidden())
 
     def _prefill_tokens(self, token_ids, cache):
         """prefill_token for each of token_ids, as prefill_chunk calls of up to prefill_rows tokens."""
@@ -3138,7 +3172,11 @@ class ResidentSequenceModel:
         self._settle()
         tokens, rows = [int(t) for t in token_ids], self.resident.prefill_rows
         for start in range(0, len(tokens), rows):
-            self.resident.prefill_chunk(tokens[start:start + rows])
+            chunk = tokens[start:start + rows]
+            self.resident.prefill_chunk(chunk)
+            if self.mtp_drafts:
+                self._spec_tokens.extend(chunk)
+                self._spec_hiddens.extend(self.resident.prefill_hiddens(len(chunk)))
 
     def forward(self, token_id, cache):
         self._check(cache)
@@ -3154,7 +3192,11 @@ class ResidentSequenceModel:
         self._check(cache)
         r = self.resident
         if not self.greedy_ahead:
-            return r.forward(token_id, logits='greedy')
+            token = r.forward(token_id, logits='greedy')
+            if self.mtp_drafts and self._spec is None:  # the prompt's last token: its hidden state, for the MTP layer
+                self._spec_tokens.append(int(token_id))
+                self._spec_hiddens.append(np.frombuffer(r.norm.download(), dtype=np.float32).copy())
+            return token
         ahead, self._ahead = self._ahead, None
         if ahead is not None and ahead[0] != int(token_id):
             r.rewind(r.position - 1)
@@ -3172,6 +3214,16 @@ class ResidentSequenceModel:
         if following is not None:
             self._ahead = (token, following)
         return token
+
+    def _speculative_tokens(self, token_id, cache, budget):
+        """The next tokens of a greedy request after token_id (the last one emitted), at most budget: the MTP
+        speculator's accepted drafts and the model's own next token (gpu/speculative.Speculator)."""
+        self._check(cache)
+        if self._spec is None:
+            from .speculative import Speculator
+            self._spec = Speculator(self.resident, draft_tokens=self.mtp_drafts)
+            self._spec.begin(self._spec_tokens, self._spec_hiddens)
+        return self._spec.step(int(token_id), int(budget))
 
     def close(self):
         self.resident.close()
