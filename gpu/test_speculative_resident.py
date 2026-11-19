@@ -324,3 +324,60 @@ def test_the_sequence_model_serves_greedy_requests_speculatively(model, rows):
         assert out == want
     finally:
         resident.close()
+
+
+def test_two_ranks_serve_speculatively_through_the_lockstep(model):
+    # The server under tensor parallelism with mtp_drafts (#63, item 8): rank 0's ResidentSequenceModel over a
+    # tp_serve.Lockstep sends V for each speculative step, and rank 1 replays rank 0's lines (tp_serve.replay) with
+    # its own Speculator; two requests (R between them). The tokens are greedy decoding's on the same two ranks.
+    import queue
+    import threading
+    from gpu import tp_serve
+    from gpu.resident import ResidentSequenceModel
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+
+    job = LocalJob(2)
+
+    def greedy_main(rank):
+        resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, tp=TensorParallel(rank, 2, job.member(rank)))
+        try:
+            return speculative.greedy(resident, PROMPT, 9)
+        finally:
+            resident.close()
+    want = run_ranks(job, greedy_main)[0]
+
+    job, lines = LocalJob(2), queue.Queue()
+
+    class Follower:
+        class stdin:
+            write, flush = staticmethod(lines.put), staticmethod(lambda: None)
+
+        def poll(self):
+            return None
+
+    def serve_main(rank):
+        resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, mtp_drafts=2, prefill_rows=3,
+                               tp=TensorParallel(rank, 2, job.member(rank)))
+        try:
+            if rank:
+                tp_serve.replay(resident, iter(lines.get, None))
+                return None
+            step = tp_serve.Lockstep(resident, None, [Follower()])
+            try:
+                sequence, served = ResidentSequenceModel(model, step), []
+                for n in (9, 5):
+                    cache = sequence.new_cache()
+                    sequence.prefill_tokens(PROMPT[:-1], cache)
+                    out = [sequence.forward_greedy(PROMPT[-1], cache)]
+                    while len(out) < n:
+                        out += sequence.speculative_tokens(out[-1], cache, n - len(out))
+                    served.append(out)
+                return served
+            finally:
+                step._closed = True
+                lines.put(b'Q\n')
+        finally:
+            resident.close()
+    served = run_ranks(job, serve_main)[0]
+    assert served == [want, want[:5]]
