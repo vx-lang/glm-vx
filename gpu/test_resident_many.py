@@ -148,8 +148,8 @@ def test_graph_fp8_x4_steps_are_forward_under_graph():
     assert_same([want[:3] + ({},), got[:3] + ({},)])
 
 
-@pytest.mark.parametrize('greedy', [False, True])
-def test_two_ranks_tokens_as_one_step(greedy):
+@pytest.mark.parametrize('greedy,kernels', [(False, 'hand'), (True, 'hand'), (False, 'x4')])
+def test_two_ranks_tokens_as_one_step(greedy, kernels):
     # Tensor parallelism (#63, item 8: MTP's verification): each row's sums over the ranks after attention and the FFN
     # (_tp_sum, forward()'s), each rank's vocabulary rows gathered (greedy: the ranks' argmax pairs a row). Bit for
     # bit what two-rank forward() gives a token at a time, and the ranks agree.
@@ -162,7 +162,8 @@ def test_two_ranks_tokens_as_one_step(greedy):
         job = LocalJob(2)
 
         def rank_main(rank):
-            resident = ResidentGLM(model, ctx=Context(), max_tokens=32, tp=TensorParallel(rank, 2, job.member(rank)))
+            resident = ResidentGLM(model, ctx=Context(), max_tokens=32, tp=TensorParallel(rank, 2, job.member(rank)),
+                                   matvec_kernels=kernels)
             try:
                 for t in PREFIX:
                     resident.forward(t, logits=False)
@@ -182,3 +183,19 @@ def test_two_ranks_tokens_as_one_step(greedy):
     else:
         np.testing.assert_array_equal(got.view(np.uint32), np.asarray(want, np.float32).view(np.uint32))
     np.testing.assert_array_equal(got_after.view(np.uint32), want_after.view(np.uint32))
+
+
+def test_bf16_lm_head_rows_read_once_give_forwards_bits():
+    # A BF16 lm_head (as GLM-5.3 stores it) with matvec_kernels='x4': forward_many's head is bf16_matvec4_rows, the
+    # weight read once for every row, each row bf16_matvec4's bits, so forward()'s logits bit for bit.
+    from glm_vx.backend import NumpyBackend
+    from glm_vx.model import GlmMoeDsaModel
+    from glm_vx.quant import BF16Weights
+    from validation.write_checkpoint import to_bf16_bits
+    base = build(seed=3)
+    rest = {n: w for n, w in base.weights.items() if n != 'lm_head.weight'}
+    model = GlmMoeDsaModel(base.config, BF16Weights(rest, {'lm_head': to_bf16_bits(base.weights['lm_head.weight'])}),
+                           NumpyBackend())
+    results = run(model, TOKENS[6:9], matvec_kernels='x4')
+    assert_same(results)
+    assert results[1][3].get('bf16_matvec4_rows', 0) > 0

@@ -246,3 +246,29 @@ def test_the_mtp_layer_on_two_ranks_is_one_gpus(model):
         np.testing.assert_allclose(hidden, want_hidden, rtol=2e-5, atol=2e-5)
         np.testing.assert_allclose(logits, want_logits, rtol=2e-5, atol=2e-5)
         assert token == want_token == int(np.argmax(want_logits))
+
+
+@pytest.mark.parametrize('k', [1, 3])
+def test_speculative_greedy_on_two_ranks_is_their_greedy_decoding(model, k):
+    # MTP under tensor parallelism (#63, item 8), every rank running the same generate() (SPMD, as validation/tp_real
+    # runs its ranks): the MTP layer drafts, forward_many verifies on split ranks, and the tokens are plain greedy
+    # decoding's on the same two ranks; both ranks agree.
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+    results = {}
+    for spec in (False, True):
+        job = LocalJob(2)
+
+        def rank_main(rank):
+            resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, tp=TensorParallel(rank, 2, job.member(rank)))
+            try:
+                if spec:
+                    tokens, stats = speculative.generate(resident, PROMPT, 8, draft_tokens=k)
+                    return tokens, stats.accepted, stats.drafted
+                return speculative.greedy(resident, PROMPT, 8), 0, 0
+            finally:
+                resident.close()
+        results[spec] = run_ranks(job, rank_main)
+    assert results[True][0][0] == results[True][1][0]
+    assert results[True][0][0] == results[False][0][0]
+    assert results[True][0][2] > 0  # drafts were verified

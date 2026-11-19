@@ -2321,6 +2321,14 @@ class ResidentGLM:
                 for i in range(count):
                     self._add(self._many_row(out, i), self._many_row(out, i), self._weight(prefix + '.bias'), rows)
             return out
+        if fmt == 'bf16' and self.matvec_kernels == 'x4' and cols % 8 == 0 and not bias:
+            # lm_head's (or a BF16 Linear's) weight read once for every row: bf16_matvec4's bits a row (#63, item 8)
+            bits, shape = self._bf16_weight(prefix)
+            if tuple(shape) != (rows, cols):
+                raise ValueError(f'{prefix}: BF16 weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
+            self._spawn('bf16_matvec4_rows', out=out, weight=bits.view((rows * cols // 2,), 'uint32'),
+                        x=x.view((MANY_TOKENS * cols,)), rows=rows, cols=cols, m=count)
+            return out
         for i in range(count):
             self._linear(prefix, self._many_row(x, i), self._many_row(out, i), bias)
         return out

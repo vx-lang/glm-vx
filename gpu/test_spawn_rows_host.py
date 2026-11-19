@@ -284,3 +284,17 @@ def test_moe_group_kernels_are_a_stable_sort_by_expert(run, tokens, kk, experts)
     by_id = np.argsort(ids, axis=1, kind='stable')
     np.testing.assert_array_equal(fin['picks'].reshape(tokens, kk), by_id)
     np.testing.assert_array_equal(fin['slots'].reshape(tokens, kk), slot_of.reshape(tokens, kk)[np.arange(tokens)[:, None], by_id])
+
+
+@pytest.mark.parametrize('m', [1, 3, 4])
+def test_bf16_matvec4_rows_is_bf16_matvec4_a_vector(run, m):
+    rng = np.random.default_rng(m)
+    rows, cols = 37, 264
+    w = (rng.normal(size=(rows, cols)).astype(F).view(np.uint32) >> 16).astype(np.uint16)
+    x = rng.normal(size=(4, cols)).astype(F)
+    gate = w.view(np.uint32).reshape(-1)
+    got = run('bf16_matvec4_rows', out=np.full((4, rows), -9.0, F), weight=gate, x=x.reshape(-1), rows=rows, cols=cols, m=m)['out']
+    for v in range(m):
+        one = run('bf16_matvec4', out=np.zeros(rows, F), weight=gate, x=x[v].copy(), rows=rows, cols=cols)['out']
+        bits_equal(got[v], one)
+    assert (got[m:] == -9.0).all()
