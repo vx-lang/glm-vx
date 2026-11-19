@@ -214,7 +214,7 @@ class ResidentGLM:
                  norm_block=256, fuse_glue=True, index_kernel='mma',
                  topk_blocks_from=65536, topk_bitmap=False, fold_shared=False, fuse_router=False, moe_down2=False, moe_mma=False, fuse_mla_q=False,
                  device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens', mtp_drafts=0,
-                 fuse_tp_norm=0, tp=None):
+                 mtp_device_inputs=True, fuse_tp_norm=0, tp=None):
         if getattr(model, 'packed_weights', False):
             raise NotImplementedError('ResidentGLM supports expanded float32 weights only')
         if getattr(model, 'expert_placement', None) is not None:
@@ -305,6 +305,9 @@ class ResidentGLM:
         if type(mtp_drafts) is not int or not 0 <= mtp_drafts < MANY_TOKENS or (mtp_drafts and not mtp):
             raise ValueError(f'mtp_drafts must be 0, or 1 to {MANY_TOKENS - 1} with mtp=True')
         self.mtp_drafts = mtp_drafts
+        # mtp_device_inputs (#63, item 8): MTP rounds on device inputs where device_drafts() allows; False keeps
+        # them on host inputs (an A/B).
+        self.mtp_device_inputs = bool(mtp_device_inputs)
         if topk not in ('auto', 'sort', 'radix'):
             raise ValueError("topk must be 'auto', 'sort' or 'radix'")
         self._topk_choice = topk
@@ -2106,7 +2109,8 @@ class ResidentGLM:
         logits = self.forward(token_id)
         return logits, np.frombuffer(self.norm.download(), dtype=np.float32).copy()
 
-    def mtp_step(self, token_id, hidden, position, *, reuse_selection=False, greedy=False, head=True):
+    def mtp_step(self, token_id, hidden, position, *, reuse_selection=False, greedy=False, head=True, token_slot=None,
+                 draft_slot=None):
         """The MTP layer (mtp=True; glm_vx/speculative.py's MTPDrafter.step on the device): from the
         token at position + 1 and the hidden state at position, its logits for the token at
         position + 2 and its own hidden state, (logits, hidden). It writes its cache rows at
@@ -2122,16 +2126,32 @@ class ResidentGLM:
         of [embedding, cos, sin, step buffer, hidden], one launch, then the head.
 
         head=False writes the cache rows only and returns None: no shared head, no lm_head read, nothing
-        downloaded (the MTP layer's rows for the prompt, and for accepted drafts, #63 item 8)."""
+        downloaded (the MTP layer's rows for the prompt, and for accepted drafts, #63 item 8).
+
+        On device inputs (device_drafts(), a position > 0) the step's inputs are made on the device (rows_inputs:
+        the embedding row and the position's cos, sin and step buffer, the host's values), with no upload, which
+        would wait for all the context's work. Then token_slot takes the token from the round's token list on the
+        device (a draft an earlier step wrote) instead of token_id, and draft_slot (greedy=True) writes the draft
+        to that slot instead of downloading it, returning (None, hidden): a speculative round's drafts stay on the
+        device until forward_many(drafts=) verifies them. The draft is the one greedy=True returns."""
         m, c = self.model, self.config
         if self._closed:
             raise RuntimeError('ResidentGLM is closed')
         if not self.mtp:
             raise ValueError('mtp_step needs ResidentGLM(..., mtp=True)')
-        if not 0 <= position < self.max_tokens or not 0 <= int(token_id) < int(c['vocab_size']):
+        device = position > 0 and self.device_drafts()
+        if (token_slot is not None or draft_slot is not None) and not device:
+            raise ValueError('mtp_step: token_slot and draft_slot need device inputs (device_drafts()) and a position > 0')
+        if draft_slot is not None and not (greedy and head):
+            raise ValueError('mtp_step: draft_slot needs greedy=True and the head')
+        if any(slot is not None and not 1 <= slot < MANY_TOKENS for slot in (token_slot, draft_slot)):
+            raise ValueError(f'mtp_step: a slot is 1 to {MANY_TOKENS - 1}')
+        if not 0 <= position < self.max_tokens or (token_slot is None and not 0 <= int(token_id) < int(c['vocab_size'])):
             raise ValueError('mtp_step: position or token out of range')
-        embedding = np.zeros(self.hidden, np.float32) if position == 0 else m._embedding(int(token_id))
-        embedding = np.ascontiguousarray(embedding, dtype=np.float32)
+        embedding = None
+        if not device:
+            embedding = np.zeros(self.hidden, np.float32) if position == 0 else m._embedding(int(token_id))
+            embedding = np.ascontiguousarray(embedding, dtype=np.float32)
         on_device = hasattr(hidden, 'download')  # a device row from a greedy step
         if on_device:
             if tuple(hidden.shape) != (self.hidden,):
@@ -2143,12 +2163,25 @@ class ResidentGLM:
         if self.graph:
             # Reusing, the step attends to the last selection: its count, not this position's.
             count = self.selected_count if reuse_selection else min(self.index_topk, position + 1)
-            inputs = [embedding, cosine, sine, self._step_buffer(position, count)]
-            if on_device:
-                self.step_inputs.upload(np.concatenate(inputs))
-                self._copy(self.mtp_hidden, device_hidden, self.hidden)
+            if device:
+                if on_device:
+                    self._copy(self.mtp_hidden, device_hidden, self.hidden)
+                else:  # a host hidden state: the prompt's last row, once a request
+                    self.mtp_hidden.upload(hidden)
+                # Reusing, the step buffer's count and splits are those of table row count - 1 (whose count is
+                # count: count <= index_topk).
+                width = self.step_inputs.shape[0] - self.hidden
+                self._rows_inputs(self.step_inputs.view((1, self.hidden)),
+                                  self.step_inputs.view((1, width), offset=self.hidden * 4),
+                                  token=-1 if token_slot is not None else int(token_id), first=token_slot or 0,
+                                  start=position, count=1, count_row=count - 1 if reuse_selection else -1)
             else:
-                self._inputs.upload(np.concatenate(inputs + [hidden]))
+                inputs = [embedding, cosine, sine, self._step_buffer(position, count)]
+                if on_device:
+                    self.step_inputs.upload(np.concatenate(inputs))
+                    self._copy(self.mtp_hidden, device_hidden, self.hidden)
+                else:
+                    self._inputs.upload(np.concatenate(inputs + [hidden]))
             short = None if reuse_selection else position + 1 <= self.index_topk  # #43
             self._replay(('mtp', reuse_selection, short), lambda: self._mtp_layer(position, reuse_selection))
             self.selected_count = count
@@ -2165,6 +2198,9 @@ class ResidentGLM:
             return None
         prefix = f'model.layers.{m.n_layers}'
         self._rmsnorm(self.x, self._weight(prefix + '.shared_head.norm.weight'), self.norm, m.eps)
+        if draft_slot is not None:
+            self._draft_head(draft_slot)
+            return None, self.norm
         if self.tp is not None:  # each rank's vocabulary rows, gathered (the token: the ranks' argmax pairs)
             out = self._head_of_norm('greedy' if greedy else True)
             return (out, self.norm) if greedy else (out, np.frombuffer(self.norm.download(), dtype=np.float32).copy())
@@ -2178,6 +2214,55 @@ class ResidentGLM:
     def spawn_built(self, name):
         """Whether gpu/spawn kernel `name` is built in ptx_dir/spawn."""
         return (self._ptx_dir / 'spawn' / (name + '.ptx')).exists()
+
+    def device_drafts(self):
+        """Whether MTP rounds run on device inputs (#63, item 8): graph=True, gpu/spawn's rows_inputs and
+        token_next built, and under tensor parallelism an embedding not tied to lm_head (device_step's table).
+        Then mtp_step (at positions > 0) and forward_many (one token, or a round's drafts) make their inputs on the
+        device, mtp_step(draft_slot=) keeps a draft there and forward_many(drafts=) verifies the drafts there: a
+        round uploads nothing and reads the device once."""
+        return bool(self.graph and self.mtp_device_inputs and self.spawn_built('rows_inputs')
+                    and self.spawn_built('token_next')
+                    and not (self.config.get('tie_word_embeddings', False) and self.tp is not None))
+
+    def _draft_tokens(self):
+        """A speculative round's token list on the device: slot j (1 <= j < MANY_TOKENS) holds draft j, which
+        token_next wrote; slot 0 is unused (the round's own token goes to the kernels as a value)."""
+        if self.__dict__.get('_draft_tokens_buffer') is None:
+            self._draft_tokens_buffer = self._tensor((MANY_TOKENS,), 'int32', np.zeros(MANY_TOKENS, np.int32).tobytes())
+        return self._draft_tokens_buffer
+
+    def _rows_inputs(self, emb, steps, *, token, first, start, count, count_row=-1):
+        """gpu/spawn/rows_inputs into emb [rows, hidden] and steps [rows, >= width]: device_step's embedding table
+        and position table (_device_setup), the round's token list."""
+        d = self._device_setup()
+        self._spawn('rows_inputs', emb=emb, steps=steps, embed16=d['embed16'], embed32=d['embed32'],
+                    table=d['positions'].view((d['positions'].shape[0] * d['width'],), 'int32'),
+                    tokens=self._draft_tokens(), token=int(token), first=int(first), start=int(start), count=int(count),
+                    count_row=int(count_row), hidden=self.hidden, width=d['width'], vocab=int(self.config['vocab_size']),
+                    positions=self.max_tokens, wide=d['wide'])
+
+    def _draft_head(self, slot):
+        """An MTP draft chosen on the device: lm_head on self.norm, argmax_pair (each rank over its vocabulary rows,
+        the pairs gathered), token_next into the round's token list at `slot`; nothing downloaded. The token is
+        _head_of_norm('greedy')'s, as device_step's is forward(logits='greedy')'s."""
+        c = self.config
+        head = 'model.embed_tokens' if c.get('tie_word_embeddings', False) else 'lm_head'
+        self._device_setup()  # one GPU: its _greedy_pair
+        if self.tp is None:
+            self._project(head, self.norm, self.logits)
+            self._spawn('argmax_pair', out=self._greedy_pair, x=self.logits, dim=int(c['vocab_size']), offset=0,
+                        threads=1024)
+            pairs, ranks = self._greedy_pair, 1
+        else:
+            self._project(head, self.norm, self.logits_local)
+            rows = self.logits_local.shape[0]
+            self._spawn('argmax_pair', out=self._greedy_pair, x=self.logits_local, dim=rows,
+                        offset=self.tp.rank * rows, threads=1024)
+            self.tp.collective.all_gather(self._greedy_pair, self._greedy_pairs, stream=self.stream)
+            pairs, ranks = self._greedy_pairs, self.tp.size
+        self._spawn('token_next', tokens=self._draft_tokens(), pairs=pairs.view((2 * ranks,), 'int32'), ranks=ranks,
+                    slot=int(slot))
 
     def _argmax(self, logits, count):
         """numpy.argmax of each of the first `count` rows of the [rows, vocab] logits, on the device."""
@@ -2195,7 +2280,7 @@ class ResidentGLM:
         self._project(prefix + '.eh_proj', self.mtp_input, self.x)
         self._layer(m.n_layers, position, False, reuse_selection)
 
-    def forward_many(self, token_ids, *, greedy=False):
+    def forward_many(self, token_ids, *, greedy=False, drafts=0):
         """Append one to four tokens as one step: (logits, hidden), each [len(token_ids), ...], the
         logits and the final hidden state (after model.norm) of every position, bit for bit what
         forward() gives one token at a time. MTP verification (glm_vx/speculative.py, #16).
@@ -2211,14 +2296,22 @@ class ResidentGLM:
         next forward_many; only the tokens are downloaded.
 
         With graph=True the layers are one graph for each token count: one upload of the
-        embedding rows and each token's cos, sin and step buffer, one launch, then the head."""
+        embedding rows and each token's cos, sin and step buffer, one launch, then the head. On device
+        inputs (device_drafts(), one token or drafts=) rows_inputs makes them on the device instead: no upload.
+
+        drafts=K (greedy=True, one token, device inputs; #63 item 8): the K tokens after token_ids[0] are the
+        drafts mtp_step(draft_slot=1 .. K) left on the device; returns (tokens, hiddens, drafts), the drafts
+        downloaded after the tokens (a draft from a non-finite logit raises ValueError, as mtp_step's would)."""
         m, c = self.model, self.config
         if self._closed:
             raise RuntimeError('ResidentGLM is closed')
-        tokens = [int(t) for t in token_ids]
-        if not 1 <= len(tokens) <= MANY_TOKENS or any(not 0 <= t < int(c['vocab_size']) for t in token_ids):
+        tokens, drafts = [int(t) for t in token_ids], int(drafts)
+        if not 1 <= len(tokens) + drafts <= MANY_TOKENS or any(not 0 <= t < int(c['vocab_size']) for t in token_ids):
             raise ValueError(f'forward_many takes 1 to {MANY_TOKENS} tokens of the vocabulary')
-        start, count = self.position, len(tokens)
+        device = self.device_drafts() and (drafts > 0 or len(tokens) == 1)
+        if drafts and not (greedy and device and len(tokens) == 1 and drafts > 0):
+            raise ValueError('forward_many: drafts= needs greedy=True, one token and device inputs (device_drafts())')
+        start, count = self.position, len(tokens) + drafts
         if start + count > self.max_tokens:
             raise ValueError(f'sequence exceeds max_tokens={self.max_tokens}')
         self._device_position = None
@@ -2226,17 +2319,22 @@ class ResidentGLM:
             raise ValueError('Request exceeds max_position_embeddings')
         hidden = self.hidden
         x, norm = self._many('x', hidden), self._many('norm', hidden)
-        embeddings = np.zeros((MANY_TOKENS, hidden), np.float32)
-        for i, token in enumerate(tokens):
-            embeddings[i] = m._embedding(token)
+        if not device:
+            embeddings = np.zeros((MANY_TOKENS, hidden), np.float32)
+            for i, token in enumerate(tokens):
+                embeddings[i] = m._embedding(token)
         self._many_peers(count)
         if self.graph:
-            steps = np.zeros((MANY_TOKENS, self._many_block), np.float32)
-            for i in range(count):
-                cosine, sine = self._rope_inputs(start + i)
-                steps[i, :2 * len(cosine) + 4] = np.concatenate(
-                    [cosine, sine, self._step_buffer(start + i, min(self.index_topk, start + i + 1))])
-            self._many_inputs.upload(np.concatenate([embeddings.ravel(), steps.ravel()]))
+            if device:
+                self._rows_inputs(x, self._many_inputs.view((MANY_TOKENS, self._many_block), offset=MANY_TOKENS * hidden * 4),
+                                  token=tokens[0], first=0, start=start, count=count)
+            else:
+                steps = np.zeros((MANY_TOKENS, self._many_block), np.float32)
+                for i in range(count):
+                    cosine, sine = self._rope_inputs(start + i)
+                    steps[i, :2 * len(cosine) + 4] = np.concatenate(
+                        [cosine, sine, self._step_buffer(start + i, min(self.index_topk, start + i + 1))])
+                self._many_inputs.upload(np.concatenate([embeddings.ravel(), steps.ravel()]))
             shorts = tuple(start + i + 1 <= self.index_topk for i in range(count))  # #43
             self._replay(('many', count, shorts), lambda: self._layers_many(start, count))
             self.selected_count = min(self.index_topk, start + count)
@@ -2253,7 +2351,7 @@ class ResidentGLM:
             logits = self._many('logits_local', local)
             self._project_many(head, norm, logits, count)
             if greedy:
-                return self._greedy_many_tp(logits, count), [self._many_row(norm, i) for i in range(count)]
+                return self._with_drafts(self._greedy_many_tp(logits, count), norm, count, drafts)
             gathered = self._many_gathered(local)
             self.tp.collective.all_gather(logits.view((MANY_TOKENS * local,)), gathered, stream=self.stream)
             parts = np.frombuffer(gathered.download(), dtype=np.float32).reshape(self.tp.size, MANY_TOKENS, local)
@@ -2261,8 +2359,19 @@ class ResidentGLM:
         logits = self._many('logits', vocab)
         self._project_many(head, norm, logits, count)
         if greedy:
-            return self._argmax(logits, count), [self._many_row(norm, i) for i in range(count)]
+            return self._with_drafts(self._argmax(logits, count), norm, count, drafts)
         return rows(logits, vocab), rows(norm, hidden)
+
+    def _with_drafts(self, verified, norm, count, drafts):
+        """forward_many(greedy=True)'s result: (tokens, hidden rows), and with drafts= the round's drafts read back
+        (the device is idle by now: the tokens were just read)."""
+        hiddens = [self._many_row(norm, i) for i in range(count)]
+        if not drafts:
+            return verified, hiddens
+        got = np.frombuffer(self._draft_tokens().download(), dtype=np.int32)[1:1 + drafts]
+        if (got < 0).any():
+            raise ValueError('nonfinite logits')
+        return verified, hiddens, [int(t) for t in got]
 
     def _many_gathered(self, local):
         if getattr(self, '_many_gathered_buffer', None) is None:

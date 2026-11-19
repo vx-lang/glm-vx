@@ -501,10 +501,21 @@ multi-query mla_tc_at (k + 1 queries a launch).
   - Under TP, rank 0 sends `V token budget`, and each follower (tp_serve.replay) runs its own Speculator over the
     same prompt state.
   - Serve with `--tp-option mtp=true --tp-option mtp_drafts=3`.
-- Steps 3 (the cheap 2-4 row step: graphs, multi-row MoE) and 4 (device-side accept) are not done.
+- Step 4, its first half: a round on device inputs (`ResidentGLM.device_drafts()`: graph=True with gpu/spawn's
+  rows_inputs and token_next built).
+  - Before, every MTP step and verify step uploaded its inputs. `upload()` waits for all the context's work
+    (gpu/runtime.py), so each draft cost two waits (the upload, the token read back), and the verify step two more.
+  - `rows_inputs` makes an MTP step's or a verify step's inputs on the device, from device_step's embedding and
+    position tables. The token comes as a value, or as a draft from the round's token list.
+  - `mtp_step(draft_slot=j)` leaves draft j in that list (`token_next`), and the next draft reads it
+    (`token_slot`). `forward_many(drafts=K)` verifies them and reads the tokens and the drafts back once.
+  - The accepted drafts' catch-up rows use device inputs too. A round uploads nothing and waits once.
+  - The tokens and per-round acceptance equal the host round's (emulator: one GPU, and two ranks with the served
+    options). `mtp_device_inputs = False` keeps the host round, for an A/B.
+  - Not done: launching the next round's first draft before the host reads the verify step (accept on the device).
+- Step 3 (the cheap 2-4 row step: multi-row MoE) is not done.
   - With graph=True, forward_many and mtp_step are graphs of their own: one per token count, and one per
     reuse_selection.
-  - The host still reads the verified tokens before each draft. Step 4 removes that wait.
   - The routed experts still run a row at a time. Step 3 is to read them once.
   - A verify step sums all its rows over the ranks in one all-reduce per sum point (`_tp_sum_rows`), not one per
     row: 2 a layer, as decode. Bits are per-row _tp_sum's (rank-order sums per element).
@@ -520,7 +531,9 @@ multi-query mla_tc_at (k + 1 queries a launch).
     - gpu/speculative.PromptRows runs it after each prefill_chunk, so one chunk costs one mtp_prefill_chunk and one
       mtp_step (the chunk's last row waits for the next token). Before, it was one mtp_step a prompt token.
     - Rank 0 and the followers each keep a PromptRows.
-  - The first GPU run (validation/tp_real --mtp K) will show what this costs.
+  - The first GPU run (validation/tp_real --mtp K) will show what this costs. Its `mtp_costs` (at the 1000-token
+    context) times a forward() step, a device step (the served greedy path), the verify step of 1-4 tokens, an MTP
+    draft and an MTP catch-up row.
 
 ### 9. Decode ideas from Xingyu Dang's megakernel post (vx-7e's summary, 2026-11-19; not filed as issues yet)
 

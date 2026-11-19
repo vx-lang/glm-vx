@@ -39,6 +39,47 @@ PROMPT = ('The history of the transistor begins in 1947 at Bell Labs, where John
           'William Shockley')
 
 
+def step_costs(r, context, tokens, reps=20):
+    """Where a speculative round's time goes (#63, item 8), in us (median of `reps`, each replayed at the
+    model's position, its cache rows rewritten): a plain greedy step (forward(logits='greedy')), with device_decode
+    a device step (the served greedy path), the verify step (forward_many(greedy=True)) of 1 to MANY_TOKENS tokens,
+    and an MTP step with its head (a draft) and without (a catch-up row); each MTP step and verify step on device
+    inputs when the model has them (device_drafts), as a round runs them."""
+    from gpu.resident import MANY_TOKENS
+    position = r.position
+    token, draft = tokens[0], tokens[1]
+
+    def timed(step):
+        for _ in range(3):  # the graph captures, then warm
+            r.position = position
+            step()
+        context.synchronize()
+        times = []
+        for _ in range(reps):
+            r.position = position
+            start = time.perf_counter()
+            step()
+            context.synchronize()
+            times.append(time.perf_counter() - start)
+        return round(1e6 * float(np.median(times)), 1)
+
+    costs = dict(greedy_step_us=timed(lambda: r.forward(token, logits='greedy')))
+    if getattr(r, 'device_decode', False):  # the served greedy path: 8 device steps launched back to back, a step
+        def chain():
+            ticket = r.device_step(token)
+            for _ in range(7):
+                ticket = r.device_step()
+            r.device_token(ticket)
+        costs['device_step_us'] = round(timed(chain) / 8, 1)
+    for n in range(1, MANY_TOKENS + 1):
+        costs[f'verify_{n}_us'] = timed(lambda: r.forward_many([token] + [draft] * (n - 1), greedy=True))
+    hidden = r.forward_many([token], greedy=True)[1][0]
+    costs['mtp_draft_us'] = timed(lambda: r.mtp_step(draft, hidden, position, greedy=True))
+    costs['mtp_row_us'] = timed(lambda: r.mtp_step(draft, hidden, position, head=False))
+    r.position = position
+    return costs
+
+
 def top(logits, k=5):
     ids = np.argsort(-logits, kind='stable')[:k]
     peak = float(logits.max())
@@ -162,6 +203,8 @@ def rank_main(args, rank, job):
                                first_top=first if rank == 0 else None)
         if stats is not None:
             timings[str(n)]['topk_stats'] = dict(fill=fill_stats, steps=topk_stats())
+        if args.mtp:
+            timings[str(n)]['mtp_costs'] = step_costs(r, context, tokens[n:n + 2])
         note(**{f'context_{n}': timings[str(n)]})
     result['timings'] = timings
     result['replays'] = r.replays

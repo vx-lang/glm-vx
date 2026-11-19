@@ -58,25 +58,19 @@ def generate(resident, prompt, max_new_tokens, *, draft_tokens=3, eos=(), temper
     hidden, position = hiddens[-1], len(prompt) - 1
     while len(out) < max_new_tokens and out[-1] not in stop:
         k = min(draft_tokens, max_new_tokens - len(out))
-        drafts, draft_probs, token, h = [], [], out[-1], hidden
-        for j in range(k):
-            reuse = index_share and j > 0
-            if device_tokens:
-                token, h = resident.mtp_step(token, h, position + j, reuse_selection=reuse, greedy=True)
-                drafts.append(token)
-                continue
-            draft_logits, h = resident.mtp_step(token, h, position + j, reuse_selection=reuse)
-            if sampled:
-                draft_probs.append(probabilities(draft_logits, temperature))
-                token = sample(draft_probs[-1], rng)
-            else:
-                token = choose_draft(draft_logits, position + j + 2, j)
-            drafts.append(token)
         start = resident.position
         if device_tokens:
-            verified, verified_hidden = resident.forward_many([out[-1]] + drafts, greedy=True)
-            verified = [int(t) for t in verified]
+            drafts, verified, verified_hidden = draft_and_verify(resident, out[-1], hidden, position, k, index_share)
         else:
+            drafts, draft_probs, token, h = [], [], out[-1], hidden
+            for j in range(k):
+                draft_logits, h = resident.mtp_step(token, h, position + j, reuse_selection=index_share and j > 0)
+                if sampled:
+                    draft_probs.append(probabilities(draft_logits, temperature))
+                    token = sample(draft_probs[-1], rng)
+                else:
+                    token = choose_draft(draft_logits, position + j + 2, j)
+                drafts.append(token)
             all_logits, verified_hidden = resident.forward_many([out[-1]] + drafts)
             verified = [probabilities(l, temperature) if sampled else _choose(l) for l in all_logits]
         if sampled:
@@ -100,6 +94,29 @@ def generate(resident, prompt, max_new_tokens, *, draft_tokens=3, eos=(), temper
         hidden, position = verified_hidden[accepted], start + accepted
     resident.position = min(resident.position, len(prompt) + len(out) - 1)  # as plain decoding leaves it
     return out, stats
+
+
+def draft_and_verify(resident, token, hidden, position, k, index_share):
+    """A greedy round's drafts and verify step (#63, item 8): k MTP drafts from `token` (at position + 1) and
+    `hidden` (the model's hidden state at position), each chosen on the device, then forward_many of the token and
+    the drafts; (drafts, verified tokens, verified hidden rows). On device inputs (resident.device_drafts()) the
+    drafts stay on the device until the verify step reads them (mtp_step(draft_slot=), forward_many(drafts=)), so
+    the round uploads nothing and waits for the device once; else each draft is read back as it is chosen. The
+    tokens are the same."""
+    r, token = resident, int(token)
+    if k and r.device_drafts():
+        h = hidden
+        for j in range(k):
+            h = r.mtp_step(token if j == 0 else None, h, position + j, reuse_selection=index_share and j > 0,
+                           greedy=True, token_slot=j if j > 0 else None, draft_slot=j + 1)[1]
+        verified, verified_hidden, drafts = r.forward_many([token], greedy=True, drafts=k)
+        return drafts, [int(v) for v in verified], verified_hidden
+    drafts, t, h = [], token, hidden
+    for j in range(k):
+        t, h = r.mtp_step(t, h, position + j, reuse_selection=index_share and j > 0, greedy=True)
+        drafts.append(int(t))
+    verified, verified_hidden = r.forward_many([token] + drafts, greedy=True)
+    return drafts, [int(v) for v in verified], verified_hidden
 
 
 def greedy(resident, prompt, max_new_tokens, *, eos=()):
@@ -151,13 +168,8 @@ class Speculator:
             verified, verified_hidden = r.forward_many([int(token)], greedy=True)
             self.hidden, self.position = verified_hidden[0], self.position + 1
             return [int(verified[0])]
-        drafts, t, h = [], int(token), self.hidden
-        for j in range(k):
-            t, h = r.mtp_step(t, h, self.position + j, reuse_selection=self.index_share and j > 0, greedy=True)
-            drafts.append(t)
         start = r.position
-        verified, verified_hidden = r.forward_many([int(token)] + drafts, greedy=True)
-        verified = [int(v) for v in verified]
+        drafts, verified, verified_hidden = draft_and_verify(r, token, self.hidden, self.position, k, self.index_share)
         accepted = 0
         while accepted < k and drafts[accepted] == verified[accepted]:
             accepted += 1

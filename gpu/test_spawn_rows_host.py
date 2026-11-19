@@ -306,3 +306,50 @@ def test_concat_rows_puts_two_matrices_side_by_side(run):
     got = run('concat_rows', out=np.full((6, 90), -7.0, F), a=a, b=b, rows=5, n=40)['out']
     bits_equal(got[:5, :80], np.concatenate([a[:5], b[:5]], axis=1))
     assert (got[5] == -7.0).all() and (got[:, 80:] == -7.0).all()
+
+
+@pytest.mark.parametrize('wide', [0, 1])
+def test_rows_inputs_are_decode_inputs_a_row(run, wide):
+    # rows_inputs (#63, item 8): each row's embedding (the given token for row 0, then tokens[first + r]; bf16 bits
+    # shifted or float32 bits) and its position's table row, bit for bit; with count_row the step buffer's last two
+    # (count, splits) from that row; a token or a position out of range reads row 0; rows past count left alone.
+    rng = np.random.default_rng(12 + wide)
+    hidden, width, vocab, positions = 300, 68, 5, 9
+    bits16 = rng.integers(0, 2 ** 16, size=vocab * hidden).astype(np.uint16)
+    bits32 = rng.integers(-2 ** 31, 2 ** 31, size=vocab * hidden).astype(np.int32)
+    table = rng.integers(-2 ** 31, 2 ** 31, size=positions * width).astype(np.int32)
+    tokens = np.array([9, 3, -1, 4, 0, 2], np.int32)
+    embedding = lambda t: (bits32[t * hidden:(t + 1) * hidden].view(np.uint32) if wide
+                           else bits16[t * hidden:(t + 1) * hidden].astype(np.uint32) << 16)
+    for token, first, start, count, count_row in ((2, 0, 3, 4, -1), (-1, 1, 7, 3, -1), (4, 2, 5, 1, 2),
+                                                 (-1, 3, 8, 2, 1)):
+        got = run('rows_inputs', emb=np.full((4, hidden), -7.0, F), steps=np.full((4, width + 4), -7.0, F),
+                  embed16=bits16, embed32=bits32, table=table, tokens=tokens, token=token, first=first, start=start,
+                  count=count, count_row=count_row, hidden=hidden, width=width, vocab=vocab, positions=positions,
+                  wide=wide)
+        emb, steps = (np.asarray(got[k], F) for k in ('emb', 'steps'))
+        for r in range(count):
+            t = token if r == 0 and token >= 0 else int(tokens[first + r])
+            np.testing.assert_array_equal(emb[r].view(np.uint32), embedding(t if 0 <= t < vocab else 0))
+            p = start + r if start + r < positions else 0
+            row = table[p * width:(p + 1) * width].copy()
+            if count_row >= 0:
+                row[-2:] = table[(count_row + 1) * width - 2:(count_row + 1) * width]
+            np.testing.assert_array_equal(steps[r, :width].view(np.int32), row)
+            assert (steps[r, width:] == -7.0).all()
+        assert (emb[count:] == -7.0).all() and (steps[count:] == -7.0).all()
+
+
+def test_token_next_is_decode_nexts_choice_in_a_slot(run):
+    # token_next (#63, item 8): decode_next's token (the first largest of the ranks' values, -1 for a NaN or an
+    # infinite largest value) in tokens[slot], the other slots left alone.
+    def pick(values, ids, slot=2):
+        pairs = np.stack([np.array(values, F).view(np.int32), np.array(ids, np.int32)], 1).ravel()
+        got = run('token_next', tokens=np.full(4, 55, np.int32), pairs=pairs, ranks=len(values), slot=slot)['tokens']
+        assert [int(v) for i, v in enumerate(got) if i != slot] == [55] * 3
+        return int(got[slot])
+    assert pick([1.5, 2.5, 2.5, -1.0], [0, 7, 9, 3]) == 7
+    assert pick([-np.inf, 0.5], [4, 6], slot=0) == 6
+    assert pick([0.5], [11], slot=3) == 11
+    for values in ([1.0, np.nan], [np.nan, 1.0], [np.inf, 1.0], [-np.inf, -np.inf]):
+        assert pick(values, [1, 2]) == -1, values

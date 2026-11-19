@@ -1,0 +1,42 @@
+// glm_vx_spawn_rows_inputs: the inputs of an MTP step or a verify step (forward_many) made on the device (#63,
+// item 8), decode_inputs' for several rows: a speculative round then uploads nothing (an upload waits for all
+// the context's work) and reads the device once, for the verified tokens. Row r < count:
+//   emb[r][0 .. hidden) = the embedding row of its token: `token` for row 0 when token >= 0, else tokens[first + r]
+//     (a draft token_next wrote); bfloat16 bits from embed16 (wide == 0, a bf16 to f32 shift, exact: the host's
+//     own row) or float32 bits from embed32 (wide != 0);
+//   steps[r][0 .. width) = table row start + r: the position's cos, sin and step buffer [position, tokens, count,
+//     splits], the host's own values uploaded once as bits; with count_row >= 0 the last two (count, splits)
+//     come from table row count_row instead (an MTP step that reuses the selection of the step at count_row).
+// A token outside the vocabulary (token_next's -1, a non-finite logit) reads row 0, and a position outside the
+// table its row 0: the host raises for that step, and no load leaves its tensor.
+// spawn-include: device.vx
+
+pub fn glm_vx_spawn_rows_inputs(emb: &mut Tensor<f32, [?, ?], Memory::HBM>, steps: &mut Tensor<f32, [?, ?], Memory::HBM>,
+                                embed16: &Tensor<u16, [?], Memory::HBM>, embed32: &Tensor<i32, [?], Memory::HBM>,
+                                table: &Tensor<i32, [?], Memory::HBM>, tokens: &Tensor<i32, [?], Memory::HBM>,
+                                token: i32, first: i32, start: i32, count: i32, count_row: i32, hidden: i32, width: i32,
+                                vocab: i32, positions: i32, wide: i32) -> void {
+  spawn on(Topology::Device) {
+    for r in 0..count across blocks {
+      for c in 0..hidden + width across lanes(256) {
+        if c < hidden {
+          let mut t: i32 = token;
+          if r > 0 || token < 0 { t = tokens[first + r]; }
+          if t < 0 || t >= vocab { t = 0; }
+          let at: i64 = (t as i64) * (hidden as i64) + (c as i64);
+          if wide != 0 {
+            emb[r][c] = f32::from_bits(embed32[at] as u32);
+          } else {
+            emb[r][c] = bf16_decode!(embed16[at] as i32);
+          }
+        } else {
+          let mut p: i32 = start + r;
+          if count_row >= 0 && c >= hidden + width - 2 { p = count_row; }
+          if p < 0 || p >= positions { p = 0; }
+          steps[r][c - hidden] = f32::from_bits(table[(p as i64) * (width as i64) + ((c - hidden) as i64)] as u32);
+        }
+      }
+    }
+  }
+  return;
+}

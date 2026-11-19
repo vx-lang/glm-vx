@@ -484,3 +484,36 @@ def test_prompt_rows_in_chunks_then_the_speculator_give_greedy_tokens(model, pro
         assert resident.launches.get('concat_rows', 0) > 0
     finally:
         resident.close()
+
+
+@pytest.mark.parametrize('ranks', [1, 2])
+def test_a_round_on_device_inputs_is_the_host_round(ranks):
+    # device_drafts (#63, item 8): MTP rounds whose inputs are made on the device and whose drafts stay there
+    # (rows_inputs, token_next; mtp_step(draft_slot=), forward_many(drafts=)) give the host rounds' tokens and
+    # acceptance, round for round, on one GPU and on two ranks with the served options; a round then uploads
+    # nothing. The selection is reused after a round's first draft, past index_topk (count_row).
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+    if ranks == 1:
+        model, options = mtp_model(), GRAPH
+    else:
+        model = fp8_mtp_model()
+        options = dict(device_experts=True, fp8_kernels='cvt', fold_shared=True, graph=True, fused_attention=True,
+                       mla_kernel='chunks', matvec_kernels='x4')
+    results = {}
+    for device in (False, True):
+        job = LocalJob(ranks) if ranks > 1 else None
+
+        def rank_main(rank):
+            tp = TensorParallel(rank, ranks, job.member(rank)) if job else None
+            resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, tp=tp, **options)
+            resident.mtp_device_inputs = device
+            try:
+                assert resident.device_drafts() == device
+                tokens, stats = speculative.generate(resident, PROMPT, 10, draft_tokens=3, index_share=True)
+                return tokens, stats.accepted_per_round
+            finally:
+                resident.close()
+        results[device] = run_ranks(job, rank_main) if job else [rank_main(0)]
+    assert results[True] == results[False]
+    assert len(results[True][0][1]) >= 2  # several rounds
