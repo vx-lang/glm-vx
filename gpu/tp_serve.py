@@ -210,27 +210,25 @@ def replay(resident, lines):
     # With mtp_drafts (#63, item 8) the follower keeps what rank 0's ResidentSequenceModel keeps for its
     # Speculator: the prompt's tokens and hidden states (F 0, F 2 and C 0 before the first V), reset by R.
     drafts = int(getattr(resident, 'mtp_drafts', 0) or 0)
-    spec = dict(tokens=[], hiddens=[], speculator=None)
+    if drafts:
+        from gpu.speculative import PromptRows
+    spec = dict(prompt=PromptRows(resident) if drafts else None, speculator=None)
     for line in lines:
         op = line.split()
         if op[0] == b'F':
             resident.forward(int(op[1]), logits={b'0': False, b'1': True, b'2': 'greedy'}[op[2]])
             if drafts and spec['speculator'] is None and op[2] in (b'0', b'2'):
-                spec['tokens'].append(int(op[1]))
-                spec['hiddens'].append(resident.final_hidden() if op[2] == b'0' else
-                                       np.frombuffer(resident.norm.download(), dtype=np.float32).copy())
+                spec['prompt'].token(int(op[1]), resident.final_hidden() if op[2] == b'0' else
+                                     np.frombuffer(resident.norm.download(), dtype=np.float32).copy())
         elif op[0] == b'V':
             if spec['speculator'] is None:
-                from gpu.speculative import Speculator
-                spec['speculator'] = Speculator(resident, draft_tokens=drafts)
-                spec['speculator'].begin(spec['tokens'], spec['hiddens'])
+                spec['speculator'] = spec['prompt'].speculator(drafts)
             spec['speculator'].step(int(op[1]), int(op[2]))
         elif op[0] == b'C':
             chunk = [int(t) for t in op[2:]]
             resident.prefill_chunk(chunk, logits={b'0': False, b'1': True, b'2': 'greedy'}[op[1]])
             if drafts and spec['speculator'] is None and op[1] == b'0':
-                spec['tokens'].extend(chunk)
-                spec['hiddens'].extend(resident.prefill_hiddens(len(chunk)))
+                spec['prompt'].chunk(chunk)
         elif op[0] == b'D':
             resident.device_step(int(op[1]), readback=False)
         elif op[0] == b'S':
@@ -239,7 +237,7 @@ def replay(resident, lines):
             resident.rewind(int(op[1]))
         elif op[0] == b'R':
             resident.reset()
-            spec = dict(tokens=[], hiddens=[], speculator=None)
+            spec = dict(prompt=PromptRows(resident) if drafts else None, speculator=None)
         elif op[0] == b'P':
             resident.preload()
         elif op[0] == b'Q':

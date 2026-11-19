@@ -510,6 +510,16 @@ multi-query mla_tc_at (k + 1 queries a launch).
     row: 2 a layer, as decode. Bits are per-row _tp_sum's (rank-order sums per element).
     - Checked on two emulated ranks with the all-gather sum.
     - The one-shot (PeerSum) form, with one PeerSum per row count, is checked only on a GPU (tp_real --mtp).
+  - The verify step runs its row-wise steps (RMSNorms, residual adds, the FFN's copies) once over the rows, with
+    their bits. On the tiny model it launches 600 kernels against 147 for a decode step (4 rows). The rest is
+    per row: attention, the router, the routed experts, RoPE, SwiGLU.
+  - mtp_step(head=False) writes the MTP layer's cache rows without the shared head or lm_head. It is used for the
+    accepted drafts' rows and the prompt's rows.
+  - TTFT with MTP: the prompt's MTP rows run with prefill_chunk's kernels.
+    - `mtp_prefill_chunk`: the MTP layer over a chunk's rows, with eh_proj's input rows from `concat_rows`.
+    - gpu/speculative.PromptRows runs it after each prefill_chunk, so one chunk costs one mtp_prefill_chunk and one
+      mtp_step (the chunk's last row waits for the next token). Before, it was one mtp_step a prompt token.
+    - Rank 0 and the followers each keep a PromptRows.
   - The first GPU run (validation/tp_real --mtp K) will show what this costs.
 
 ### 9. Decode ideas from Xingyu Dang's megakernel post (vx-7e's summary, 2026-11-19; not filed as issues yet)

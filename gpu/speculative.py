@@ -53,7 +53,7 @@ def generate(resident, prompt, max_new_tokens, *, draft_tokens=3, eos=(), temper
         logits, hidden = resident.forward_hidden(token)
         hiddens.append(hidden)
     for p in range(len(prompt) - 1):  # the MTP rows of the prompt: position p from (token p + 1, h_p)
-        resident.mtp_step(prompt[p + 1], hiddens[p], p)
+        resident.mtp_step(prompt[p + 1], hiddens[p], p, head=False)
     out = [sample(probabilities(logits, temperature), rng) if sampled else _choose(logits)]
     hidden, position = hiddens[-1], len(prompt) - 1
     while len(out) < max_new_tokens and out[-1] not in stop:
@@ -92,7 +92,7 @@ def generate(resident, prompt, max_new_tokens, *, draft_tokens=3, eos=(), temper
         stats.accepted_per_round.append(accepted)
         resident.position = start + accepted + 1
         for i in range(accepted):  # the accepted drafts' MTP rows, from the model's hidden states
-            resident.mtp_step(drafts[i], verified_hidden[i], position + 1 + i, greedy=device_tokens)
+            resident.mtp_step(drafts[i], verified_hidden[i], position + 1 + i, head=False)
         for token in drafts[:accepted] + [last]:
             out.append(token)
             if token in stop or len(out) == max_new_tokens:
@@ -139,7 +139,7 @@ class Speculator:
         """The MTP rows of the prompt (position p from token p + 1 and the hidden state at p), after the model has
         run the prompt; hiddens[p] is the model's final hidden state at prompt position p."""
         for p in range(len(prompt) - 1):
-            self.resident.mtp_step(int(prompt[p + 1]), hiddens[p], p)
+            self.resident.mtp_step(int(prompt[p + 1]), hiddens[p], p, head=False)
         self.hidden, self.position = hiddens[len(prompt) - 1], len(prompt) - 1
 
     def step(self, token, budget):
@@ -167,6 +167,52 @@ class Speculator:
         self.stats.accepted_per_round.append(accepted)
         r.position = start + accepted + 1
         for i in range(accepted):
-            r.mtp_step(drafts[i], verified_hidden[i], self.position + 1 + i, greedy=True)
+            r.mtp_step(drafts[i], verified_hidden[i], self.position + 1 + i, head=False)
         self.hidden, self.position = verified_hidden[accepted], start + accepted
         return (drafts[:accepted] + [verified[accepted]])[:budget]
+
+
+class PromptRows:
+    """The MTP layer's rows for a prompt as the model takes it, then a Speculator after it (#63, item 8).
+
+    - chunk(tokens), after each prefill_chunk of the prompt: the MTP rows whose next token is now known run at once,
+      the chunk's in one mtp_prefill_chunk (prefill_chunk's kernels), not one mtp_step a token. A prompt in chunks of
+      N tokens costs one mtp_step and one mtp_prefill_chunk a chunk.
+    - token(token, hidden), after the model takes one prompt token: hidden is its final hidden state (an array).
+    - speculator(K): runs the rows still owed, one mtp_step each, and returns a Speculator ready for step().
+
+    Rank 0's ResidentSequenceModel and every follower of a tensor-parallel job (tp_serve.replay) keep one over their
+    own ResidentGLM and make the same calls, so their launches and collectives match."""
+
+    def __init__(self, resident):
+        self.resident, self.tokens = resident, []
+        self.pending = []  # (position, hidden): MTP rows not run yet, the token after each not known when it came
+
+    def _run_pending(self, keep_last):
+        owed = self.pending[:-1] if keep_last else self.pending
+        for position, hidden in owed:
+            self.resident.mtp_step(self.tokens[position + 1], hidden, position, head=False)
+        self.pending = self.pending[-1:] if keep_last else []
+
+    def chunk(self, token_ids):
+        r, tokens = self.resident, [int(t) for t in token_ids]
+        start, count = len(self.tokens), len(tokens)
+        rows = r.prefill_hidden_rows(count)  # before anything else runs: prefill_chunk's last rows
+        last = np.frombuffer(rows.view((r.hidden,), offset=(count - 1) * r.hidden * 4).download(), np.float32).copy()
+        self.tokens += tokens
+        self._run_pending(keep_last=False)  # the rows before this chunk come first: the chunk's rows attend to them
+        if count > 1:
+            r.mtp_prefill_chunk(tokens[1:], rows, start)
+        self.pending = [(start + count - 1, last)]
+
+    def token(self, token_id, hidden):
+        self.tokens.append(int(token_id))
+        self.pending.append((len(self.tokens) - 1, hidden))
+
+    def speculator(self, draft_tokens):
+        if not self.pending:
+            raise ValueError('PromptRows.speculator: no prompt yet')
+        self._run_pending(keep_last=True)
+        spec = Speculator(self.resident, draft_tokens=draft_tokens)
+        (spec.position, spec.hidden), = self.pending
+        return spec

@@ -2097,8 +2097,7 @@ class ResidentGLM:
     def prefill_hiddens(self, count):
         """The final hidden states after model.norm of the last prefill_chunk's count tokens, downloaded, one array a
         token (MTP's inputs for the prompt)."""
-        rows = self._prefill_rows('hidden_norm', self.hidden)
-        self._rmsnorm_rows(self._prefill_rows('x', self.hidden), self._weight('model.norm.weight'), rows, count, self.model.eps)
+        rows = self.prefill_hidden_rows(count)
         out = np.frombuffer(rows.view((count * self.hidden,)).download(), dtype=np.float32).reshape(count, self.hidden)
         return [row.copy() for row in out]
 
@@ -2107,7 +2106,7 @@ class ResidentGLM:
         logits = self.forward(token_id)
         return logits, np.frombuffer(self.norm.download(), dtype=np.float32).copy()
 
-    def mtp_step(self, token_id, hidden, position, *, reuse_selection=False, greedy=False):
+    def mtp_step(self, token_id, hidden, position, *, reuse_selection=False, greedy=False, head=True):
         """The MTP layer (mtp=True; glm_vx/speculative.py's MTPDrafter.step on the device): from the
         token at position + 1 and the hidden state at position, its logits for the token at
         position + 2 and its own hidden state, (logits, hidden). It writes its cache rows at
@@ -2120,7 +2119,10 @@ class ResidentGLM:
         until the next step; only the token is downloaded.
 
         With graph=True the step is a graph of its own, one for each reuse_selection: one upload
-        of [embedding, cos, sin, step buffer, hidden], one launch, then the head."""
+        of [embedding, cos, sin, step buffer, hidden], one launch, then the head.
+
+        head=False writes the cache rows only and returns None: no shared head, no lm_head read, nothing
+        downloaded (the MTP layer's rows for the prompt, and for accepted drafts, #63 item 8)."""
         m, c = self.model, self.config
         if self._closed:
             raise RuntimeError('ResidentGLM is closed')
@@ -2159,6 +2161,8 @@ class ResidentGLM:
             self.cos.upload(cosine)
             self.sin.upload(sine)
             self._mtp_layer(position, reuse_selection)
+        if not head:
+            return None
         prefix = f'model.layers.{m.n_layers}'
         self._rmsnorm(self.x, self._weight(prefix + '.shared_head.norm.weight'), self.norm, m.eps)
         if self.tp is not None:  # each rank's vocabulary rows, gathered (the token: the ranks' argmax pairs)
@@ -2240,8 +2244,7 @@ class ResidentGLM:
             x.upload(embeddings)
             self._layers_many(start, count)
         self.position += count
-        for i in range(count):
-            self._rmsnorm(self._many_row(x, i), self._weight('model.norm.weight'), self._many_row(norm, i), m.eps)
+        self._rmsnorm_rows(x, self._weight('model.norm.weight'), norm, count, m.eps)
         vocab = int(c['vocab_size'])
         head = 'model.embed_tokens' if c.get('tie_word_embeddings', False) else 'lm_head'
         rows = lambda t, width: np.frombuffer(t.download(), dtype=np.float32).reshape(MANY_TOKENS, width)[:count].copy()
@@ -2295,21 +2298,19 @@ class ResidentGLM:
         x, x_next, norm = self._many('x', hidden), self._many('x_next', hidden), self._many('norm', hidden)
         selected, counts = self.selected, [0] * count
         try:
+            # The row-wise steps run once over the count rows (#63, item 8): rmsnorm_rows has rmsnorm's bits a row,
+            # and an add over count * hidden floats each row's add's.
+            flat = lambda matrix: matrix.view((count * hidden,))
             for layer in range(m.n_layers):
                 prefix = f'model.layers.{layer}'
-                for i in range(count):
-                    self._rmsnorm(self._many_row(x, i), self._weight(prefix + '.input_layernorm.weight'),
-                                  self._many_row(norm, i), m.eps)
+                self._rmsnorm_rows(x, self._weight(prefix + '.input_layernorm.weight'), norm, count, m.eps)
                 attended = self._attention_many(layer, norm, start, count, layer > 0, counts)
                 self._tp_sum_rows(attended, count)  # under TP each row's sum over the ranks: forward()'s bits
-                for i in range(count):
-                    self._add(self._many_row(x_next, i), self._many_row(x, i), self._many_row(attended, i), hidden)
-                    self._rmsnorm(self._many_row(x_next, i), self._weight(prefix + '.post_attention_layernorm.weight'),
-                                  self._many_row(norm, i), m.eps)
+                self._add(flat(x_next), flat(x), flat(attended), count * hidden)
+                self._rmsnorm_rows(x_next, self._weight(prefix + '.post_attention_layernorm.weight'), norm, count, m.eps)
                 ffn = self._feed_forward_many(layer, norm, count)
                 self._tp_sum_rows(ffn, count)
-                for i in range(count):
-                    self._add(self._many_row(x, i), self._many_row(x_next, i), self._many_row(ffn, i), hidden)
+                self._add(flat(x), flat(x_next), flat(ffn), count * hidden)
         finally:
             self.selected = selected
         self.selected_count = counts[-1]
@@ -2466,12 +2467,11 @@ class ResidentGLM:
                 self._copy(self.moe_sum, self.zeros, self.hidden)
                 self._host_experts(prefix, row, k)
             self._copy(self._many_row(moe, i), self.moe_sum, self.hidden)
+        n = count * self.hidden
         if int(c.get('n_shared_experts', 1)) > 0 and not self._folds_shared(prefix):
             shared = self._mlp_many(prefix + '.shared_experts', x, self._many('mlp_out', self.hidden), count)
-            for i in range(count):
-                self._add(self._many_row(moe, i), self._many_row(moe, i), self._many_row(shared, i), self.hidden)
-        for i in range(count):
-            self._copy(self._many_row(out, i), self._many_row(moe, i), self.hidden)
+            self._add(moe.view((n,)), moe.view((n,)), shared.view((n,)), n)
+        self._copy(out.view((n,)), moe.view((n,)), n)
         return out
 
     def _mlp_many(self, prefix, x, out, count):
@@ -2527,17 +2527,7 @@ class ResidentGLM:
         inputs = (self.cos, self.sin, getattr(self, 'step', None))
         try:
             for layer in range(m.n_layers):
-                prefix = f'model.layers.{layer}'
-                self._rmsnorm_rows(x, self._weight(prefix + '.input_layernorm.weight'), norm, count, m.eps)
-                attended = self._prefill_attention(layer, norm, start, count, layer > 0, counts)
-                self._prefill_sum_rows(attended, count)
-                self._launch('residual_rmsnorm', count, self.norm_block,
-                             [norm, x_next, attended, x, self._weight(prefix + '.post_attention_layernorm.weight'),
-                              I(count), I(hidden), F(_f32(m.eps, 'epsilon', True))])
-                ffn = self._prefill_feed_forward(layer, norm, count)
-                self._prefill_sum_rows(ffn, count)
-                self._add(x.view((count * hidden,)), x_next.view((count * hidden,)), ffn.view((count * hidden,)),
-                          count * hidden)
+                self._prefill_layer(layer, x, x_next, norm, start, count, layer > 0, counts)
         finally:
             self.selected = selected
             self.cos, self.sin = inputs[0], inputs[1]
@@ -2548,6 +2538,72 @@ class ResidentGLM:
         self.position += count
         self._copy(self.x, self._prefill_row(x, count - 1), hidden)
         return self._head(logits)
+
+    def _prefill_layer(self, layer, x, x_next, norm, start, count, shared_ok, counts):
+        """One decoder layer of prefill_chunk over the first count rows of x (positions start ..): x becomes the
+        layer's residual output; x_next and norm are scratch rows."""
+        m, hidden = self.model, self.hidden
+        prefix = f'model.layers.{layer}'
+        self._rmsnorm_rows(x, self._weight(prefix + '.input_layernorm.weight'), norm, count, m.eps)
+        attended = self._prefill_attention(layer, norm, start, count, shared_ok, counts)
+        self._prefill_sum_rows(attended, count)
+        self._launch('residual_rmsnorm', count, self.norm_block,
+                     [norm, x_next, attended, x, self._weight(prefix + '.post_attention_layernorm.weight'),
+                      I(count), I(hidden), F(_f32(m.eps, 'epsilon', True))])
+        ffn = self._prefill_feed_forward(layer, norm, count)
+        self._prefill_sum_rows(ffn, count)
+        self._add(x.view((count * hidden,)), x_next.view((count * hidden,)), ffn.view((count * hidden,)), count * hidden)
+
+    def mtp_prefill_chunk(self, token_ids, hiddens, start):
+        """The MTP layer's cache rows at positions start .. start + count - 1 (count = len(token_ids)) in one pass
+        with prefill_chunk's kernels (#63, item 8: a prompt's MTP rows, not one mtp_step a token): row i from
+        token_ids[i] (the token at position start + i + 1) and row i of hiddens (a device matrix [rows, hidden]: the
+        final hidden state after model.norm at start + i, as prefill_hidden_rows leaves them), what
+        mtp_step(token_ids[i], <that row>, start + i, head=False) writes, up to prefill_chunk's rounding. The rows
+        attend to the MTP layer's rows before them, as prefill_chunk's tokens do. self.position is unchanged."""
+        m, c = self.model, self.config
+        if self._closed:
+            raise RuntimeError('ResidentGLM is closed')
+        if not self.mtp:
+            raise ValueError('mtp_prefill_chunk needs ResidentGLM(..., mtp=True)')
+        tokens = [int(t) for t in token_ids]
+        count, hidden = len(tokens), self.hidden
+        if not 1 <= count <= self._prefill_capacity() or any(not 0 <= t < int(c['vocab_size']) for t in tokens):
+            raise ValueError(f'mtp_prefill_chunk takes 1 to {self._prefill_capacity()} tokens of the vocabulary')
+        if not 0 <= start or start + count > self.max_tokens or tuple(hiddens.shape[1:]) != (hidden,):
+            raise ValueError('mtp_prefill_chunk: positions out of range, or hiddens not [rows, hidden]')
+        prefix = f'model.layers.{m.n_layers}'
+        x = self._prefill_rows('x', hidden)
+        embeddings = np.zeros((count, hidden), np.float32)
+        for i, token in enumerate(tokens):
+            if start + i > 0:  # mtp_step's: no embedding at position 0
+                embeddings[i] = m._embedding(token)
+        x.view((count * hidden,)).upload(embeddings.ravel())
+        self._prefill_upload_steps(start, count)
+        x_next, norm = self._prefill_rows('x_next', hidden), self._prefill_rows('norm', hidden)
+        halves = self._prefill_rows('mtp_input', 2 * hidden)
+        self._rmsnorm_rows(x, self._weight(prefix + '.enorm.weight'), x_next, count, m.eps)
+        self._rmsnorm_rows(hiddens, self._weight(prefix + '.hnorm.weight'), norm, count, m.eps)
+        self._spawn('concat_rows', out=halves, a=x_next, b=norm, rows=count, n=hidden)
+        self._prefill_linear(prefix + '.eh_proj', halves, x, count)
+        selected, counts = self.selected, [0] * count
+        self._prefill_selected_layer = None
+        inputs = (self.cos, self.sin, getattr(self, 'step', None))
+        try:
+            self._prefill_layer(m.n_layers, x, x_next, norm, start, count, False, counts)
+        finally:
+            self.selected = selected
+            self.cos, self.sin = inputs[0], inputs[1]
+            if inputs[2] is not None:
+                self.step = inputs[2]
+
+    def prefill_hidden_rows(self, count):
+        """The final hidden states after model.norm of the last prefill_chunk's count tokens, as a device matrix
+        [rows, hidden] (rows 0 .. count - 1 valid until the next prefill_chunk or mtp_prefill_chunk)."""
+        rows = self._prefill_rows('hidden_norm', self.hidden)
+        self._rmsnorm_rows(self._prefill_rows('x', self.hidden), self._weight('model.norm.weight'), rows, count,
+                           self.model.eps)
+        return rows
 
     def _prefill_capacity(self):
         """prefill_chunk's rows: prefill_rows (PREFILL_TOKENS if 0), or max_tokens if fewer, rounded up to
@@ -3182,7 +3238,10 @@ class ResidentSequenceModel:
             self.speculative_tokens = self._speculative_tokens
 
     def _spec_reset(self):
-        self._spec, self._spec_tokens, self._spec_hiddens = None, [], []
+        self._spec = None
+        if self.mtp_drafts:
+            from .speculative import PromptRows
+            self._prompt = PromptRows(getattr(self.resident, 'resident', self.resident))  # this rank's ResidentGLM
 
     def new_cache(self):
         self._ahead = None  # reset() drops it with every other position
@@ -3206,8 +3265,7 @@ class ResidentSequenceModel:
         self._settle()
         self.resident.forward(token_id, logits=False)
         if self.mtp_drafts:
-            self._spec_tokens.append(int(token_id))
-            self._spec_hiddens.append(self.resident.final_hidden())
+            self._prompt.token(token_id, self.resident.final_hidden())
 
     def _prefill_tokens(self, token_ids, cache):
         """prefill_token for each of token_ids, as prefill_chunk calls of up to prefill_rows tokens."""
@@ -3218,8 +3276,7 @@ class ResidentSequenceModel:
             chunk = tokens[start:start + rows]
             self.resident.prefill_chunk(chunk)
             if self.mtp_drafts:
-                self._spec_tokens.extend(chunk)
-                self._spec_hiddens.extend(self.resident.prefill_hiddens(len(chunk)))
+                self._prompt.chunk(chunk)
 
     def forward(self, token_id, cache):
         self._check(cache)
@@ -3237,8 +3294,7 @@ class ResidentSequenceModel:
         if not self.greedy_ahead:
             token = r.forward(token_id, logits='greedy')
             if self.mtp_drafts and self._spec is None:  # the prompt's last token: its hidden state, for the MTP layer
-                self._spec_tokens.append(int(token_id))
-                self._spec_hiddens.append(np.frombuffer(r.norm.download(), dtype=np.float32).copy())
+                self._prompt.token(token_id, np.frombuffer(r.norm.download(), dtype=np.float32).copy())
             return token
         ahead, self._ahead = self._ahead, None
         if ahead is not None and ahead[0] != int(token_id):
@@ -3266,10 +3322,7 @@ class ResidentSequenceModel:
         if callable(tell):
             tell(int(token_id), int(budget))
         if self._spec is None:
-            from .speculative import Speculator
-            local = getattr(self.resident, 'resident', self.resident)  # this rank's ResidentGLM under a Lockstep
-            self._spec = Speculator(local, draft_tokens=self.mtp_drafts)
-            self._spec.begin(self._spec_tokens, self._spec_hiddens)
+            self._spec = self._prompt.speculator(self.mtp_drafts)
         return self._spec.step(int(token_id), int(budget))
 
     def close(self):

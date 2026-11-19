@@ -298,3 +298,11 @@ def test_bf16_matvec4_rows_is_bf16_matvec4_a_vector(run, m):
         one = run('bf16_matvec4', out=np.zeros(rows, F), weight=gate, x=x[v].copy(), rows=rows, cols=cols)['out']
         bits_equal(got[v], one)
     assert (got[m:] == -9.0).all()
+
+
+def test_concat_rows_puts_two_matrices_side_by_side(run):
+    rng = np.random.default_rng(4)
+    a, b = rng.normal(size=(6, 40)).astype(F), rng.normal(size=(6, 40)).astype(F)
+    got = run('concat_rows', out=np.full((6, 90), -7.0, F), a=a, b=b, rows=5, n=40)['out']
+    bits_equal(got[:5, :80], np.concatenate([a[:5], b[:5]], axis=1))
+    assert (got[5] == -7.0).all() and (got[:, 80:] == -7.0).all()

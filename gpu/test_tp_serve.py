@@ -219,28 +219,41 @@ class FakeMtpResident(FakeResident):
 
 
 def test_follower_keeps_the_prompt_and_replays_speculative_steps(monkeypatch):
-    # With mtp_drafts, a follower keeps the prompt's tokens and hidden states (F 0, C 0, the last token's F 2) and
-    # runs its own Speculator on V, as rank 0's ResidentSequenceModel does; R starts the next request over.
+    # With mtp_drafts, a follower gives its PromptRows the prompt (F 0 and the last token's F 2 with their hidden
+    # states, C 0's chunks), takes a Speculator from it at the first V and steps it on each V; R starts over.
     import gpu.speculative
-    log, speculators = [], []
+    log, prompts = [], []
 
     class FakeSpeculator:
-        def __init__(self, resident, draft_tokens):
-            self.draft_tokens, self.steps = draft_tokens, []
-            speculators.append(self)
-
-        def begin(self, tokens, hiddens):
-            self.tokens, self.hiddens = list(tokens), [float(h[0]) for h in hiddens]
+        def __init__(self):
+            self.steps = []
 
         def step(self, token, budget):
             self.steps.append((token, budget))
             return [token + 1]
-    monkeypatch.setattr(gpu.speculative, 'Speculator', FakeSpeculator)
+
+    class FakePromptRows:
+        def __init__(self, resident):
+            self.calls, self.made = [], None
+            prompts.append(self)
+
+        def token(self, token, hidden):
+            self.calls.append(('token', token, float(hidden[0])))
+
+        def chunk(self, tokens):
+            self.calls.append(('chunk', tuple(tokens)))
+
+        def speculator(self, drafts):
+            self.calls.append(('speculator', drafts))
+            self.made = FakeSpeculator()
+            return self.made
+    monkeypatch.setattr(gpu.speculative, 'PromptRows', FakePromptRows)
     monkeypatch.setattr(tp_serve, 'load_model', lambda checkpoint, layers=None: None)
     monkeypatch.setattr(tp_serve, 'build_rank', lambda *a, **k: (FakeMtpResident(log), FakeTP(log)))
     monkeypatch.setattr(sys, 'stdin', pipe_with(b'R\nF 3 0\nC 0 4 5\nF 6 2\nV 7 5\nF 9 1\nV 8 3\nR\nF 1 2\nV 2 1\nQ\n'))
     tp_serve.follower_main(['--checkpoint', 'ck', '--rank', '1', '--ranks', '2', '--max-tokens', '64'])
-    first, second = speculators
-    assert (first.draft_tokens, first.tokens, first.steps) == (2, [3, 4, 5, 6], [(7, 5), (8, 3)])
-    assert first.hiddens == [3.0, 100.0, 101.0, -1.0]  # final_hidden after F 3 0, the chunk's rows, F 6 2's norm
-    assert (second.tokens, second.hiddens, second.steps) == ([1], [-1.0], [(2, 1)])
+    first, second, third = prompts  # made at the start and at each R
+    assert first.calls == []
+    assert second.calls == [('token', 3, 3.0), ('chunk', (4, 5)), ('token', 6, -1.0), ('speculator', 2)]
+    assert second.made.steps == [(7, 5), (8, 3)]
+    assert third.calls == [('token', 1, -1.0), ('speculator', 2)] and third.made.steps == [(2, 1)]
