@@ -112,3 +112,61 @@ def greedy(resident, prompt, max_new_tokens, *, eos=()):
     while len(out) < max_new_tokens and out[-1] not in stop:
         out.append(_choose(resident.forward(out[-1])))
     return out
+
+
+class Speculator:
+    """generate()'s greedy loop a step at a time, for a server (#63, item 8): the MTP state (the last hidden state, its
+    position) lives here between steps. begin(prompt, hiddens) runs the MTP layer over the prompt's positions (from
+    the model's hidden state at each: arrays, or device rows), then each step(token, budget) drafts up to
+    draft_tokens tokens from `token` (the last emitted one), verifies them with the token in one forward_many, and
+    returns the accepted drafts and the model's own next token: at most `budget` tokens, as generate() emits them.
+    The tokens are generate()'s, which are greedy decoding's. Every rank of a tensor-parallel job holding its own
+    Speculator over its own resident makes the same choices, since the verified tokens are the same on every rank."""
+
+    def __init__(self, resident, draft_tokens=3, index_share=None):
+        if not 1 <= draft_tokens < MANY_TOKENS:
+            raise ValueError(f'1 <= draft_tokens <= {MANY_TOKENS - 1}')
+        if not resident.mtp:
+            raise ValueError('Speculator needs ResidentGLM(..., mtp=True)')
+        self.resident, self.draft_tokens = resident, int(draft_tokens)
+        if index_share is None:
+            index_share = bool(resident.config.get('index_share_for_mtp_iteration', False))
+        self.index_share = bool(index_share)
+        self.stats = Stats()
+        self.hidden = self.position = None
+
+    def begin(self, prompt, hiddens):
+        """The MTP rows of the prompt (position p from token p + 1 and the hidden state at p), after the model has
+        run the prompt; hiddens[p] is the model's final hidden state at prompt position p."""
+        for p in range(len(prompt) - 1):
+            self.resident.mtp_step(int(prompt[p + 1]), hiddens[p], p)
+        self.hidden, self.position = hiddens[len(prompt) - 1], len(prompt) - 1
+
+    def step(self, token, budget):
+        """The next tokens after `token`, at most `budget` (>= 1) of them: the accepted drafts, then the model's
+        greedy choice after them (fewer when budget cuts them off)."""
+        r = self.resident
+        k = max(0, min(self.draft_tokens, budget - 1))
+        if k == 0:  # one token left: a plain step
+            verified, verified_hidden = r.forward_many([int(token)], greedy=True)
+            self.hidden, self.position = verified_hidden[0], self.position + 1
+            return [int(verified[0])]
+        drafts, t, h = [], int(token), self.hidden
+        for j in range(k):
+            t, h = r.mtp_step(t, h, self.position + j, reuse_selection=self.index_share and j > 0, greedy=True)
+            drafts.append(t)
+        start = r.position
+        verified, verified_hidden = r.forward_many([int(token)] + drafts, greedy=True)
+        verified = [int(v) for v in verified]
+        accepted = 0
+        while accepted < k and drafts[accepted] == verified[accepted]:
+            accepted += 1
+        self.stats.rounds += 1
+        self.stats.drafted += k
+        self.stats.accepted += accepted
+        self.stats.accepted_per_round.append(accepted)
+        r.position = start + accepted + 1
+        for i in range(accepted):
+            r.mtp_step(drafts[i], verified_hidden[i], self.position + 1 + i, greedy=True)
+        self.hidden, self.position = verified_hidden[accepted], start + accepted
+        return (drafts[:accepted] + [verified[accepted]])[:budget]

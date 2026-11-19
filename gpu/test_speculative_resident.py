@@ -272,3 +272,27 @@ def test_speculative_greedy_on_two_ranks_is_their_greedy_decoding(model, k):
     assert results[True][0][0] == results[True][1][0]
     assert results[True][0][0] == results[False][0][0]
     assert results[True][0][2] > 0  # drafts were verified
+
+
+@pytest.mark.parametrize('k', [1, 3])
+def test_the_speculator_a_step_at_a_time_is_generate(model, k):
+    # Speculator (the server's form, #63 item 8): begin() after the prompt, step() until the budget; the tokens are
+    # generate()'s (greedy decoding's).
+    resident = resident_of(model)
+    try:
+        want, _ = speculative.generate(resident, PROMPT, 9, draft_tokens=k)
+        resident.reset()
+        hiddens = []
+        for t in PROMPT[:-1]:
+            hiddens.append(resident.forward_hidden(t)[1])
+        logits, h = resident.forward_hidden(PROMPT[-1])
+        hiddens.append(h)
+        out = [int(np.argmax(logits))]
+        spec = speculative.Speculator(resident, draft_tokens=k)
+        spec.begin(PROMPT, hiddens)
+        while len(out) < 9:
+            out += spec.step(out[-1], 9 - len(out))
+        assert out == want
+        assert spec.stats.drafted > 0
+    finally:
+        resident.close()
