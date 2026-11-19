@@ -524,6 +524,11 @@ multi-query mla_tc_at (k + 1 queries a launch).
   - The verify step runs its row-wise steps (RMSNorms, residual adds, the FFN's copies) once over the rows, with
     their bits. On the tiny model it launches 600 kernels against 147 for a decode step (4 rows). The rest is
     per row: attention, the router, the routed experts, RoPE, SwiGLU.
+  - Then the experts' sums and the heads' values go straight into each token's row (no copies), q_a's RMSNorm runs
+    once over the rows, and the dense MLP's SwiGLU once over them. With the served options on the 4-layer FP8 model:
+    a decode step 94 launches, the verify step of 1, 2, 4 tokens 118, 183, 315 (125, 202, 358 before): about 16 a
+    layer for each token after the first. The per-row rest is attention (cache rows, the indexer, MLA), RoPE, the
+    router and the routed experts: step 3's multi-row kernels.
   - mtp_step(head=False) writes the MTP layer's cache rows without the shared head or lm_head. It is used for the
     accepted drafts' rows and the prompt's rows.
   - TTFT with MTP: the prompt's MTP rows run with prefill_chunk's kernels.

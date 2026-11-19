@@ -1231,8 +1231,8 @@ class ResidentGLM:
         return (self.fold_shared and int(self.config.get('n_shared_experts', 1)) == 1
                 and not self._fused_experts(f'{prefix}.experts.0'))
 
-    def _device_moe(self, prefix, x, k):
-        """moe_sum = the routed experts' weighted sum in two launches, the ids read on the device:
+    def _device_moe(self, prefix, x, k, out=None):
+        """out (default moe_sum) = the routed experts' weighted sum in two launches, the ids read on the device:
         gpu/spawn's moe_gate_up (every expert's gate, up and SwiGLU) then moe_down (each output
         row sums its k terms in ascending id order). The same arithmetic as the per-expert
         kernels (*_expert_matvec, swiglu, expert_scaled_add from zeros), to the last bit. With
@@ -1280,8 +1280,8 @@ class ResidentGLM:
                 codes = down[1][0]
                 down_kernel = 'moe_mma/fp8_moe_vxmm16_down_at'
                 down_args = dict(down_args, down=codes.view((int(np.prod(codes.shape)) // 4096, 16, 256), 'uint8'))
-        self._spawn(down_kernel, out=self.moe_sum, act=act, weights=self.route_weights, rows=hidden,
-                    cols=inter, **down_args, **common)
+        self._spawn(down_kernel, out=self.moe_sum if out is None else out, act=act, weights=self.route_weights,
+                    rows=hidden, cols=inter, **down_args, **common)
 
     # ---------------------------------------------------------------- blocks
     def _index_project(self, prefix, x, q_res, iq, ik, head_weights_raw, key_done=False, key_only=False):
@@ -1530,11 +1530,12 @@ class ResidentGLM:
         if not defer_sum:  # else the caller sums it with the residual RMSNorm after it (fuse_tp_norm)
             self._tp_sum(self.attn_out)
 
-    def _attention_core(self, layer, position, shared_ok, query, compressed, index, kv_normed=False):
+    def _attention_core(self, layer, position, shared_ok, query, compressed, index, kv_normed=False, heads_out=None):
         """One token's attention after its projections: its cache rows, the indexer's top-k (index:
         its (queries, key, head weights), for a full indexer), MLA over the selection, and the
-        per-head values in self.heads_out. The caller runs o_proj. kv_normed: the latent row already
-        holds kv_a's RMSNorm (fuse_glue's rmsnorm_pair)."""
+        per-head values in heads_out (default self.heads_out). The caller runs o_proj. kv_normed: the latent
+        row already holds kv_a's RMSNorm (fuse_glue's rmsnorm_pair)."""
+        heads_out = self.heads_out if heads_out is None else heads_out
         prefix = f'model.layers.{layer}.self_attn'
         qk = self.nope + self.rot
         latent_row = self._new_row(self.latents[layer], position, self.rank, self.latent_new)
@@ -1646,7 +1647,7 @@ class ResidentGLM:
                          [self.attended, self.numerator, self.stats, I(self.heads), I(self.rank), I(splits)])
         if absorb is not None:
             codes, scales = absorb
-            self._spawn('fp8_matvec_heads_cvt' + self._cvt_suffix, out=self.heads_out.view((self.heads * self.value_dim,)),
+            self._spawn('fp8_matvec_heads_cvt' + self._cvt_suffix, out=heads_out.view((self.heads * self.value_dim,)),
                         weight=codes, scales=scales, x=self.attended.view((self.heads * self.rank,)),
                         rows=self.heads * self.value_dim, cols=self.rank, group=self.value_dim, x_stride=self.rank,
                         period=self.nope + self.value_dim, offset=self.nope)
@@ -1654,7 +1655,7 @@ class ResidentGLM:
         kv_b = self._weight(prefix + '.kv_b_proj.weight')
         value_w = kv_b.view((self.heads * (self.nope + self.value_dim) - self.nope, self.rank), offset=self.nope * self.rank * 4)
         self._launch('matvec_heads', (self.heads * self.value_dim + warps - 1) // warps, 128,
-                     [self.heads_out, value_w, self.attended, I(self.heads), I(self.value_dim), I(self.rank),
+                     [heads_out, value_w, self.attended, I(self.heads), I(self.value_dim), I(self.rank),
                       I((self.nope + self.value_dim) * self.rank), I(self.rank), I(self.value_dim)])
 
     def _route(self, prefix, x):
@@ -2513,9 +2514,7 @@ class ResidentGLM:
         q_a, q_res = self._many('q_a', q_rank), self._many('q_res', q_rank)
         query, compressed = self._many('query', self.heads * qk), self._many('compressed', self.rank + self.rot)
         self._project_many(prefix + '.q_a_proj', x, q_a, count, bias)
-        for i in range(count):
-            self._rmsnorm(self._many_row(q_a, i), self._weight(prefix + '.q_a_layernorm.weight'),
-                          self._many_row(q_res, i), 1e-6)
+        self._rmsnorm_rows(q_a, self._weight(prefix + '.q_a_layernorm.weight'), q_res, count, 1e-6)
         self._project_many(prefix + '.q_b_proj', q_res, query, count)
         self._project_many(prefix + '.kv_a_proj_with_mqa', x, compressed, count, bias)
         full = self.model.indexer_type(layer) == 'full'
@@ -2540,10 +2539,10 @@ class ResidentGLM:
                 self.selected = self._many_selection(i)
                 self.selected_count = counts[i]
                 index = tuple(self._many_row(t, i) for t in (iq, ik, head_weights)) if full else None
+                # the per-head values straight into the token's row: no copy (#63, item 8)
                 self._attention_core(layer, position, shared_ok, self._many_row(query, i), self._many_row(compressed, i),
-                                     index)
+                                     index, heads_out=self._many_row(heads_out, i))
                 counts[i] = self.selected_count
-                self._copy(self._many_row(heads_out, i), self.heads_out, self.heads * self.value_dim)
         finally:
             if self.graph:
                 self.cos, self.sin, self.step = inputs
@@ -2570,12 +2569,12 @@ class ResidentGLM:
         for i in range(count):
             row = self._many_row(x, i)
             self._route(prefix, row)
-            if self.device_experts:
-                self._device_moe(prefix, row, k)
+            if self.device_experts:  # the sum straight into the token's row: no copy (#63, item 8)
+                self._device_moe(prefix, row, k, out=self._many_row(moe, i))
             else:
                 self._copy(self.moe_sum, self.zeros, self.hidden)
                 self._host_experts(prefix, row, k)
-            self._copy(self._many_row(moe, i), self.moe_sum, self.hidden)
+                self._copy(self._many_row(moe, i), self.moe_sum, self.hidden)
         n = count * self.hidden
         if int(c.get('n_shared_experts', 1)) > 0 and not self._folds_shared(prefix):
             shared = self._mlp_many(prefix + '.shared_experts', x, self._many('mlp_out', self.hidden), count)
@@ -2588,8 +2587,8 @@ class ResidentGLM:
         gate, up, act = (self._many(name, width) for name in ('gate', 'up', 'act'))
         self._project_many(prefix + '.gate_proj', x, gate, count)
         self._project_many(prefix + '.up_proj', x, up, count)
-        for i in range(count):
-            self._swiglu(self._many_row(gate, i), self._many_row(up, i), self._many_row(act, i), width)
+        flat = lambda matrix: matrix.view((count * width,))  # elementwise: one launch over the rows
+        self._swiglu(flat(gate), flat(up), flat(act), count * width)
         self._project_many(prefix + '.down_proj', act, out, count)
         return out
 
@@ -2977,9 +2976,8 @@ class ResidentGLM:
             self.selected_count = counts[i]
             index = tuple(self._prefill_row(t, i) for t in (iq, ik, head_weights)) if full else None
             self._attention_core(layer, start + i, shared_ok, self._prefill_row(query, i), self._prefill_row(compressed, i),
-                                 index)
+                                 index, heads_out=self._prefill_row(heads_out, i))
             counts[i] = self.selected_count
-            self._copy(self._prefill_row(heads_out, i), self.heads_out, self.heads * self.value_dim)
         attended = rows('attn_out', self.hidden)
         self._prefill_linear(prefix + '.o_proj', heads_out, attended, count)
         return attended
