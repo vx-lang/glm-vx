@@ -146,3 +146,39 @@ def test_graph_fp8_x4_steps_are_forward_under_graph():
     model, _ = fp8_model(31, hidden_size=144, moe_intermediate_size=144)
     want, got = graph_run(model, False, fp8_kernels='x4'), graph_run(model, True, fp8_kernels='x4')
     assert_same([want[:3] + ({},), got[:3] + ({},)])
+
+
+@pytest.mark.parametrize('greedy', [False, True])
+def test_two_ranks_tokens_as_one_step(greedy):
+    # Tensor parallelism (#63, item 8: MTP's verification): each row's sums over the ranks after attention and the FFN
+    # (_tp_sum, forward()'s), each rank's vocabulary rows gathered (greedy: the ranks' argmax pairs a row). Bit for
+    # bit what two-rank forward() gives a token at a time, and the ranks agree.
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+    model = build(seed=3)
+    step = TOKENS[6:9]
+    results = {}
+    for many in (False, True):
+        job = LocalJob(2)
+
+        def rank_main(rank):
+            resident = ResidentGLM(model, ctx=Context(), max_tokens=32, tp=TensorParallel(rank, 2, job.member(rank)))
+            try:
+                for t in PREFIX:
+                    resident.forward(t, logits=False)
+                if many:
+                    out = resident.forward_many(step, greedy=greedy)[0]
+                else:
+                    out = [resident.forward(t, logits='greedy' if greedy else True) for t in step]
+                return np.asarray(out), resident.forward(TOKENS[-1])
+            finally:
+                resident.close()
+        results[many] = run_ranks(job, rank_main)
+    for many in (False, True):
+        np.testing.assert_array_equal(np.asarray(results[many][1][0]), np.asarray(results[many][0][0]))
+    (want, want_after), (got, got_after) = results[False][0], results[True][0]
+    if greedy:
+        np.testing.assert_array_equal(got, want)
+    else:
+        np.testing.assert_array_equal(got.view(np.uint32), np.asarray(want, np.float32).view(np.uint32))
+    np.testing.assert_array_equal(got_after.view(np.uint32), want_after.view(np.uint32))

@@ -205,3 +205,44 @@ def test_limits(model):
     with pytest.raises(ValueError, match='num_nextn_predict_layers'):
         no_mtp = dict(tiny_config(), index_n_heads=16)
         ResidentGLM(GlmMoeDsaModel(no_mtp, tiny_weights(no_mtp), NumpyBackend()), ctx=Context(), mtp=True)
+
+
+def test_the_mtp_layer_on_two_ranks_is_one_gpus(model):
+    # Tensor parallelism (#63, item 8): the MTP layer split as any MoE layer (its heads, its experts' columns, the
+    # sums), eh_proj and its norms replicated, lm_head's vocabulary rows gathered (the greedy draft: the ranks'
+    # argmax pairs). Both ranks agree, near one GPU's.
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+
+    def steps(resident):
+        out = []
+        for t in PROMPT[:-1]:
+            resident.forward(t, logits=False)
+        hidden = resident.forward_hidden(PROMPT[-1])[1]
+        p = len(PROMPT) - 1
+        logits, draft_hidden = resident.mtp_step(PROMPT[-1], hidden, p)
+        token, _ = resident.mtp_step(PROMPT[-1], hidden, p, greedy=True)
+        out.append((logits, draft_hidden, token))
+        return out
+
+    one = resident_of(model)
+    try:
+        want = steps(one)
+    finally:
+        one.close()
+    job = LocalJob(2)
+
+    def rank_main(rank):
+        resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, tp=TensorParallel(rank, 2, job.member(rank)))
+        try:
+            return steps(resident)
+        finally:
+            resident.close()
+    ranks = run_ranks(job, rank_main)
+    for (l0, h0, t0), (l1, h1, t1) in zip(ranks[0], ranks[1]):
+        np.testing.assert_array_equal(l1.view(np.uint32), l0.view(np.uint32))
+        assert t0 == t1
+    for (logits, hidden, token), (want_logits, want_hidden, want_token) in zip(ranks[0], want):
+        np.testing.assert_allclose(hidden, want_hidden, rtol=2e-5, atol=2e-5)
+        np.testing.assert_allclose(logits, want_logits, rtol=2e-5, atol=2e-5)
+        assert token == want_token == int(np.argmax(want_logits))

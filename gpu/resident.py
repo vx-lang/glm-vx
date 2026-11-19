@@ -2190,8 +2190,6 @@ class ResidentGLM:
         m, c = self.model, self.config
         if self._closed:
             raise RuntimeError('ResidentGLM is closed')
-        if self.tp is not None:
-            raise NotImplementedError('tensor parallelism runs forward() only so far')
         tokens = [int(t) for t in token_ids]
         if not 1 <= len(tokens) <= MANY_TOKENS or any(not 0 <= t < int(c['vocab_size']) for t in token_ids):
             raise ValueError(f'forward_many takes 1 to {MANY_TOKENS} tokens of the vocabulary')
@@ -2223,13 +2221,50 @@ class ResidentGLM:
         for i in range(count):
             self._rmsnorm(self._many_row(x, i), self._weight('model.norm.weight'), self._many_row(norm, i), m.eps)
         vocab = int(c['vocab_size'])
-        logits = self._many('logits', vocab)
         head = 'model.embed_tokens' if c.get('tie_word_embeddings', False) else 'lm_head'
+        rows = lambda t, width: np.frombuffer(t.download(), dtype=np.float32).reshape(MANY_TOKENS, width)[:count].copy()
+        if self.tp is not None:  # each rank's vocabulary rows (#63, item 8)
+            local = self.logits_local.shape[0]
+            logits = self._many('logits_local', local)
+            self._project_many(head, norm, logits, count)
+            if greedy:
+                return self._greedy_many_tp(logits, count), [self._many_row(norm, i) for i in range(count)]
+            gathered = self._many_gathered(local)
+            self.tp.collective.all_gather(logits.view((MANY_TOKENS * local,)), gathered, stream=self.stream)
+            parts = np.frombuffer(gathered.download(), dtype=np.float32).reshape(self.tp.size, MANY_TOKENS, local)
+            return np.concatenate(list(parts[:, :count]), axis=1).copy(), rows(norm, hidden)
+        logits = self._many('logits', vocab)
         self._project_many(head, norm, logits, count)
         if greedy:
             return self._argmax(logits, count), [self._many_row(norm, i) for i in range(count)]
-        rows = lambda t, width: np.frombuffer(t.download(), dtype=np.float32).reshape(MANY_TOKENS, width)[:count].copy()
         return rows(logits, vocab), rows(norm, hidden)
+
+    def _many_gathered(self, local):
+        if getattr(self, '_many_gathered_buffer', None) is None:
+            self._many_gathered_buffer = self._tensor((self.tp.size * MANY_TOKENS * local,))
+        return self._many_gathered_buffer
+
+    def _greedy_many_tp(self, logits, count):
+        """Each row's greedy token under tensor parallelism, as forward(logits='greedy') picks one: every rank's
+        argmax_pair over its vocabulary rows, one all-gather of the pairs (a 16-byte slot a row), then the first largest
+        (the lower rank, so the lower id, on a tie). A largest logit that is not finite raises ValueError."""
+        local = logits.shape[1]
+        if getattr(self, '_many_pairs', None) is None:
+            # a row's pair in a 16-byte slot: argmax_pair's out must start on a 16-byte boundary
+            self._many_pairs = self._tensor((MANY_TOKENS * 4,))
+            self._many_pairs_gathered = self._tensor((self.tp.size * MANY_TOKENS * 4,))
+        for i in range(count):
+            self._spawn('argmax_pair', out=self._many_pairs.view((2,), offset=i * 16), x=self._many_row(logits, i),
+                        dim=local, offset=self.tp.rank * local, threads=1024)
+        self.tp.collective.all_gather(self._many_pairs, self._many_pairs_gathered, stream=self.stream)
+        pairs = np.frombuffer(self._many_pairs_gathered.download(), dtype=np.float32).reshape(self.tp.size, MANY_TOKENS, 4)
+        tokens = []
+        for i in range(count):
+            best = int(np.argmax(pairs[:, i, 0]))
+            if not np.isfinite(pairs[best, i, 0]):
+                raise ValueError('nonfinite logits')
+            tokens.append(int(pairs[best, i, 1:2].view(np.int32)[0]))
+        return np.array(tokens, np.int32)
 
     def _layers_many(self, start, count):
         """Every layer for forward_many's tokens, from the embedding rows in x to the final residuals
@@ -2244,11 +2279,15 @@ class ResidentGLM:
                     self._rmsnorm(self._many_row(x, i), self._weight(prefix + '.input_layernorm.weight'),
                                   self._many_row(norm, i), m.eps)
                 attended = self._attention_many(layer, norm, start, count, layer > 0, counts)
+                for i in range(count):  # under TP each row's sum over the ranks, as _attention's (forward()'s bits)
+                    self._tp_sum(self._many_row(attended, i))
                 for i in range(count):
                     self._add(self._many_row(x_next, i), self._many_row(x, i), self._many_row(attended, i), hidden)
                     self._rmsnorm(self._many_row(x_next, i), self._weight(prefix + '.post_attention_layernorm.weight'),
                                   self._many_row(norm, i), m.eps)
                 ffn = self._feed_forward_many(layer, norm, count)
+                for i in range(count):
+                    self._tp_sum(self._many_row(ffn, i))
                 for i in range(count):
                     self._add(self._many_row(x, i), self._many_row(x_next, i), self._many_row(ffn, i), hidden)
         finally:
