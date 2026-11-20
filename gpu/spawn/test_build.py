@@ -200,6 +200,27 @@ def test_builds_add_from_vx(tmp_path):
 
 
 @needs_vxc
+def test_a_kernel_that_waits_for_earlier_kernels_says_so(tmp_path):
+    """Vx PR #3675: with VX_GPU_PDL=1 a kernel for sm_90a waits (griddepcontrol.wait) for the kernel before it, and
+    our manifest carries vxc's waits_for_earlier_kernels, which gpu/spawn/launch.py reads to start it early
+    (GLM_VX_PDL=1). Without VX_GPU_PDL it neither waits nor says so. Skipped for a vxc before #3675."""
+    machine = tmp_path / 'machine.vx'
+    machine.write_text(re.sub(r'(arch: nvptx64,\n)', r'\1  chip: sm_90a,\n', (HERE / 'machine.vx').read_text()))
+    got = {}
+    for pdl in ('', '1'):
+        out = tmp_path / f'add{pdl}.ptx'
+        env = {k: v for k, v in os.environ.items() if k != 'VX_GPU_PDL'} | ({'VX_GPU_PDL': pdl} if pdl else {})
+        result = subprocess.run([sys.executable, str(HERE / 'build.py'), '--source', str(HERE / 'add.vx'),
+                                 '--machine', str(machine), '--output', str(out)], text=True, capture_output=True, env=env)
+        assert result.returncode == 0, result.stderr
+        got[pdl] = ('griddepcontrol.wait' in out.read_text(),
+                    json.loads(out.with_suffix('.json').read_text()).get('waits_for_earlier_kernels', False))
+    if got['1'] == (False, False):
+        pytest.skip('this vxc predates Vx PR #3675 (VX_GPU_PDL)')
+    assert got == {'': (False, False), '1': (True, True)}
+
+
+@needs_vxc
 @pytest.mark.parametrize('kernel,first,second,message', [
     ('add', 'out', 'a', 'mut'),
     ('int4_matvec', 'packed', 'scales', 'bits wide'),
