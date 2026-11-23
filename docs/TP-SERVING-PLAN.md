@@ -540,7 +540,7 @@ multi-query mla_tc_at (k + 1 queries a launch).
     context) times a forward() step, a device step (the served greedy path), the verify step of 1-4 tokens, an MTP
     draft and an MTP catch-up row.
 
-**Status (2026-11-23): the target, and the first step-3 pieces (CPU emulator only).**
+**Status (2026-11-23): the target, and the step-3 pieces so far (CPU emulator only).**
 - **What SGLang does with MTP on our node** (z61, three rounds on the same 8x H200, EAGLE 5 steps, 6 draft tokens):
   2.19 ms a token on W1, 3.86 on ShareGPT, 2.27 on W3, against our 8.52 / 8.30 / 9.54 without MTP. Its verify
   rounds take about 13 ms and accept a median 3.9-4.0 tokens.
@@ -560,13 +560,31 @@ multi-query mla_tc_at (k + 1 queries a launch).
 - **validation/rank_profile.py `--verify`:** times forward_many of 1-8 tokens at one TP8 rank's shapes on one GPU,
   against the decode step. `--nsys-verify N` profiles one replay. Run with `--options '{"many_moe": "grouped"}'` and
   without for the A/B.
+- **`many_attention='rows'`** (new option, default 'tokens'; needs graph, fused_attention and mla_kernel='tc'):
+  a verify step's attention with each kernel launched once for all its tokens, not once a token. Seven new
+  kernels, each the decode kernel with a row dimension, reading each token's position, counts and cos and sin from
+  its input row, so a graph of a token count replays at any position:
+  - `kv_cache_rows_at`: both cache rows (kv_a_layernorm, RoPE, bf16), for `_rmsnorm` + `kv_rows_bf16_at` a token.
+  - `index_key_rows_at`: the indexer's key rows, for `index_key_at` a token.
+  - `fp8_matvec_cols_cvt_rows` and `fp8_matvec_heads_cvt_rows`: the two FP8 absorbs.
+  - `mla_q_rope_bf16_rows_at`, `mla_tc_rows_at` and `mla_flash_merge_rows_at`: the queries, MLA and the merge.
+  - Past index_topk, each token's indexer scores and top-k still run a token at a time (`_index_scores`, split out
+    of `_index_core`), after one launch each for the queries' RoPE (`iq_rows_prefill`) and the head weights' scale.
+  - The cache rows are written for all the tokens first; a token's selection never holds a later token's position,
+    so the results do not change.
+  - On the CPU emulator, each kernel is its decode kernel a row at a time, bit for bit
+    (gpu/test_spawn_verify_host.py), and forward_many with 'rows' gives many_attention='tokens''s bits: logits and
+    every cache byte, on one rank and on two ranks with 8 heads padded to 16 (gpu/test_resident_many.py). The
+    served index kernels (index_mma) run only on a GPU, so the CPU tests use index_scores_at and topk_select_at.
+  - Launches a layer for the attention after the projections: 7 a token before (9 to 13 on a full indexer's
+    layer, 1 in 4 of GLM-5.3's layers), 6 for all the tokens now (8 to 10 on a full indexer's layer, plus 2 a
+    token past index_topk). Not run on a GPU yet.
 - **Next, in order:**
-  1. One GPU: the A/B above, which waits on the budget.
-  2. Attention over the rows inside the step graph: q/kv rows, the indexer's rows kernels, and multi-query MLA.
-     prefill_attention='mla_tc''s sparse kernel is the candidate.
-  3. RoPE and the cache writes over the rows.
-  4. Accept on the device.
-  5. Then 8 GPUs against SGLang with MTP, three rounds.
+  1. One GPU: rank_profile --verify 1,2,4,6,8 with and without `{"many_moe": "grouped", "many_attention": "rows"}`
+     (and each alone), `--nsys-verify 6`, which waits on the budget.
+  2. The remaining per-token work: the indexer's scores and top-k past index_topk (a rows scores kernel that
+     reads each key once for all the tokens), and accept on the device.
+  3. Then 8 GPUs against SGLang with MTP, three rounds.
 
 ### 9. Decode ideas from Xingyu Dang's megakernel post (vx-7e's summary, 2026-11-19; not filed as issues yet)
 

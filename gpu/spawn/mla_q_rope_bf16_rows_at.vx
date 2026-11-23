@@ -1,0 +1,56 @@
+// mla_q_rope_bf16_at over forward_many's rows (#63, item 8: the MTP verify step), in one launch: row r's MLA queries in
+// bf16 in mla_tc_at's tile layout, with the rope rotated by the row's own cos and sin. Block gb = r * (heads / 16) + g
+// writes q_t[gb] and qr_t[gb], what mla_q_rope_bf16_at writes to q_t[g] and qr_t[g] from q_latent[r] and x[r] with
+// cosine = steps[r][0 .. 31] and sine = steps[r][32 .. 63] (forward_many's input rows: cos, sin, then the step
+// buffer), so per row its bits. q_latent[r] holds the row's `real` heads only (fp8_matvec_cols_cvt_rows' rows, back to
+// back): a head at or past `real` (mla_tc_at's heads padded to 16 under tensor parallelism) gets zeros, as the zero
+// rows of q_latent and q_rope gave mla_q_rope_bf16_at. Needs heads % 16 == 0, rank == 512 and rope_dim == 64;
+// otherwise it writes nothing.
+// spawn-include: device.vx
+
+pub fn glm_vx_spawn_mla_q_rope_bf16_rows_at(q_t: &mut Tensor<bf16, [?, ?, ?], Memory::HBM>, qr_t: &mut Tensor<bf16, [?, ?, ?], Memory::HBM>,
+                                            q_latent: &Tensor<f32, [?, ?], Memory::HBM>, x: &Tensor<f32, [?, ?], Memory::HBM>,
+                                            steps: &Tensor<f32, [?, ?], Memory::HBM>, rows: i32, heads: i32, real: i32,
+                                            rank: i32, rope_dim: i32, x_stride: i32, rope_at: i32) -> void {
+  spawn on(Topology::Device) {
+    for gb in 0..rows * (heads / 16) across blocks {
+      for hh in 0..2 across blocks {
+        for h in 0..8 across blocks {
+          for k in 0..128 across lanes(128) {
+            if heads % 16 == 0 && heads > 0 && rank == 512 && rope_dim == 64 {
+              let r: i32 = gb / (heads / 16);
+              let head: i32 = (gb % (heads / 16)) * 16 + hh * 8 + h;
+              let live: bool = head < real;
+              let hb: i32 = if live { head * 512 } else { 0 };
+              let v0: f32 = if live { q_latent[r][hb + k] } else { 0.0 };
+              let v1: f32 = if live { q_latent[r][hb + 128 + k] } else { 0.0 };
+              let v2: f32 = if live { q_latent[r][hb + 256 + k] } else { 0.0 };
+              let v3: f32 = if live { q_latent[r][hb + 384 + k] } else { 0.0 };
+              q_t[gb][hh * 128 + k][h] = v0 as bf16;
+              q_t[gb][(2 + hh) * 128 + k][h] = v1 as bf16;
+              q_t[gb][(4 + hh) * 128 + k][h] = v2 as bf16;
+              q_t[gb][(6 + hh) * 128 + k][h] = v3 as bf16;
+            }
+          }
+          for p in 0..32 across lanes(128) {
+            if heads % 16 == 0 && heads > 0 && rank == 512 && rope_dim == 64 && rope_at >= 0 && rope_at + 64 <= x_stride {
+              let r: i32 = gb / (heads / 16);
+              let head: i32 = (gb % (heads / 16)) * 16 + hh * 8 + h;
+              let live: bool = head < real;
+              let xb: i64 = ((if live { head } else { 0 }) as i64) * (x_stride as i64) + (rope_at as i64);
+              let a: f32 = if live { x[r][xb + (2 * p) as i64] } else { 0.0 };
+              let b: f32 = if live { x[r][xb + (2 * p + 1) as i64] } else { 0.0 };
+              let c: f32 = steps[r][p];
+              let s: f32 = steps[r][32 + p];
+              let even: f32 = if live { a * c - b * s } else { 0.0 };
+              let odd: f32 = if live { b * c + a * s } else { 0.0 };
+              qr_t[gb][hh * 64 + p][h] = even as bf16;
+              qr_t[gb][hh * 64 + 32 + p][h] = odd as bf16;
+            }
+          }
+        }
+      }
+    }
+  }
+  return;
+}

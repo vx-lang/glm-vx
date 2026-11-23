@@ -1,0 +1,76 @@
+// mla_flash_merge_at over forward_many's rows (#63, item 8: the MTP verify step), in one launch: block (rh, c), with
+// rh = r * heads + h, merges row r's splits of head h as mla_flash_merge_at does, with the row's own split count
+// (at[r][step_at + 3], forward_many's input rows as int32), into out[rh]: out [rows * heads, rank] is each row's
+// mla_flash_merge_at output back to back. numerator [rows * heads / 16, splits_max, 16 * rank] and stats
+// [rows * heads / 16, splits_max, 32] are mla_tc_rows_at's. Per row, mla_flash_merge_at's bits. Needs heads % 16 == 0,
+// rank == 512 and 0 < splits <= min(splits_max, 64); otherwise it writes nothing.
+// spawn-include: device.vx
+
+pub fn glm_vx_spawn_mla_flash_merge_rows_at(out: &mut Tensor<f32, [?, ?], Memory::HBM>, numerator: &Tensor<f32, [?, ?, ?], Memory::HBM>,
+                                            stats: &Tensor<f32, [?, ?, ?], Memory::HBM>, at: &Tensor<i32, [?, ?], Memory::HBM>,
+                                            step_at: i32, rows: i32, heads: i32, rank: i32, splits_max: i32) -> void {
+  spawn on(Topology::Device) {
+    for rh in 0..rows * heads across blocks {
+      for c in 0..4 across blocks {
+        let row: i32 = if heads > 0 { rh / heads } else { 0 };
+        let h: i32 = if heads > 0 { rh % heads } else { 0 };
+        let splits: i32 = at[row][step_at + 3];
+        let ok: bool = splits > 0 && splits <= splits_max && splits <= 64 && heads % 16 == 0 && rank == 512;
+        let n: i32 = if ok { splits } else { 0 };
+        let hg: i32 = if ok { row * (heads / 16) + h / 16 } else { 0 };
+        let g: i32 = h % 16;
+        // xs[w][lane]: split 32 * w + lane's m (-3e38 if it is past n or saw no token); fac its factor;
+        // dl its l times the factor. pm, pd: each subgroup's max and sum of dl (the same in every lane).
+        let mut xs = unsafe { Tensor<f32, [4, 32], Memory::SMEM>::uninit() };
+        let mut fac = unsafe { Tensor<f32, [4, 32], Memory::SMEM>::uninit() };
+        let mut dl = unsafe { Tensor<f32, [4, 32], Memory::SMEM>::uninit() };
+        let mut pm = unsafe { Tensor<f32, [4, 32], Memory::SMEM>::uninit() };
+        let mut pd = unsafe { Tensor<f32, [4, 32], Memory::SMEM>::uninit() };
+        for w in 0..4 across subgroups {
+          for lane in 0..32 across lanes {
+            let s: i32 = w * 32 + lane;
+            let r: i32 = if s < n { s } else { 0 };
+            let v: f32 = stats[hg][r][g * 2];
+            let l: f32 = stats[hg][r][g * 2 + 1];
+            xs[w][lane] = if s < n && l > 0.0 { v } else { -3.0e38 };
+          }
+          let m: f32 = lanes::max(&xs[w], 32);
+          for lane in 0..32 across lanes {
+            pm[w][lane] = m;
+          }
+        }
+        for w in 0..4 across subgroups {
+          for lane in 0..32 across lanes {
+            let m01: f32 = if pm[1][lane] > pm[0][lane] { pm[1][lane] } else { pm[0][lane] };
+            let m23: f32 = if pm[3][lane] > pm[2][lane] { pm[3][lane] } else { pm[2][lane] };
+            let m: f32 = if m23 > m01 { m23 } else { m01 };
+            let s: i32 = w * 32 + lane;
+            let r: i32 = if s < n { s } else { 0 };
+            let x: f32 = xs[w][lane];
+            let e: f32 = (x - m).fast_exp();
+            let f: f32 = if x > -1.0e38 { e } else { 0.0 };
+            fac[w][lane] = f;
+            dl[w][lane] = stats[hg][r][g * 2 + 1] * f;
+          }
+          let d: f32 = lanes::sum(&dl[w], 32);
+          for lane in 0..32 across lanes {
+            pd[w][lane] = d;
+          }
+        }
+        for t in 0..128 across lanes {
+          if ok {
+            let denominator: f32 = pd[0][t % 32] + pd[1][t % 32] + pd[2][t % 32] + pd[3][t % 32];
+            let mut sum: f32 = 0.0;
+            for s in 0..n {
+              sum = sum + numerator[hg][s][g * 512 + c * 128 + t] * fac[s / 32][s % 32];
+            }
+            let mut result: f32 = 0.0;
+            if denominator > 0.0 { result = sum / denominator; }
+            out[rh][c * 128 + t] = result;
+          }
+        }
+      }
+    }
+  }
+  return;
+}

@@ -251,3 +251,109 @@ def test_grouped_experts_need_device_experts():
         ResidentGLM(build(seed=3), ctx=Context(), max_tokens=32, many_moe='grouped')
     with pytest.raises(ValueError, match='many_moe'):
         ResidentGLM(build(seed=3), ctx=Context(), max_tokens=32, many_moe='tokens')
+
+
+# many_attention='rows' (#63, item 8): the verify step's attention with each kernel once for all its tokens, on the
+# production decode step's kernels (mla_kernel='tc', the block-FP8 absorb, fuse_mla_q). The tokens' positions, counts
+# and cos and sin come from their input rows, so the graph of a count replays at any position.
+TC = dict(device_experts=True, graph=True, fused_attention=True, mla_kernel='tc', norm_block=1024, fp8_kernels='cvt',
+          fuse_mla_q=True)
+ROWS_GROUPS = [4, 3, 3]  # index_topk 8 after 6 tokens: 2 tokens within it and 2 past it, then past it, then a replay
+
+
+def tc_model(index_topk=8, heads=16):
+    return fp8_model(109, num_attention_heads=heads, num_key_value_heads=heads, kv_lora_rank=512, qk_rope_head_dim=64,
+                     qk_head_dim=72, index_head_dim=64, index_topk=index_topk, hidden_size=144,
+                     moe_intermediate_size=144)[0]
+
+
+def cache_bytes(resident):
+    out = {}
+    for layer in range(resident.model.n_layers):
+        for name in ('latents', 'rope_keys', 'index_keys'):
+            cache = getattr(resident, name)[layer]
+            if cache is not None:
+                out[name, layer] = cache.download()
+    return out
+
+
+def rows_run(model, mode, ctx=Context, tp=None, **options):
+    """forward one token at a time (mode None) or forward_many in ROWS_GROUPS with many_attention=mode ('tokens' or
+    'rows'), after PREFIX: every position's logits, the next token's, the caches' bytes, the launches and the
+    replays."""
+    steps = (TOKENS[6:] + TOKENS[:4])[:sum(ROWS_GROUPS)]
+    extra = {} if mode is None else dict(many_attention=mode)
+    resident = ResidentGLM(model, ctx=ctx(), max_tokens=32, tp=tp, **TC, **extra, **options)
+    try:
+        for t in PREFIX:
+            resident.forward(t, logits=False)
+        if mode is None:
+            logits = np.stack([resident.forward(t) for t in steps])
+        else:
+            logits, at = [], 0
+            for n in ROWS_GROUPS:
+                logits.append(resident.forward_many(steps[at:at + n])[0])
+                at += n
+            logits = np.concatenate(logits)
+        launches, replays = dict(resident.launches), resident.replays
+        after = resident.forward(TOKENS[-1])
+        return logits, after, cache_bytes(resident), launches, replays
+    finally:
+        resident.close()
+
+
+def assert_same_rows(want, got):
+    np.testing.assert_array_equal(got[0].view(np.uint32), want[0].view(np.uint32))
+    np.testing.assert_array_equal(got[1].view(np.uint32), want[1].view(np.uint32))
+    assert got[2].keys() == want[2].keys()
+    for key in want[2]:
+        assert got[2][key] == want[2][key], key
+
+
+def test_rows_attention_is_the_token_paths_bits():
+    # Against many_attention='tokens' (forward_many's projections, fp8_matvec4_rows, are not forward()'s cvt kernels:
+    # forward() is close, not equal), bit for bit: logits, the next token's and every cache byte.
+    model = tc_model()
+    one, want, got = rows_run(model, None), rows_run(model, 'tokens'), rows_run(model, 'rows')
+    assert_same_rows(want, got)
+    np.testing.assert_allclose(got[0], one[0], rtol=0, atol=1e-4 * np.abs(one[0]).max())
+    launches = got[3]
+    # One launch a layer for each kernel, whatever the count. forward_many's layers run three times: the first count 4
+    # and the first count 3 eagerly, the second count 3 under capture (then replayed: no launches counted).
+    layers = model.n_layers
+    for name in ('kv_cache_rows_at', 'mla_q_rope_bf16_rows_at', 'mla_tc_rows_at', 'mla_flash_merge_rows_at',
+                 'fp8_matvec_cols_cvt_rows_ref', 'fp8_matvec_heads_cvt_rows_ref'):
+        assert launches.get(name, 0) == 3 * layers, name
+    # The token path's mla_tc_at a token a layer in those three runs (4 + 3 + 3 tokens); here none.
+    assert want[3]['mla_tc_at'] - launches.get('mla_tc_at', 0) == 10 * layers
+    assert launches['index_key_rows_at'] == 3 * sum(model.indexer_type(i) == 'full' for i in range(layers))
+    assert got[4] == want[4]
+
+
+def test_rows_attention_under_two_ranks_pads_the_heads():
+    # Tensor parallelism over 2 ranks: 8 heads a rank, padded to mla_tc_at's 16 (GLM-5.3 over 8 GPUs has 8 a rank).
+    # Every split Linear's slice on 128-wide FP8 scale blocks (gpu/test_tp.aligned_fp8_model): nope 16 + rope 64
+    # (q_b 640 rows a rank), value 16 (kv_b 256 rows, o_proj 128 columns).
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+    model = fp8_model(113, hidden_size=128, num_attention_heads=16, num_key_value_heads=16, qk_nope_head_dim=16,
+                      qk_rope_head_dim=64, qk_head_dim=80, v_head_dim=16, kv_lora_rank=512, index_head_dim=64,
+                      index_topk=8, intermediate_size=256, moe_intermediate_size=256)[0]
+    results = {}
+    for mode in ('tokens', 'rows'):
+        job = LocalJob(2)
+        results[mode] = run_ranks(job, lambda rank: rows_run(model, mode, tp=TensorParallel(rank, 2, job.member(rank))))
+    for mode in ('tokens', 'rows'):
+        assert_same_rows(results[mode][0], results[mode][1])  # the ranks agree
+    assert_same_rows(results['tokens'][0], results['rows'][0])
+    layers = model.n_layers
+    tokens, rows = results['tokens'][0][3], results['rows'][0][3]
+    assert rows['mla_tc_rows_at'] == 3 * layers and tokens['mla_tc_at'] - rows.get('mla_tc_at', 0) == 10 * layers
+
+
+def test_rows_attention_needs_the_production_kernels():
+    model = tc_model()
+    with pytest.raises(ValueError, match="many_attention must be"):
+        ResidentGLM(model, ctx=Context(), max_tokens=32, **TC, many_attention='all')
+    with pytest.raises(ValueError, match="needs graph=True, fused_attention=True and mla_kernel='tc'"):
+        ResidentGLM(model, ctx=Context(), max_tokens=32, **{**TC, 'mla_kernel': 'flash'}, many_attention='rows')

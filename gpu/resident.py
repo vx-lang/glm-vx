@@ -215,7 +215,7 @@ class ResidentGLM:
                  norm_block=256, fuse_glue=True, index_kernel='mma',
                  topk_blocks_from=65536, topk_bitmap=False, fold_shared=False, fuse_router=False, moe_down2=False, moe_mma=False, fuse_mla_q=False,
                  device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens', mtp_drafts=0,
-                 mtp_device_inputs=True, many_moe='rows', fuse_tp_norm=0, tp=None):
+                 mtp_device_inputs=True, many_moe='rows', many_attention='tokens', fuse_tp_norm=0, tp=None):
         if getattr(model, 'packed_weights', False):
             raise NotImplementedError('ResidentGLM supports expanded float32 weights only')
         if getattr(model, 'expert_placement', None) is not None:
@@ -302,6 +302,19 @@ class ResidentGLM:
         if many_moe == 'grouped' and not device_experts:
             raise ValueError("many_moe='grouped' needs device_experts=True")
         self.many_moe = many_moe
+        # many_attention (#63, item 8): forward_many's attention a token at a time with forward()'s kernels ('tokens'),
+        # or over all the tokens in one launch a kernel ('rows': kv_cache_rows_at, index_key_rows_at, the indexer's
+        # queries and weights over the rows, fp8_matvec_cols_cvt_rows, mla_q_rope_bf16_rows_at, mla_tc_rows_at,
+        # mla_flash_merge_rows_at, fp8_matvec_heads_cvt_rows; past index_topk each token's scores and top-k still a token
+        # at a time). Each repeats the decode kernel a row at a time with each token's position and counts read from its
+        # input row, so the same bits: a verify step of k tokens then costs about one token's launches, not k times them.
+        # For the production decode step's kernels: graph=True, fused_attention=True and mla_kernel='tc'; a layer without
+        # the block-FP8 absorb (fp8_kernels='cvt') runs a token at a time.
+        if many_attention not in ('tokens', 'rows'):
+            raise ValueError("many_attention must be 'tokens' or 'rows'")
+        if many_attention == 'rows' and not (graph and fused_attention and mla_kernel == 'tc'):
+            raise ValueError("many_attention='rows' needs graph=True, fused_attention=True and mla_kernel='tc'")
+        self.many_attention = many_attention
         # prefill_attention: prefill_chunk's attention a token at a time with forward()'s kernels ('tokens'), or in the
         # MHA form DeepSeek's and SGLang's prefill use ('mha': kv_b_proj expands every cached key's latent to its keys
         # and values, then one causal mha_prefill launch for the chunk; past index_topk, the indexer's scores and a
@@ -1374,42 +1387,48 @@ class ResidentGLM:
         self._rope(self.iq_rot, iq, self.index_heads, self.rot, self.index_dim, self.index_dim)
         self._launch('scale', self._grid(self.index_heads), _ELEMENTWISE_BLOCK,
                      [self.head_weights, head_weights_raw, F(_f32(self.index_heads ** -0.5, 'scale')), I(self.index_heads)])
+        self._index_scores(layer, tokens, self.iq_rot, self.head_weights)
+        self._select(tokens)
+
+    def _index_scores(self, layer, tokens, q, weights):
+        """The indexer's scores of the keys up to `tokens` into self.scores, for the rotated queries q
+        [index_heads * index_dim] and the scaled head weights `weights` [index_heads] (_index_core's, or a verify row's
+        under many_attention='rows'); the step buffer self.step gives tokens under replay. _select then takes the top-k."""
         scale = F(_f32(self.index_dim ** -0.5, 'scale'))
         hist = {} if self.score_bins is None else {'hist': self.score_bins}
         self._hist_counted = False
         if self.index_fp8:
             self._hist_counted = bool(hist)
             self._spawn('index_mma/index_scores_fp8' + ('_hist' if hist else '') + '_at', out=self.scores, **hist,
-                        q=self.iq_rot.view((self.index_heads, self.index_dim)), codes=self.index_codes[layer],
-                        scales=self.index_key_scales[layer], weights=self.head_weights, step=self.step,
+                        q=q.view((self.index_heads, self.index_dim)), codes=self.index_codes[layer],
+                        scales=self.index_key_scales[layer], weights=weights, step=self.step,
                         max_tokens=self.index_keys[layer].shape[0], heads=self.index_heads, dim=self.index_dim,
                         scale=_f32(self.index_dim ** -0.5, 'scale'))
         elif self.index_bf16:
             self._hist_counted = bool(hist)
             self._spawn('index_mma/index_scores_mma16' + ('_hist' if hist else '') + '_at', out=self.scores, **hist,
-                        q=self.iq_rot.view((self.index_heads, self.index_dim)), keys=self.index_words[layer],
-                        weights=self.head_weights, step=self.step, max_tokens=self.index_keys[layer].shape[0],
+                        q=q.view((self.index_heads, self.index_dim)), keys=self.index_words[layer],
+                        weights=weights, step=self.step, max_tokens=self.index_keys[layer].shape[0],
                         heads=self.index_heads, dim=self.index_dim, scale=_f32(self.index_dim ** -0.5, 'scale'))
         elif self.graph and self.index_kernel == 'mma' and self.index_heads == 32 and self.index_dim == 128:
             self._hist_counted = bool(hist)
             self._spawn('index_mma/index_scores_mma' + ('_hist' if hist else '') + '_at', out=self.scores, **hist,
-                        q=self.iq_rot.view((self.index_heads, self.index_dim)), keys=self.index_keys[layer],
-                        weights=self.head_weights, step=self.step, max_tokens=self.index_keys[layer].shape[0],
+                        q=q.view((self.index_heads, self.index_dim)), keys=self.index_keys[layer],
+                        weights=weights, step=self.step, max_tokens=self.index_keys[layer].shape[0],
                         heads=self.index_heads, dim=self.index_dim, scale=_f32(self.index_dim ** -0.5, 'scale'))
         elif self.graph and self.index_kernel == 'tc' and self.index_heads <= 32 and self.index_dim in (64, 128):
-            self._spawn('index_scores_tc_at', out=self.scores, q=self.iq_rot.view((self.index_heads, self.index_dim)),
-                        keys=self.index_keys[layer], weights=self.head_weights, step=self.step,
+            self._spawn('index_scores_tc_at', out=self.scores, q=q.view((self.index_heads, self.index_dim)),
+                        keys=self.index_keys[layer], weights=weights, step=self.step,
                         max_tokens=self.index_keys[layer].shape[0], heads=self.index_heads, dim=self.index_dim,
                         scale=_f32(self.index_dim ** -0.5, 'scale'))
         elif self.graph:
             self._launch('index_scores_at', (self.max_tokens + 3) // 4, 128,
-                         [self.scores, self.iq_rot, self.index_keys[layer], self.head_weights, self.step,
+                         [self.scores, q, self.index_keys[layer], weights, self.step,
                           I(self.index_heads), I(self.index_dim), scale])
         else:
             self._launch('index_scores', (tokens + 3) // 4, 128,
-                         [self.scores, self.iq_rot, self.index_keys[layer], self.head_weights, I(tokens), I(self.index_heads),
+                         [self.scores, q, self.index_keys[layer], weights, I(tokens), I(self.index_heads),
                           I(self.index_dim), scale])
-        self._select(tokens)
 
     def _multi_block_topk(self, tokens):
         """Whether a step of `tokens` selects with the multi-block top-k (long_topk='ilp_hist' past
@@ -2543,6 +2562,12 @@ class ResidentGLM:
             self._project_many(prefix + '.indexer.wk', x, ik, count)
             self._project_many(prefix + '.indexer.weights_proj', x, head_weights, count)
         heads_out = self._many('heads_out', self.heads * self.value_dim)
+        if self._many_rows_ok(layer):
+            self._attention_rows(layer, start, count, shared_ok, counts, query, compressed,
+                                 (iq, ik, head_weights) if full else None, heads_out)
+            attended = self._many('attn_out', self.hidden)
+            self._project_many(prefix + '.o_proj', heads_out, attended, count, bias)
+            return attended
         inputs = (self.cos, self.sin, self.step) if self.graph else None
         try:
             for i in range(count):
@@ -2569,10 +2594,146 @@ class ResidentGLM:
         return attended
 
     def _many_selection(self, i):
-        selections = self.__dict__.setdefault('_many_selections', {})
-        if i not in selections:
-            selections[i] = self._tensor((self.index_topk,), 'int32')
-        return selections[i]
+        """Token i's top-k: row i of _many_selected(), whichever path wrote it (a full indexer's layer writes it, the
+        shared layers after it read it)."""
+        matrix = self._many_selected()
+        return matrix.view((self.index_topk,), offset=i * matrix.shape[1] * 4)
+
+    def _many_selected(self):
+        """forward_many's selections, [MANY_TOKENS, index_topk rounded up to 64] int32: row i is token i's top-k (rows
+        256-byte aligned). With it, the positions 0, 1, ... in every row (_many_short), the selection of a token within
+        index_topk."""
+        if getattr(self, '_many_selected_rows', None) is None:
+            width = -(-self.index_topk // 64) * 64
+            self._many_selected_rows = self._tensor((MANY_TOKENS, width), 'int32')
+            self._many_short = self._tensor((MANY_TOKENS, width), 'int32',
+                                            np.tile(np.arange(width, dtype=np.int32), (MANY_TOKENS, 1)))
+        return self._many_selected_rows
+
+    def _many_rows_ok(self, layer):
+        """many_attention='rows' runs this layer's attention: the production kernels' bf16 caches and the block-FP8
+        absorb (fp8_kernels='cvt'), heads and widths mla_tc_at takes."""
+        prefix = f'model.layers.{layer}.self_attn'
+        return (self.many_attention == 'rows' and self.latents[layer].dtype == 'uint16'
+                and self.rope_keys[layer].dtype == 'uint16' and self.rank == 512 and self.rot == 64
+                and self.mla_heads % 16 == 0 and self.heads * self.value_dim % 16 == 0
+                and self._fp8_absorb(prefix) is not None)
+
+    def _many_tensor(self, name, shape, dtype='float32'):
+        """A scratch tensor of forward_many's rows path, allocated on first use."""
+        buffers = self.__dict__.setdefault('_many_tensors', {})
+        key = (name, tuple(shape), dtype)
+        if key not in buffers:
+            buffers[key] = self._tensor(shape, dtype)
+        return buffers[key]
+
+    def _attention_rows(self, layer, start, count, shared_ok, counts, query, compressed, index, heads_out):
+        """many_attention='rows': the attention of forward_many's count tokens after their projections, each kernel
+        once for all of them, into heads_out's rows (o_proj's inputs). Every token's cache rows go in first, then each
+        token attends to its own selection of positions up to its own: the cache rows of the tokens after it are there,
+        but no selection holds them (mla_tc_at reads only ids below the token's own tokens). index: (iq, ik, head
+        weights) rows for a full indexer. Each token's position, counts and cos and sin come from its input row
+        (forward_many's _many_inputs), so the graph replays at any position, with the bits of the token path."""
+        prefix = f'model.layers.{layer}.self_attn'
+        qk, hp, half = self.nope + self.rot, self.mla_heads, self.rot // 2
+        block = self._many_block
+        base = MANY_TOKENS * self.hidden * 4
+        steps = self._many_inputs.view((MANY_TOKENS, block), offset=base)
+        at = self._many_inputs.view((MANY_TOKENS, block), 'int32', offset=base)
+        rows = dict(at=at, step_at=2 * half)
+        # 1. Every token's latent and rope cache rows (kv_a_layernorm, RoPE, bf16).
+        latents, rope_keys = self.latents[layer], self.rope_keys[layer]
+        self._spawn('kv_cache_rows_at', latents=latents, rope_keys=rope_keys, compressed=compressed,
+                    weight=self._weight(prefix + '.kv_a_layernorm.weight'), steps=steps, rows=count,
+                    positions=latents.shape[0], rank=self.rank, rot=self.rot, eps=_f32(1e-6, 'epsilon', True),
+                    threads=self.norm_block, **rows)
+        # 2. A full indexer's key rows, then each token's selection; the shared layers after it read the same.
+        selected = self._many_selected()
+        if index is not None:
+            self._index_rows(layer, prefix + '.indexer', start, count, counts, index, steps, rows)
+        elif not shared_ok:
+            raise ValueError('Shared DSA layer has no preceding full indexer selection')
+        # 3. The absorbed queries: q_latent[h] = W_k[h]^T q_nope[h] for every token, then bf16 in mla_tc_at's tiles
+        # with the rope rotated (each token's cos and sin).
+        codes, scales = self._fp8_absorb(prefix)
+        latent_q = self._many('latent_q', self.heads * self.rank)
+        self._spawn('fp8_matvec_cols_cvt_rows' + self._cvt_suffix, out=latent_q.view((MANY_TOKENS * self.heads * self.rank,)),
+                    weight=codes, scales=scales, x=query.view((MANY_TOKENS * self.heads * qk,)), rows=count,
+                    x_rows=self.heads * qk, groups=self.heads, cols=self.rank, depth=self.nope,
+                    period=self.nope + self.value_dim, offset=0, x_stride=qk)
+        groups = hp // 16
+        q_t = self._many_tensor('q_t', (MANY_TOKENS * groups, 1024, 8), 'uint16')
+        qr_t = self._many_tensor('qr_t', (MANY_TOKENS * groups, 128, 8), 'uint16')
+        self._spawn('mla_q_rope_bf16_rows_at', q_t=q_t, qr_t=qr_t, q_latent=latent_q, x=query, steps=steps, rows=count,
+                    heads=hp, real=self.heads, rank=self.rank, rope_dim=self.rot, x_stride=qk, rope_at=self.nope)
+        # 4. MLA over each token's selection on the tensor cores, its splits merged.
+        nb = groups * self.splits_max
+        numerator = self._many_tensor('numerator', (MANY_TOKENS * nb * 16, self.rank))
+        stats = self._many_tensor('stats', (MANY_TOKENS * nb, 32))
+        self._spawn('mla_tc_rows_at', numerator=numerator, stats=stats, q_t=q_t.view((MANY_TOKENS * groups * 1024, 8)),
+                    qr_t=qr_t.view((MANY_TOKENS * groups * 128, 8)), cache_latent=latents, cache_rope=rope_keys,
+                    selected=selected, rows=count, heads=hp, rank=self.rank, rope_dim=self.rot, selection_stride=0,
+                    splits_max=self.splits_max, scale=_f32(qk ** -0.5, 'MLA scale', True), **rows)
+        attended = self._many_tensor('attended', (MANY_TOKENS * hp, self.rank))
+        self._spawn('mla_flash_merge_rows_at', out=attended,
+                    numerator=numerator.view((MANY_TOKENS * groups, self.splits_max, 16 * self.rank)),
+                    stats=stats.view((MANY_TOKENS * groups, self.splits_max, 32)), rows=count, heads=hp, rank=self.rank,
+                    splits_max=self.splits_max, **rows)
+        # 5. The value absorb: each head's latent sum back out through kv_b_proj's value rows.
+        self._spawn('fp8_matvec_heads_cvt_rows' + self._cvt_suffix,
+                    out=heads_out.view((MANY_TOKENS * self.heads * self.value_dim,)), weight=codes, scales=scales,
+                    x=attended.view((MANY_TOKENS * hp * self.rank,)), tokens=count, x_rows=hp * self.rank,
+                    rows=self.heads * self.value_dim, cols=self.rank, group=self.value_dim, x_stride=self.rank,
+                    period=self.nope + self.value_dim, offset=self.nope)
+
+    def _index_rows(self, layer, prefix, start, count, counts, index, steps, rows):
+        """A full indexer's part of _attention_rows: every token's key row (index_key_rows_at, and the FP8 or bf16
+        copies its scores kernel reads); a token within index_topk selects every cached token in position order (#43),
+        copied for all of them at once; past it, its queries rotated and head weights scaled over the rows, then its
+        scores and top-k (_index_scores, _select) a token at a time."""
+        iq, ik, head_weights_raw = index
+        keys = self.index_keys[layer]
+        self._spawn('index_key_rows_at', keys=keys.view((keys.shape[0], self.index_dim)), ik=ik,
+                    weight=self._weight(prefix + '.k_norm.weight'), bias=self._weight(prefix + '.k_norm.bias'),
+                    steps=steps, rows=count, positions=keys.shape[0], dim=self.index_dim, rot=self.rot,
+                    eps=_f32(1e-6, 'epsilon', True), threads=256, **rows)
+        if self.index_fp8 or self.index_bf16:  # the copies the scores kernels read, a token at a time
+            for i in range(count):
+                step = self._many_steps[i][2]
+                if self.index_fp8:
+                    self._spawn('index_mma/index_key_fp8_at', codes=self.index_codes[layer],
+                                scales=self.index_key_scales[layer], keys=keys, step=step, max_tokens=keys.shape[0],
+                                dim=self.index_dim)
+                if self.index_bf16:
+                    self._spawn('index_mma/index_key_bf16_at', words=self.index_words[layer], keys=keys, step=step,
+                                max_tokens=keys.shape[0], dim=self.index_dim)
+        selected = self._many_selected()
+        short = sum(start + i + 1 <= self.index_topk for i in range(count))  # the first tokens, if any
+        if short:
+            n = short * selected.shape[1]
+            self._copy(selected.view((n,)), self._many_short.view((n,)), n)
+        for i in range(short):
+            counts[i] = start + i + 1
+        if short == count:
+            return
+        heads, dim = self.index_heads, self.index_dim
+        q = self._many('iq_rot', heads * dim)
+        self._spawn('iq_rows_prefill', q_out=q.view((MANY_TOKENS, heads, dim)), iq=iq, steps=steps, rows=count,
+                    heads=heads, dim=dim, rot=self.rot)
+        weights = self._many('head_weights_scaled', heads)
+        self._launch('scale', self._grid(count * heads), _ELEMENTWISE_BLOCK,
+                     [weights.view((count * heads,)), head_weights_raw.view((count * heads,)),
+                      F(_f32(heads ** -0.5, 'scale')), I(count * heads)])
+        state = (self.step, self.selected)
+        try:
+            for i in range(short, count):
+                self.step, self.selected = self._many_steps[i][2], self._many_selection(i)
+                tokens = start + i + 1
+                self._index_scores(layer, tokens, self._many_row(q, i), self._many_row(weights, i))
+                self._select(tokens)
+                counts[i] = self.selected_count
+        finally:
+            self.step, self.selected = state
 
     def _feed_forward_many(self, layer, x, count):
         """_feed_forward for forward_many's tokens, one row a token: the dense MLP and the shared

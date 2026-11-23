@@ -1,0 +1,70 @@
+// glm_vx_spawn_index_key_rows_at (#63, item 8: the MTP verify step): index_key_rows with each row's position read on the
+// device, for forward_many's rows under a CUDA graph. Row t: wk's output ik[t] LayerNormed (weight, bias, eps; the hand
+// index_key_at's sums with `threads` lanes), its first rot values RoPE'd with the row's cos and sin in the packed
+// [rotated even, rotated odd] order, stored at the row's position: what index_key_at writes a step at a time. steps[t]
+// is forward_many's input row t as float32 (cos at 0.., sin at rot / 2..), at[t] the same row as int32, whose step
+// buffer starts at `step_at` (the rope's full width, 2 * (rot / 2)). The rows' positions are consecutive, as
+// forward_many's are: row t writes at row 0's position + t (an index Vx's race proof sees fix t), and a row whose own
+// step buffer says otherwise, or a position outside 0 .. positions - 1, writes nothing.
+// spawn-include: device.vx
+
+pub fn glm_vx_spawn_index_key_rows_at(keys: &mut Tensor<f32, [?, ?], Memory::HBM>, ik: &Tensor<f32, [?, ?], Memory::HBM>,
+                                      weight: &Tensor<f32, [?], Memory::HBM>, bias: &Tensor<f32, [?], Memory::HBM>,
+                                      steps: &Tensor<f32, [?, ?], Memory::HBM>, at: &Tensor<i32, [?, ?], Memory::HBM>,
+                                      step_at: i32, rows: i32, positions: i32, dim: i32, rot: i32, eps: f32,
+                                      threads: i32) -> void {
+  spawn on(Topology::Device) {
+    let base: i32 = at[0][step_at];  // the first row's position, the same for every block
+    for t in 0..rows across blocks {
+      if dim > 0 && eps > 0.0 && rot >= 0 && rot <= dim && rot % 2 == 0 && threads >= 32 && threads <= 1024 && threads % 32 == 0 {
+        let mut a = unsafe { Tensor<f32, [1024], Memory::SMEM>::uninit() };
+        let mut b = unsafe { Tensor<f32, [1024], Memory::SMEM>::uninit() };
+        for l in 0..1024 across lanes {
+          let mut s: f32 = 0.0;
+          if l < threads {
+            let mut d: i32 = l;
+            while d < dim { s = s + ik[t][d]; d = d + threads; }
+          }
+          a[l] = s;
+        }
+        let total: f32 = lanes::sum(&a, threads);
+        let mean: f32 = total / (dim as f32);
+        for l in 0..1024 across lanes {
+          let mut ss: f32 = 0.0;
+          if l < threads {
+            let mut d: i32 = l;
+            while d < dim {
+              let c: f32 = ik[t][d] - mean;
+              ss = ss + c * c;
+              d = d + threads;
+            }
+          }
+          b[l] = ss;
+        }
+        let squares: f32 = lanes::sum(&b, threads);
+        let var: f32 = squares / (dim as f32);
+        for d in 0..dim across lanes(256) {
+          let position: i32 = base + t;  // consecutive rows: an index that fixes t
+          let inv: f32 = 1.0 / (var + eps).sqrt();
+          let pairs: i32 = rot / 2;
+          if position >= 0 && position < positions && at[t][step_at] == position {
+            if d >= rot {
+              keys[position][d] = (ik[t][d] - mean) * inv * weight[d] + bias[d];
+            } else {
+              let p: i32 = d % pairs;
+              let e: i32 = p * 2;
+              let x0: f32 = (ik[t][e] - mean) * inv * weight[e] + bias[e];
+              let x1: f32 = (ik[t][e + 1] - mean) * inv * weight[e + 1] + bias[e + 1];
+              let c: f32 = steps[t][p];
+              let s: f32 = steps[t][pairs + p];
+              let mut v: f32 = x0 * c - x1 * s;
+              if d >= pairs { v = x1 * c + x0 * s; }
+              keys[position][d] = v;
+            }
+          }
+        }
+      }
+    }
+  }
+  return;
+}
