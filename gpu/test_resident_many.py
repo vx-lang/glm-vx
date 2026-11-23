@@ -56,6 +56,13 @@ def test_float32_tokens_as_one_step(count):
     assert_same(run(build(seed=3), TOKENS[6:6 + count]))
 
 
+def test_fp8_x4_six_tokens_read_each_weight_once_a_slab_of_four():
+    # Past four tokens (MANY_TOKENS 8, #63 item 8) the 4-vector kernels take slabs of four rows: still forward()'s bits.
+    model, _ = fp8_model(31, hidden_size=144, moe_intermediate_size=144)
+    results = run(model, (TOKENS[6:] + TOKENS[:3])[:6], fp8_kernels='x4', device_experts=True)
+    assert_same(results)
+
+
 @pytest.mark.parametrize('device_experts', [False, True])
 @pytest.mark.parametrize('kernels', ['hand', 'x4'])
 def test_fp8_tokens_as_one_step(kernels, device_experts):
@@ -91,10 +98,10 @@ def test_limits():
     model = build(seed=3)
     resident = ResidentGLM(model, ctx=Context(), max_tokens=8)
     try:
-        with pytest.raises(ValueError, match='1 to 4'):
+        with pytest.raises(ValueError, match='1 to 8'):
             resident.forward_many([])
-        with pytest.raises(ValueError, match='1 to 4'):
-            resident.forward_many([1, 2, 3, 4, 5])
+        with pytest.raises(ValueError, match='1 to 8'):
+            resident.forward_many(list(range(1, 10)))
         for t in TOKENS[:6]:
             resident.forward(t, logits=False)
         with pytest.raises(ValueError, match='max_tokens'):
@@ -199,3 +206,48 @@ def test_bf16_lm_head_rows_read_once_give_forwards_bits():
     results = run(model, TOKENS[6:9], matvec_kernels='x4')
     assert_same(results)
     assert results[1][3].get('bf16_matvec4_rows', 0) > 0
+
+
+@pytest.mark.parametrize('graph', [False, True])
+@pytest.mark.parametrize('fold', [False, True])
+def test_grouped_experts_over_the_tokens_stay_near_forward(graph, fold):
+    # many_moe='grouped' (#63, item 8, step 3): a verify step's routed experts grouped by expert over its tokens, as
+    # prefill_moe='grouped' runs them (the router over the rows, e4m3 inputs, one grouped GEMM each for gate, up and
+    # down), so each distinct expert is read once. Close to forward() a token at a time, not equal: e4m3 activations
+    # in every routed expert (test_resident_prefill pins the grouped layer against NumPy). One token stays forward()'s.
+    from gpu.test_resident import fp8_bf16_router_model
+    model = fp8_bf16_router_model(37, hidden_size=128, moe_intermediate_size=128)
+    options = dict(device_experts=True, fuse_router=True, fold_shared=fold, fp8_kernels='cvt' if fold else 'hand')
+    if graph:
+        options.update(graph=True, fused_attention=True)
+    (logits, after, _, _), (many_logits, many_after, _, launches) = run(model, TOKENS[6:10], many_moe='grouped',
+                                                                         **options)
+    scale = float(np.abs(logits).max())
+    np.testing.assert_allclose(many_logits, logits, atol=0.15 * scale)
+    np.testing.assert_allclose(many_after, after, atol=0.15 * scale)
+    assert launches['grouped_moe'] > 0 and launches.get('router_logits_rows', 0) == launches['grouped_moe']
+
+
+def test_one_token_keeps_its_experts_with_grouped_on():
+    # many_moe='grouped' leaves a one-token forward_many on forward()'s expert kernels: the same bits as 'rows'.
+    from gpu.test_resident import fp8_bf16_router_model
+    model = fp8_bf16_router_model(37, hidden_size=128, moe_intermediate_size=128)
+    got = {}
+    for many_moe in ('rows', 'grouped'):
+        resident = ResidentGLM(model, ctx=Context(), max_tokens=32, device_experts=True, fuse_router=True,
+                               fold_shared=True, fp8_kernels='cvt', many_moe=many_moe)
+        try:
+            for t in PREFIX:
+                resident.forward(t, logits=False)
+            got[many_moe] = (resident.forward_many(TOKENS[6:7])[0], dict(resident.launches))
+        finally:
+            resident.close()
+    np.testing.assert_array_equal(got['grouped'][0].view(np.uint32), got['rows'][0].view(np.uint32))
+    assert 'grouped_moe' not in got['grouped'][1]
+
+
+def test_grouped_experts_need_device_experts():
+    with pytest.raises(ValueError, match='many_moe'):
+        ResidentGLM(build(seed=3), ctx=Context(), max_tokens=32, many_moe='grouped')
+    with pytest.raises(ValueError, match='many_moe'):
+        ResidentGLM(build(seed=3), ctx=Context(), max_tokens=32, many_moe='tokens')

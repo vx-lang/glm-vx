@@ -540,6 +540,34 @@ multi-query mla_tc_at (k + 1 queries a launch).
     context) times a forward() step, a device step (the served greedy path), the verify step of 1-4 tokens, an MTP
     draft and an MTP catch-up row.
 
+**Status (2026-11-23): the target, and the first step-3 pieces (CPU emulator only).**
+- **What SGLang does with MTP on our node** (z61, three rounds on the same 8x H200, EAGLE 5 steps, 6 draft tokens):
+  2.19 ms a token on W1, 3.86 on ShareGPT, 2.27 on W3, against our 8.52 / 8.30 / 9.54 without MTP. Its verify
+  rounds take about 13 ms and accept a median 3.9-4.0 tokens.
+- **What that asks of us.** With the same acceptance (the same MTP layer, greedy), a round of 5 drafts and a
+  6-token verify step has to fit in about 12.7 ms to match ShareGPT. That is a verify step of about 1.3x a decode
+  step and drafts of about 0.3 ms.
+- **Why today's verify step can't.** Attention, the indexer, RoPE, the router and the routed experts run once per
+  token. Each extra token costs about 16 launches a layer and, by the decode profile, roughly 4-5 ms over 78 layers,
+  so speculation would about break even.
+- **`many_moe='grouped'`** (new option, default 'rows'): with two tokens or more, a verify step's routed experts
+  take prefill_moe='grouped''s path: the router over the rows, then one grouped block-FP8 GEMM each for gate, up
+  and down. So each distinct expert is read once for every token that picked it. Its buffers are sized for
+  MANY_TOKENS (_many_grouped_capacity), so the GEMM's grid fits a verify step, not a 2048-row chunk. Its values
+  are close to forward()'s, not equal (e4m3 inputs, as SGLang's); one token keeps forward()'s kernels.
+- **MANY_TOKENS 4 -> 8:** fp8_matvec4_rows and bf16_matvec4_rows take slabs of four rows, still forward()'s bits a
+  row with fp8_kernels='x4'.
+- **validation/rank_profile.py `--verify`:** times forward_many of 1-8 tokens at one TP8 rank's shapes on one GPU,
+  against the decode step. `--nsys-verify N` profiles one replay. Run with `--options '{"many_moe": "grouped"}'` and
+  without for the A/B.
+- **Next, in order:**
+  1. One GPU: the A/B above, which waits on the budget.
+  2. Attention over the rows inside the step graph: q/kv rows, the indexer's rows kernels, and multi-query MLA.
+     prefill_attention='mla_tc''s sparse kernel is the candidate.
+  3. RoPE and the cache writes over the rows.
+  4. Accept on the device.
+  5. Then 8 GPUs against SGLang with MTP, three rounds.
+
 ### 9. Decode ideas from Xingyu Dang's megakernel post (vx-7e's summary, 2026-11-19; not filed as issues yet)
 
 Source: https://dangxingyu.github.io/megakernel/ (repo github.com/dangxingyu/megakernel-zoo). Per vx-7e's summary:

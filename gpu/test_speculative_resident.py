@@ -140,7 +140,7 @@ def assert_rows_equal(got, want):
         np.testing.assert_array_equal(got[key].view(np.uint32), want[key].view(np.uint32), err_msg=str(key))
 
 
-@pytest.mark.parametrize('k', [1, 3])
+@pytest.mark.parametrize('k', [1, 3, 5])  # 5: SGLang's GLM-5.3 MTP drafts (MANY_TOKENS 8, #63 item 8)
 def test_greedy_generation_is_the_residents_greedy_decoding(model, k):
     want, want_rows, want_position = plain(model, PROMPT, 8)
     got, rows, position, stats = speculated(model, PROMPT, 8, draft_tokens=k)
@@ -189,7 +189,7 @@ def test_limits(model):
     resident = resident_of(model)
     try:
         with pytest.raises(ValueError, match='draft_tokens'):
-            speculative.generate(resident, PROMPT, 4, draft_tokens=4)
+            speculative.generate(resident, PROMPT, 4, draft_tokens=8)
         with pytest.raises(ValueError, match='rng'):
             speculative.generate(resident, PROMPT, 4, temperature=1.0)
     finally:

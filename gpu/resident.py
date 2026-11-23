@@ -170,7 +170,8 @@ TOPK_SORT_TOKENS = 2048  # gpu/spawn/topk_sort.vx sorts contexts up to this many
 # fp8_kernels='fma': the input width from which fp8_matvec_fma beats fp8_matvec_fma_tiles (H200: o_proj's
 # 16384 and mlp.down's 12288; at 6144 and below, fp8_matvec_fma_tiles).
 FMA_LONG_ROWS = 12288
-MANY_TOKENS = 4  # forward_many's limit: fp8_matvec4_rows takes up to four vectors (#16)
+MANY_TOKENS = 8  # forward_many's limit (#16; #63 item 8: SGLang's GLM-5.3 MTP verifies 6 tokens a round)
+ROWS_KERNEL = 4  # fp8_matvec4_rows and bf16_matvec4_rows take up to four vectors: more go in slabs of four
 PREFILL_TOKENS = 2048  # prefill_chunk's limit a call (#63, item 5b)
 TOPK_CHUNK = 2048  # past it, topk_chunks sorts chunks of this many, topk_merge merges them (#32)
 _MAX_GRID = 65535
@@ -214,7 +215,7 @@ class ResidentGLM:
                  norm_block=256, fuse_glue=True, index_kernel='mma',
                  topk_blocks_from=65536, topk_bitmap=False, fold_shared=False, fuse_router=False, moe_down2=False, moe_mma=False, fuse_mla_q=False,
                  device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens', mtp_drafts=0,
-                 mtp_device_inputs=True, fuse_tp_norm=0, tp=None):
+                 mtp_device_inputs=True, many_moe='rows', fuse_tp_norm=0, tp=None):
         if getattr(model, 'packed_weights', False):
             raise NotImplementedError('ResidentGLM supports expanded float32 weights only')
         if getattr(model, 'expert_placement', None) is not None:
@@ -290,6 +291,17 @@ class ResidentGLM:
         if prefill_moe not in ('tokens', 'grouped'):
             raise ValueError("prefill_moe must be 'tokens' or 'grouped'")
         self.prefill_moe = prefill_moe
+        # many_moe (#63, item 8, step 3): forward_many's routed experts for 2 or more tokens, a token at a time with
+        # forward()'s kernels ('rows': each token reads its own experts), or every (token, expert) pair grouped by
+        # expert as prefill_moe='grouped' does ('grouped': the router over the rows, one grouped block-FP8 GEMM each
+        # for gate, up and down, so each distinct expert is read once for all the tokens that picked it). 'grouped'
+        # quantizes the experts' inputs to e4m3 per 128 columns, as SGLang does: a verify step is then close to
+        # forward()'s values, not equal. One token stays on forward()'s kernels.
+        if many_moe not in ('rows', 'grouped'):
+            raise ValueError("many_moe must be 'rows' or 'grouped'")
+        if many_moe == 'grouped' and not device_experts:
+            raise ValueError("many_moe='grouped' needs device_experts=True")
+        self.many_moe = many_moe
         # prefill_attention: prefill_chunk's attention a token at a time with forward()'s kernels ('tokens'), or in the
         # MHA form DeepSeek's and SGLang's prefill use ('mha': kv_b_proj expands every cached key's latent to its keys
         # and values, then one causal mha_prefill launch for the chunk; past index_topk, the indexer's scores and a
@@ -2487,9 +2499,12 @@ class ResidentGLM:
             codes, scales, shape = self._fp8_weight(prefix)
             if tuple(shape) != (rows, cols):
                 raise ValueError(f'{prefix}: FP8 weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
-            self._spawn('fp8_matvec4_rows', out=out, weight=codes.view((rows * cols // 4,), 'uint32'),
-                        scales=scales.view((int(np.prod(scales.shape)),)), x=x.view((MANY_TOKENS * cols,)),
-                        rows=rows, cols=cols, m=count)
+            for first in range(0, count, ROWS_KERNEL):  # each weight read once a slab of up to four rows
+                m = min(ROWS_KERNEL, count - first)
+                self._spawn('fp8_matvec4_rows', out=out.view((m, rows), offset=first * rows * 4),
+                            weight=codes.view((rows * cols // 4,), 'uint32'),
+                            scales=scales.view((int(np.prod(scales.shape)),)),
+                            x=x.view((m * cols,), offset=first * cols * 4), rows=rows, cols=cols, m=m)
             if bias:
                 for i in range(count):
                     self._add(self._many_row(out, i), self._many_row(out, i), self._weight(prefix + '.bias'), rows)
@@ -2499,8 +2514,11 @@ class ResidentGLM:
             bits, shape = self._bf16_weight(prefix)
             if tuple(shape) != (rows, cols):
                 raise ValueError(f'{prefix}: BF16 weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
-            self._spawn('bf16_matvec4_rows', out=out, weight=bits.view((rows * cols // 2,), 'uint32'),
-                        x=x.view((MANY_TOKENS * cols,)), rows=rows, cols=cols, m=count)
+            for first in range(0, count, ROWS_KERNEL):
+                m = min(ROWS_KERNEL, count - first)
+                self._spawn('bf16_matvec4_rows', out=out.view((m, rows), offset=first * rows * 4),
+                            weight=bits.view((rows * cols // 2,), 'uint32'),
+                            x=x.view((m * cols,), offset=first * cols * 4), rows=rows, cols=cols, m=m)
             return out
         for i in range(count):
             self._linear(prefix, self._many_row(x, i), self._many_row(out, i), bias)
@@ -2558,7 +2576,8 @@ class ResidentGLM:
 
     def _feed_forward_many(self, layer, x, count):
         """_feed_forward for forward_many's tokens, one row a token: the dense MLP and the shared
-        experts once for all of them, the router and the routed experts per token."""
+        experts once for all of them, the router and the routed experts per token (many_moe='rows') or
+        grouped by expert over the tokens (many_moe='grouped', two tokens or more)."""
         c = self.config
         prefix = f'model.layers.{layer}.mlp'
         out = self._many('ffn_out', self.hidden)
@@ -2566,21 +2585,37 @@ class ResidentGLM:
             return self._mlp_many(prefix, x, out, count)
         experts, k = int(c['n_routed_experts']), int(c['num_experts_per_tok'])
         moe = self._many('moe_sum', self.hidden)
-        for i in range(count):
-            row = self._many_row(x, i)
-            self._route(prefix, row)
-            if self.device_experts:  # the sum straight into the token's row: no copy (#63, item 8)
-                self._device_moe(prefix, row, k, out=self._many_row(moe, i))
-            else:
-                self._copy(self.moe_sum, self.zeros, self.hidden)
-                self._host_experts(prefix, row, k)
-                self._copy(self._many_row(moe, i), self.moe_sum, self.hidden)
+        if count > 1 and self._many_grouped_ok(prefix):  # each distinct expert read once for the tokens (many_moe)
+            self._prefill_moe_grouped(prefix, x, count, out=moe, capacity=self._many_grouped_capacity())
+        else:
+            for i in range(count):
+                row = self._many_row(x, i)
+                self._route(prefix, row)
+                if self.device_experts:  # the sum straight into the token's row: no copy (#63, item 8)
+                    self._device_moe(prefix, row, k, out=self._many_row(moe, i))
+                else:
+                    self._copy(self.moe_sum, self.zeros, self.hidden)
+                    self._host_experts(prefix, row, k)
+                    self._copy(self._many_row(moe, i), self.moe_sum, self.hidden)
         n = count * self.hidden
         if int(c.get('n_shared_experts', 1)) > 0 and not self._folds_shared(prefix):
             shared = self._mlp_many(prefix + '.shared_experts', x, self._many('mlp_out', self.hidden), count)
             self._add(moe.view((n,)), moe.view((n,)), shared.view((n,)), n)
         self._copy(out.view((n,)), moe.view((n,)), n)
         return out
+
+    def _many_grouped_ok(self, prefix):
+        """many_moe='grouped' applies to this MoE layer: as _prefill_grouped_ok, for forward_many's tokens."""
+        if self.many_moe != 'grouped' or not self.device_experts or self._fused_experts(f'{prefix}.experts.0'):
+            return False
+        gate = self._stacked_experts(prefix, 'gate_proj', shared=self._folds_shared(prefix))
+        return gate[0] == 'fp8' and gate[2][0] % 128 == 0 and gate[2][1] % 128 == 0
+
+    def _many_grouped_capacity(self):
+        """The grouped rows of forward_many's tokens: MANY_TOKENS tokens' slots (k and the shared expert's), rounded
+        up to the grouped GEMM's 64-row tile, so its grid is sized for a verify step, not for prefill_chunk's rows."""
+        slots = int(self.config['num_experts_per_tok']) + 1
+        return -(-MANY_TOKENS * slots // 64) * 64
 
     def _mlp_many(self, prefix, x, out, count):
         width = self._out_features(prefix + '.gate_proj')
@@ -3203,23 +3238,26 @@ class ResidentGLM:
         weights.view((count * kk,)).upload(host_weights.tobytes())
         return ids, weights
 
-    def _grouped_rows(self, name, width, dtype='float32'):
+    def _grouped_rows(self, name, width, dtype='float32', capacity=None):
         """A [rows, width] matrix for prefill_chunk's grouped (token, expert) rows: the capacity's bucket times the
-        most slots a token (k, and the shared expert's)."""
+        most slots a token (k, and the shared expert's); or `capacity` rows (forward_many's, _many_grouped_capacity)."""
         buffers = self.__dict__.setdefault('_grouped_buffers', {})
-        if (name, width, dtype) not in buffers:
+        if capacity is None:
             slots = int(self.config['num_experts_per_tok']) + 1
-            buffers[name, width, dtype] = self._tensor((self._prefill_bucket(self._prefill_capacity()) * slots, width), dtype)
-        return buffers[name, width, dtype]
+            capacity = self._prefill_bucket(self._prefill_capacity()) * slots
+        if (name, width, dtype, capacity) not in buffers:
+            buffers[name, width, dtype, capacity] = self._tensor((capacity, width), dtype)
+        return buffers[name, width, dtype, capacity]
 
-    def _prefill_moe_grouped(self, prefix, x, count):
+    def _prefill_moe_grouped(self, prefix, x, count, out=None, capacity=None):
         """The routed experts of the first count rows of x, grouped by expert (prefill_moe='grouped'), all on the device:
         each row's k experts (and the shared expert last, with fold_shared; _prefill_route); the (token, expert) pairs
         grouped by expert in pair order (moe_group_count / _offsets / _place: Vx's std::nn counting sort) and each
         token's grouped rows ranked by expert id (moe_group_finish); the rows gathered and quantized to e4m3 per 128
         columns (fp8_quant_rows); gate and up as grouped block-FP8 GEMMs, SwiGLU, the activations quantized, down (bf16
         C); each token's rows weighted and added in ascending expert id (moe_combine_rows_bf16: moe_down's order).
-        Returns this rank's part, one row a token."""
+        Returns this rank's part, one row a token: out (forward_many's, many_moe='grouped') or prefill_chunk's moe_sum
+        rows. capacity: the grouped rows' buffers (default prefill_chunk's; _many_grouped_capacity for forward_many)."""
         c = self.config
         experts, k = int(c['n_routed_experts']), int(c['num_experts_per_tok'])
         shared = self._folds_shared(prefix)
@@ -3228,15 +3266,16 @@ class ResidentGLM:
         inter, hidden = gate[2]
         ids, weights = self._prefill_route(prefix, x, count, k, kk)
         rows = count * kk
-        capacity = self._grouped_rows('y', hidden, 'uint16').shape[0]
+        grouped = lambda name, width, dtype='float32': self._grouped_rows(name, width, dtype, capacity)
+        capacity = grouped('y', hidden, 'uint16').shape[0]
         blocks = -(-capacity // 256)
         meta = self.__dict__.setdefault('_group_meta', {})
-        if total not in meta:
-            meta[total] = (self._tensor((blocks, total), 'int32'), self._tensor((blocks, total), 'int32'),
-                           self._tensor((total + 1,), 'int32'), self._tensor((capacity,), 'int32'),
-                           self._tensor((capacity,), 'int32'), self._tensor((capacity,), 'int32'),
-                           self._tensor((capacity,), 'int32'))
-        counts, base, starts, order_all, tiles_all, slots_all, picks_all = meta[total]
+        if (total, capacity) not in meta:
+            meta[total, capacity] = (self._tensor((blocks, total), 'int32'), self._tensor((blocks, total), 'int32'),
+                                     self._tensor((total + 1,), 'int32'), self._tensor((capacity,), 'int32'),
+                                     self._tensor((capacity,), 'int32'), self._tensor((capacity,), 'int32'),
+                                     self._tensor((capacity,), 'int32'))
+        counts, base, starts, order_all, tiles_all, slots_all, picks_all = meta[total, capacity]
         flat_ids = ids.view((ids.shape[0] * kk,), 'int32').view((rows,), 'int32')
         order, tile_expert = order_all.view((rows,), 'int32'), tiles_all.view((rows,), 'int32')
         self._spawn('moe_group_count', counts=counts, ids=flat_ids, n=rows, experts=total)
@@ -3244,18 +3283,18 @@ class ResidentGLM:
                     n=rows, experts=total, align=1)
         self._spawn('moe_group_place', order=order, ids=flat_ids, base=base, n=rows)
         self._spawn('moe_group_finish', slots=slots_all, picks=picks_all, order=order, ids=flat_ids, rows=rows, kk=kk)
-        a_codes, a_scales = self._grouped_rows('a_codes', hidden, 'uint8'), self._grouped_rows('a_scales', hidden // 128)
+        a_codes, a_scales = grouped('a_codes', hidden, 'uint8'), grouped('a_scales', hidden // 128)
         self._spawn('fp8_quant_rows', codes=a_codes, scales=a_scales, x=x, src=order_all, rows=rows, cols=hidden, gather=kk)
-        g, u, act = (self._grouped_rows(n, inter) for n in ('gate', 'up', 'act'))
+        g, u, act = (grouped(n, inter) for n in ('gate', 'up', 'act'))
         self._grouped_gemm(a_codes, a_scales, gate[1], g, starts, rows, inter, hidden, total)
         self._grouped_gemm(a_codes, a_scales, up[1], u, starts, rows, inter, hidden, total)
         n = rows * inter
         self._swiglu(g.view((n,)), u.view((n,)), act.view((n,)), n)
-        q_codes, q_scales = self._grouped_rows('q_codes', inter, 'uint8'), self._grouped_rows('q_scales', inter // 128)
+        q_codes, q_scales = grouped('q_codes', inter, 'uint8'), grouped('q_scales', inter // 128)
         self._spawn('fp8_quant_rows', codes=q_codes, scales=q_scales, x=act, src=order_all, rows=rows, cols=inter, gather=0)
-        y = self._grouped_rows('y', hidden, 'uint16')  # down's C in bf16: half the bytes of its largest write
+        y = grouped('y', hidden, 'uint16')  # down's C in bf16: half the bytes of its largest write
         self._grouped_gemm(q_codes, q_scales, down[1], y, starts, rows, hidden, inter, total)
-        moe = self._prefill_rows('moe_sum', self.hidden)
+        moe = self._prefill_rows('moe_sum', self.hidden) if out is None else out
         self._spawn('moe_combine_rows_bf16', out=moe, y=y, slots=slots_all.view((capacity // kk, kk), 'int32'),
                     picks=picks_all.view((capacity // kk, kk), 'int32'), weights=weights, tokens=count, cols=hidden, kk=kk)
         self.launches['grouped_moe'] = self.launches.get('grouped_moe', 0) + 1
