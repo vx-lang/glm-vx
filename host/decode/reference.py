@@ -8,6 +8,9 @@ command's decode options), each token one device_step.
 Writes DIR/tokens-py.txt (each step's position, input token and chosen token), logits-py.bin (the f32 logits of every
 step from --logits-from on) and rope-py.bin (decode_inputs' table, as _device_setup uploads it).
 
+--prefill-rows R prefills the prompt's tokens before its last with prefill_chunk, in chunks of up to R (as
+ResidentSequenceModel feeds a prompt under the README serve command's prefill options), and starts the steps from its
+last token, as glm_decode --prefill-rows does.
 --time W,N then replays the last step's graph W times untimed and N times timed, as glm_decode --time does: CUDA events
 recorded on ResidentGLM's stream just before and after each graph launch, the end waited for before the next. It writes
 DIR/timing-py.txt, one replay's device time in ms a line. One GPU's step time, for diagnosis, not a served number.
@@ -21,7 +24,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from host.decode.record_launches import DECODE_OPTIONS  # noqa: E402
+from host.decode.record_launches import DECODE_OPTIONS, PREFILL_OPTIONS  # noqa: E402
 
 
 def time_replays(resident, warm, n):
@@ -61,16 +64,26 @@ def main():
     p.add_argument('--logits-from', type=int, default=0)
     p.add_argument('--out', required=True)
     p.add_argument('--time', default=None, help='W,N: W untimed and N timed replays of the last step\'s graph')
+    p.add_argument('--prefill-rows', type=int, default=0,
+                   help="prefill all but the prompt's last token in chunks of up to R (prefill_chunk), then step from it")
     args = p.parse_args()
     from gpu.tp_serve import build_rank, load_model
     prompt = [int(t) for t in Path(args.prompt).read_text().split()]
     model = load_model(args.checkpoint, args.layers)
-    resident, _tp = build_rank(model, 0, 1, args.max_tokens, options=DECODE_OPTIONS)
+    options = dict(DECODE_OPTIONS)
+    if args.prefill_rows:
+        options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows)
+    resident, _tp = build_rank(model, 0, 1, args.max_tokens, options=options)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     lines, logits = [], []
     last = None
-    for step in range(len(prompt) + args.generate):
+    first = 0
+    if args.prefill_rows and len(prompt) > 1:
+        first = len(prompt) - 1
+        for start in range(0, first, args.prefill_rows):
+            resident.prefill_chunk(prompt[start:min(start + args.prefill_rows, first)])
+    for step in range(first, len(prompt) + args.generate):
         given = prompt[step] if step < len(prompt) else None
         ticket = resident.device_step(given)
         chosen = resident.device_token(ticket)

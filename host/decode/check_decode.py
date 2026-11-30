@@ -31,12 +31,23 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def canonical_python(trace, spawn_dir):
-    """The trace's step events as glm_decode writes its log."""
+def _place(names, t):
+    """A recorded tensor as glm_decode logs a whole-buffer operand: name@offset+bytes."""
+    return f"{names[t['alloc']]}@{t['offset']}+{int(np.prod(t['shape'])) * np.dtype(t['dtype']).itemsize}"
+
+
+# cuBLASLt operands in the order glm_decode logs them.
+_MATMUL_OPERANDS = {'fp8_block': ('out', 'x_codes', 'x_scales', 'w_codes', 'w_scales'), 'bf16': ('out', 'x', 'w')}
+
+
+def canonical_python(trace, spawn_dir, uploads=None):
+    """The trace's step and prefill-chunk events as glm_decode writes its log. A chunk's uploads (not the weights',
+    which the plan checks) are `U name@offset+bytes` lines; their sha256s go to `uploads`, in order, except a tensor
+    map's (recorded as zeros), whose line ends in `maps`."""
     names = {a['id']: a['name'] for a in trace['allocations']}
     manifests = {}
     lines = []
-    in_step = False
+    in_step = in_chunk = False
     for e in trace['events']:
         kind = e['event']
         if kind == 'step_begin':
@@ -44,8 +55,37 @@ def canonical_python(trace, spawn_dir):
             lines.append(f"S step {e['position']}")
         elif kind == 'step_end':
             in_step = False
+        elif kind == 'chunk_begin':
+            in_step = in_chunk = True
+            lines.append(f"P chunk {e['start']} {e['count']}")
+        elif kind == 'chunk_end':
+            in_step = in_chunk = False
         elif not in_step:
             continue
+        elif kind == 'matmul':
+            if e['type'] == 'fp8_block' and e['layout'] != {'out_dtype': 'float32', 'orientation': 'weights_a'}:
+                lines.append(f"M unexpected layout {e['layout']}")
+                continue
+            if e['type'] == 'bf16' and e['layout']:
+                lines.append(f"M unexpected layout {e['layout']}")
+                continue
+            words = [f"ws={_place(names, e['workspace'])}"]
+            words += [f"{op}={_place(names, e['operands'][op])}" for op in _MATMUL_OPERANDS[e['type']]]
+            lines.append(f"M {'fp8' if e['type'] == 'fp8_block' else 'bf16'} m{e['m']} n{e['n']} k{e['k']} : " + ' '.join(words))
+        elif kind == 'tensor_map':
+            if (e['data_type'], e['swizzle'], e['l2_promotion']) != (0, '128B', '256B'):
+                lines.append(f"T unexpected map {e}")
+                continue
+            lines.append(f"T {names[e['alloc']]}@{e['offset']} {e['rows']}x{e['cols']} s{e['row_stride']} "
+                         f"b{e['box_rows']}x{e['box_cols']} e{e['element_bytes']}")
+        elif kind == 'upload' and in_chunk and not names[e['tensor']['alloc']].startswith(('w:', 'device.')):
+            name = names[e['tensor']['alloc']]
+            if name.startswith('_grouped.maps['):
+                lines.append(f"U {_place(names, e['tensor'])} maps")
+            else:
+                lines.append(f"U {_place(names, e['tensor'])}")
+                if uploads is not None:
+                    uploads.append(e['sha256'])
         elif kind == 'upload' and names[e['tensor']['alloc']] == 'device.state':
             lines.append('U device.state')
         elif kind == 'download_async':
@@ -236,7 +276,8 @@ def static(args):
     dry = Path(args.dry)
     failures = []
     # Launches.
-    want = canonical_python(trace, Path(args.spawn))
+    python_uploads = []
+    want = canonical_python(trace, Path(args.spawn), python_uploads)
     got = [l for l in (dry / 'launches-vx.txt').read_text().splitlines() if l]
     launches = sum(1 for l in want if l.startswith('L '))
     if args.binary and args.direct:
@@ -250,14 +291,42 @@ def static(args):
                 break
         if len(want) != len(got):
             failures.append(f'launch lines: python {len(want)}, vx {len(got)}')
+    # A prefill's chunk uploads: the bytes of each `U` line (but a tensor map's), in order, against Python's.
+    if python_uploads or (dry / 'uploads-vx.bin').exists():
+        blob = (dry / 'uploads-vx.bin').read_bytes() if (dry / 'uploads-vx.bin').exists() else b''
+        at, mine = 0, []
+        for line in got:
+            if line.startswith('U ') and not line.endswith(' maps') and '+' in line:
+                n = int(line.rsplit('+', 1)[1])
+                mine.append(hashlib.sha256(blob[at:at + n]).hexdigest())
+                at += n
+        if at != len(blob):
+            failures.append(f'uploads-vx.bin: {len(blob)} bytes, the U lines account for {at}')
+        bad = [i for i, (m, p) in enumerate(zip(mine, python_uploads)) if m != p]
+        if len(mine) != len(python_uploads) or bad:
+            failures.append(f'chunk uploads: {len(mine)} in the engine, {len(python_uploads)} in Python; '
+                            f'differing: {bad[:5]}')
+        else:
+            print(f'chunk uploads: the same bytes in all {len(mine)}')
     # Buffers, fills and weights.
     allocations = {a['name']: a for a in trace['allocations']}
     used = set()
+    in_chunk = False
+    chunk_uploaded = set()
     for e in trace['events']:
         if e['event'] == 'launch':
             used.update(a['tensor']['alloc'] for a in e['args'] if 'tensor' in a)
         elif e['event'] in ('download_async',):
             used.add(e['tensor']['alloc'])
+        elif e['event'] == 'matmul':
+            used.add(e['workspace']['alloc'])
+            used.update(t['alloc'] for t in e['operands'].values())
+        elif e['event'] in ('chunk_begin', 'chunk_end'):
+            in_chunk = e['event'] == 'chunk_begin'
+        elif e['event'] == 'upload' and in_chunk:
+            chunk_uploaded.add(e['tensor']['alloc'])
+    # The buffers a chunk uploads to are checked by the chunk's U lines, not as first contents.
+    chunk_names = {a['name'] for a in trace['allocations'] if a['id'] in chunk_uploaded}
     used_names = {a['name'] for a in trace['allocations'] if a['id'] in used}
     plan = (dry / 'plan-vx.txt').read_text().splitlines()
     buffers, fills, pieces = {}, {}, []
@@ -274,13 +343,21 @@ def static(args):
             pieces.append((name, int(at), shard, int(start), int(nbytes), widen == '1'))
     for name in sorted(used_names - set(buffers)):
         failures.append(f'buffer {name}: Python uses it, the engine has none')
+    # The engine uploads every weight up front, as the server's preload does; ResidentGLM on the recorder uploads
+    # each on first use. A weight that these steps never use (the indexer's queries in a prompt shorter than
+    # index_topk) is in the engine's plan only, which is right as long as none of the engine's launches uses it.
+    log_text = '\n'.join(got)
+    idle_weights = set()
     for name, nbytes in buffers.items():
         a = allocations.get(name)
-        if a is None:
+        if a is None and name.startswith('w:') and f' {name}@' not in log_text and f'={name}@' not in log_text:
+            idle_weights.add(name)
+        elif a is None:
             failures.append(f'buffer {name}: Python has none')
         elif a['nbytes'] != nbytes:
             failures.append(f'buffer {name}: {nbytes} bytes, Python {a["nbytes"]}')
-    print(f'buffers: {len(buffers)} in the engine, {len(used_names)} used by Python\'s steps')
+    print(f'buffers: {len(buffers)} in the engine, {len(used_names)} used by Python\'s steps'
+          + (f'; {len(idle_weights)} weights these steps do not use' if idle_weights else ''))
     rope_name = 'device.positions'
     for name, data in fills.items():
         if name == rope_name:
@@ -292,7 +369,8 @@ def static(args):
     # Python's first-content uploads that the engine lacks (a buffer Python fills, the engine leaves undefined).
     for name in sorted(used_names):
         a = allocations[name]
-        if a['uploads'] and name not in fills and not name.startswith('w:') and name not in ('device.state',):
+        if (a['uploads'] and name not in fills and not name.startswith('w:') and name not in ('device.state',)
+                and name not in chunk_names):
             failures.append(f'fill {name}: Python uploads first contents, the engine none')
     shards = {}
     expect = {}
@@ -301,6 +379,8 @@ def static(args):
             expect[name] = {(u[0], u[1]): u[2] for u in allocations[name]['uploads']} if name in allocations else {}
     checked = 0
     for name, at, shard, start, nbytes, widen in pieces:
+        if name in idle_weights:
+            continue
         f = shards.get(shard)
         if f is None:
             f = shards[shard] = open(Path(args.checkpoint) / shard, 'rb')

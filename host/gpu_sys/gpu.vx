@@ -2,7 +2,7 @@
 // (`glm_vx_spawn_*`) directly, and Vx's runtime launches it, on the stream that `Stream::for_vx`
 // sets. gpu_sys holds what that leaves: the device's primary context (the one Vx's runtime uses),
 // device memory, streams, events, CUDA graphs, tensor maps, Vx's peer buffers and cuBLASLt's
-// bfloat16 matmul. `Kernel` launches a PTX file itself, for the kernels that a direct call cannot
+// bfloat16 and block-FP8 matmuls. `Kernel` launches a PTX file itself, for the kernels that a direct call cannot
 // launch as built: a `// spawn-maxnreg` kernel, whose register budget build.py adds to the PTX
 // after vxc writes it, and fp8_gemm's, which are built with another machine file (sm_90a).
 //
@@ -1545,6 +1545,207 @@ impl Bf16Matmul {
 
 impl Drop for Bf16Matmul {
   fn drop(self : &mut Bf16Matmul) -> void {
+    if !is_null_mut(self.c) {
+      let _c = unsafe { cublasLtMatrixLayoutDestroy(self.c) };
+    }
+    if !is_null_mut(self.b) {
+      let _b = unsafe { cublasLtMatrixLayoutDestroy(self.b) };
+    }
+    if !is_null_mut(self.a) {
+      let _a = unsafe { cublasLtMatrixLayoutDestroy(self.a) };
+    }
+    if !is_null_mut(self.desc) {
+      let _d = unsafe { cublasLtMatmulDescDestroy(self.desc) };
+    }
+    if !is_null_mut(self.handle) {
+      let _h = unsafe { cublasLtDestroy(self.handle) };
+    }
+  }
+}
+
+// cuBLASLt's block scales (cublasLt.h): the descriptor's scale pointers and modes.
+const CUDA_R_8F_E4M3 : i32 = 28;
+const DESC_A_SCALE_POINTER : i32 = 17;
+const DESC_B_SCALE_POINTER : i32 = 18;
+const DESC_A_SCALE_MODE : i32 = 31;
+const DESC_B_SCALE_MODE : i32 = 32;
+const SCALE_VEC128_32F : i32 = 4;
+const SCALE_BLK128x128_32F : i32 = 5;
+
+/// A cuBLASLt matmul on a workspace that the caller keeps and passes to each run, as
+/// gpu/resident.py's prefill shares one workspace between all its matmuls on one stream. One of:
+/// - gpu/cublaslt.py's Fp8BlockMatmul ('weights_a', out float32): out = dequant(x) dequant(W)^T for
+///   m tokens, x [mp, k] e4m3 codes with VEC128 scales [k / 128, mp], W [n, k] e4m3 codes with
+///   128x128 block scales [ceil(n / 128), roundup(k / 128, 4)];
+/// - its Bf16Matmul with plain strides: out = x W^T, x [mp, k] and W [n, k] bfloat16 bits.
+/// Either way float32 sums and out float32 [mp, n], token i's n outputs at out[i n .. (i + 1) n].
+/// mp (`padded_m`) is m rounded up to a multiple of 4, so rows m .. mp - 1 of x are multiplied too
+/// and their outputs are not used. It owns its handle, descriptor and layouts; the algorithm is
+/// cuBLASLt's heuristic for the workspace's size, as in gpu/cublaslt.py.
+struct LtMatmul {
+  handle : *mut i8,
+  desc : *mut i8,
+  a : *mut i8,
+  b : *mut i8,
+  c : *mut i8,
+  heuristic : LtHeuristic,
+  fp8 : bool,
+  padded_m : u64,
+  n : u64,
+  k : u64,
+  workspace_bytes : u64,
+
+  invariant true,
+}
+
+fn lt_set_desc_u64(desc : *mut i8, attribute : i32, value : u64) -> Result<i32, CuError> {
+  let mut v : u64 = value;
+  let typed : *mut u64 = &mut v;
+  let bytes : *mut i8 = typed;
+  return lt_checked(unsafe { cublasLtMatmulDescSetAttribute(desc, attribute, bytes as *const i8, 8u64) },
+                    "cublasLtMatmulDescSetAttribute" as *const i8);
+}
+
+impl Gpu {
+  /// gpu/cublaslt.py's Fp8BlockMatmul(m, n, k, workspace=) for out float32 in its 'weights_a'
+  /// orientation, on `workspace` (each run takes the same memory or another at least as large).
+  /// k must be a multiple of 128.
+  pub fn fp8_block_matmul(self : &Gpu, m : u64, n : u64, k : u64, workspace : &DeviceMemory) -> Result<LtMatmul, CuError> {
+    if m < 1u64 || n < 1u64 || k < 128u64 || k % 128u64 != 0u64 || m > 1048576u64 || n > 1048576u64 || k > 1048576u64 {
+      return Result<LtMatmul, CuError>::Err(refused("gpu_sys: fp8_block_matmul needs 1 <= m, n <= 2^20 and k a multiple of 128 to 2^20" as *const i8));
+    }
+    return lt_matmul(m, n, k, workspace, true);
+  }
+
+  /// gpu/cublaslt.py's Bf16Matmul(m, n, k, workspace=) with plain strides, on `workspace`. k must be
+  /// a multiple of 8.
+  pub fn bf16_matmul_on(self : &Gpu, m : u64, n : u64, k : u64, workspace : &DeviceMemory) -> Result<LtMatmul, CuError> {
+    if m < 1u64 || n < 1u64 || k < 8u64 || k % 8u64 != 0u64 || m > 1048576u64 || n > 1048576u64 || k > 1048576u64 {
+      return Result<LtMatmul, CuError>::Err(refused("gpu_sys: bf16_matmul_on needs 1 <= m, n <= 2^20 and k a multiple of 8 to 2^20" as *const i8));
+    }
+    return lt_matmul(m, n, k, workspace, false);
+  }
+}
+
+fn lt_matmul(m : u64, n : u64, k : u64, workspace : &DeviceMemory, fp8 : bool) -> Result<LtMatmul, CuError> {
+  let padded_m = (m + 3u64) / 4u64 * 4u64;
+  // The handle, descriptor and layouts go into the value as soon as each is made, so that its drop
+  // destroys whichever were made when a later step fails.
+  let mut made = LtMatmul { handle : null_mut<i8>(), desc : null_mut<i8>(), a : null_mut<i8>(), b : null_mut<i8>(),
+                            c : null_mut<i8>(), heuristic : empty_heuristic(), fp8 : fp8, padded_m : padded_m, n : n,
+                            k : k, workspace_bytes : workspace.bytes };
+  let mut handle : *mut i8 = null_mut<i8>();
+  lt_checked(unsafe { cublasLtCreate(&mut handle) }, "cublasLtCreate" as *const i8)?;
+  made.handle = handle;
+  let mut desc : *mut i8 = null_mut<i8>();
+  lt_checked(unsafe { cublasLtMatmulDescCreate(&mut desc, CUBLAS_COMPUTE_32F, CUDA_R_32F) }, "cublasLtMatmulDescCreate" as *const i8)?;
+  made.desc = desc;
+  lt_set_desc_i32(desc, DESC_TRANSA, CUBLAS_OP_T)?;
+  lt_set_desc_i32(desc, DESC_TRANSB, CUBLAS_OP_N)?;
+  // D[n, mp] = W^T(k x n)^T x(k x mp), column major.
+  let in_type = if fp8 { CUDA_R_8F_E4M3 } else { CUDA_R_16BF };
+  if fp8 {
+    lt_set_desc_i32(desc, DESC_A_SCALE_MODE, SCALE_BLK128x128_32F)?;
+    lt_set_desc_i32(desc, DESC_B_SCALE_MODE, SCALE_VEC128_32F)?;
+  }
+  made.a = lt_layout(in_type, k, n, k)?;
+  made.b = lt_layout(in_type, k, padded_m, k)?;
+  made.c = lt_layout(CUDA_R_32F, n, padded_m, n)?;
+  if fp8 {
+    // The heuristic refuses the block-scale modes without scale pointers; the workspace's address
+    // stands in until a run sets the real ones (gpu/cublaslt.py does the same).
+    lt_set_desc_u64(desc, DESC_A_SCALE_POINTER, workspace.pointer)?;
+    lt_set_desc_u64(desc, DESC_B_SCALE_POINTER, workspace.pointer)?;
+  }
+  let mut preference : *mut i8 = null_mut<i8>();
+  lt_checked(unsafe { cublasLtMatmulPreferenceCreate(&mut preference) }, "cublasLtMatmulPreferenceCreate" as *const i8)?;
+  let mut size : u64 = workspace.bytes;
+  let typed : *mut u64 = &mut size;
+  let bytes : *mut i8 = typed;
+  let mut picked = lt_checked(unsafe { cublasLtMatmulPreferenceSetAttribute(preference, PREF_MAX_WORKSPACE_BYTES,
+                                                                            bytes as *const i8, 8u64) },
+                              "cublasLtMatmulPreferenceSetAttribute" as *const i8);
+  let mut heuristic = empty_heuristic();
+  let mut found : i32 = 0;
+  if picked.is_ok() {
+    picked = lt_checked(unsafe { cublasLtMatmulAlgoGetHeuristic(handle, desc, made.a, made.b, made.c, made.c, preference, 1,
+                                                                &mut heuristic, &mut found) },
+                        "cublasLtMatmulAlgoGetHeuristic" as *const i8);
+  }
+  let _p = unsafe { cublasLtMatmulPreferenceDestroy(preference) };
+  picked?;
+  if found < 1 {
+    return Result<LtMatmul, CuError>::Err(refused("gpu_sys: cuBLASLt has no algorithm for this matmul" as *const i8));
+  }
+  made.heuristic = heuristic;
+  return Result<LtMatmul, CuError>::Ok(made);
+}
+
+impl LtMatmul {
+  /// m rounded up to a multiple of 4: the rows of x and out that a run reads and writes.
+  pub fn padded_m(self : &LtMatmul) -> u64 {
+    return self.padded_m;
+  }
+
+  /// The block-FP8 matmul on `stream`: `out` float32 [padded_m, n], `x_codes` [padded_m, k] and
+  /// `x_scales` float32 [k / 128, padded_m], `w_codes` [n, k] and `w_scales` float32
+  /// [ceil(n / 128), roundup(k / 128, 4)]. Each must be at least that large, and `workspace` at least
+  /// the one it was made on. The device writes `out` and `workspace`; like a PTX launch's views
+  /// (`KernelArgs`), they are taken by shared reference.
+  pub fn run_fp8(self : &LtMatmul, out : &DeviceMemory, x_codes : &DeviceMemory, x_scales : &DeviceMemory,
+                 w_codes : &DeviceMemory, w_scales : &DeviceMemory, workspace : &DeviceMemory, stream : &Stream) -> Result<i32, CuError> {
+    if !self.fp8 {
+      return Result<i32, CuError>::Err(refused("gpu_sys: run_fp8 of a bf16 matmul" as *const i8));
+    }
+    let m = self.padded_m;
+    let kb = self.k / 128u64;
+    let padded_kb = (kb + 3u64) / 4u64 * 4u64;
+    if out.bytes < m * self.n * 4u64 || x_codes.bytes < m * self.k || x_scales.bytes < kb * m * 4u64
+       || w_codes.bytes < self.n * self.k || w_scales.bytes < (self.n + 127u64) / 128u64 * padded_kb * 4u64
+       || workspace.bytes < self.workspace_bytes {
+      return Result<i32, CuError>::Err(refused("gpu_sys: fp8 matmul memory smaller than its matrices" as *const i8));
+    }
+    if !usable_on(out.state, stream.raw) || !usable_on(x_codes.state, stream.raw) || !usable_on(x_scales.state, stream.raw)
+       || !usable_on(w_codes.state, stream.raw) || !usable_on(w_scales.state, stream.raw) || !usable_on(workspace.state, stream.raw) {
+      return Result<i32, CuError>::Err(refused_on_stream());
+    }
+    lt_set_desc_u64(self.desc, DESC_A_SCALE_POINTER, w_scales.pointer)?;
+    lt_set_desc_u64(self.desc, DESC_B_SCALE_POINTER, x_scales.pointer)?;
+    let alpha : f32 = 1.0;
+    let beta : f32 = 0.0;
+    return lt_checked(unsafe { cublasLtMatmul(self.handle, self.desc, &alpha, w_codes.pointer, self.a, x_codes.pointer, self.b,
+                                              &beta, out.pointer, self.c, out.pointer, self.c, &self.heuristic,
+                                              workspace.pointer, self.workspace_bytes, stream.raw) },
+                      "cublasLtMatmul" as *const i8);
+  }
+
+  /// The bfloat16 matmul on `stream`: `out` float32 [padded_m, n], `x` the bfloat16 bits of
+  /// [padded_m, k], `w` those of [n, k]. Each must be at least that large, and `workspace` at least
+  /// the one it was made on (`out` and `workspace` by shared reference, as in run_fp8).
+  pub fn run_bf16(self : &LtMatmul, out : &DeviceMemory, x : &DeviceMemory, w : &DeviceMemory, workspace : &DeviceMemory,
+                  stream : &Stream) -> Result<i32, CuError> {
+    if self.fp8 {
+      return Result<i32, CuError>::Err(refused("gpu_sys: run_bf16 of an fp8 matmul" as *const i8));
+    }
+    if out.bytes < self.padded_m * self.n * 4u64 || x.bytes < self.padded_m * self.k * 2u64 || w.bytes < self.n * self.k * 2u64
+       || workspace.bytes < self.workspace_bytes {
+      return Result<i32, CuError>::Err(refused("gpu_sys: bf16 matmul memory smaller than its matrices" as *const i8));
+    }
+    if !usable_on(out.state, stream.raw) || !usable_on(x.state, stream.raw) || !usable_on(w.state, stream.raw)
+       || !usable_on(workspace.state, stream.raw) {
+      return Result<i32, CuError>::Err(refused_on_stream());
+    }
+    let alpha : f32 = 1.0;
+    let beta : f32 = 0.0;
+    return lt_checked(unsafe { cublasLtMatmul(self.handle, self.desc, &alpha, w.pointer, self.a, x.pointer, self.b, &beta,
+                                              out.pointer, self.c, out.pointer, self.c, &self.heuristic,
+                                              workspace.pointer, self.workspace_bytes, stream.raw) },
+                      "cublasLtMatmul" as *const i8);
+  }
+}
+
+impl Drop for LtMatmul {
+  fn drop(self : &mut LtMatmul) -> void {
     if !is_null_mut(self.c) {
       let _c = unsafe { cublasLtMatrixLayoutDestroy(self.c) };
     }

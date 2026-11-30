@@ -205,13 +205,15 @@ struct Engine {
   graph_keys : Vec<i32>,
   graphs : Vec<Graph>,
   warmed : Vec<i32>,
+  // Prefill (glm_decode/prefill.vx's enable_prefill), when on.
+  pf : Vec<Prefill>,
 }
 
-fn err<T>(what : Vec<u8>) -> Result<T, Vec<u8>> {
+pub fn err<T>(what : Vec<u8>) -> Result<T, Vec<u8>> {
   return Result<T, Vec<u8>>::Err(what);
 }
 
-fn cu<T>(r : Result<T, CuError>) -> Result<T, Vec<u8>> {
+pub fn cu<T>(r : Result<T, CuError>) -> Result<T, Vec<u8>> {
   match r {
     Result<T, CuError>::Ok(v) => { return Result<T, Vec<u8>>::Ok(v); }
     Result<T, CuError>::Err(e) => { return Result<T, Vec<u8>>::Err(message(&e)); }
@@ -226,7 +228,7 @@ requires initialized(p, n)
 }
 
 // "model.layers." + l + the `n` bytes of `p`.
-fn layer_name(l : i64, p : *const u8, n : i32) -> Vec<u8>
+pub fn layer_name(l : i64, p : *const u8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -237,7 +239,7 @@ requires initialized(p, n)
   return out;
 }
 
-fn plus(base : &Vec<u8>, p : *const u8, n : i32) -> Vec<u8>
+pub fn plus(base : &Vec<u8>, p : *const u8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -247,7 +249,7 @@ requires initialized(p, n)
   return out;
 }
 
-fn weight_key(base : &Vec<u8>, p : *const u8, n : i32) -> Vec<u8>
+pub fn weight_key(base : &Vec<u8>, p : *const u8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -266,13 +268,13 @@ fn no_bf16() -> Bf16 {
   return Bf16 { buf : -1, rows : 0i64, cols : 0i64 };
 }
 
-fn le32(out : &mut Vec<u8>, v : u32) -> void {
+pub fn le32(out : &mut Vec<u8>, v : u32) -> void {
   for k in 0..4 {
     out.push(((v >> ((8 * k) as u32)) & 255u32) as u8);
   }
 }
 
-fn zeros(n : i64) -> Vec<u8> {
+pub fn zeros(n : i64) -> Vec<u8> {
   let mut out = Vec<u8>::with_capacity(n as i32);
   for _i in 0..n {
     out.push(0u8);
@@ -280,12 +282,12 @@ fn zeros(n : i64) -> Vec<u8> {
   return out;
 }
 
-fn ceil_div(a : i64, b : i64) -> i64 {
+pub fn ceil_div(a : i64, b : i64) -> i64 {
   return (a + b - 1i64) / b;
 }
 
 // gpu/resident.py's _grid: blocks of 256 for n elements, at most 65535.
-fn grid_of(n : i64) -> i32 {
+pub fn grid_of(n : i64) -> i32 {
   let g = ceil_div(n, 256i64);
   if g < 1i64 {
     return 1;
@@ -307,7 +309,7 @@ fn pad8(n : i64) -> i64 {
 impl Engine {
   // ---- Setup ----
 
-  fn buf(self : &mut Engine, name : Vec<u8>, bytes : i64) -> Result<i32, Vec<u8>> {
+  pub fn buf(self : &mut Engine, name : Vec<u8>, bytes : i64) -> Result<i32, Vec<u8>> {
     return self.bufs.add(&self.gpu, name, bytes);
   }
 
@@ -317,7 +319,7 @@ impl Engine {
     return Result<i32, Vec<u8>>::Ok(b);
   }
 
-  fn tensor(self : &Engine, name : &Vec<u8>) -> Result<i32, Vec<u8>> {
+  pub fn tensor(self : &Engine, name : &Vec<u8>) -> Result<i32, Vec<u8>> {
     let i = self.table.find(name);
     if i < 0 {
       let mut what = lit("the model folder lacks " as *const u8, 23);
@@ -327,7 +329,7 @@ impl Engine {
     return Result<i32, Vec<u8>>::Ok(i);
   }
 
-  fn info(self : &Engine, t : i32) -> TInfo {
+  pub fn info(self : &Engine, t : i32) -> TInfo {
     let dims = &self.table.tensors[t].dims;
     let mut elements = 1i64;
     for d in 0..dims.len() {
@@ -339,7 +341,7 @@ impl Engine {
                    bytes : self.table.tensors[t].end - self.table.tensors[t].start };
   }
 
-  fn piece(self : &mut Engine, buf : i32, at : i64, t : i32, widen : bool) -> void {
+  pub fn piece(self : &mut Engine, buf : i32, at : i64, t : i32, widen : bool) -> void {
     let shard = self.table.tensors[t].shard;
     let start = self.table.shards[shard].data_start + self.table.tensors[t].start;
     let bytes = self.table.tensors[t].end - self.table.tensors[t].start;
@@ -348,7 +350,7 @@ impl Engine {
 
   // A block-FP8 Linear `prefix`: its codes (`prefix.weight`) and scales (`.weight_scale_inv`) as stored,
   // in buffers named `codes_key` and `scales_key`.
-  fn fp8(self : &mut Engine, prefix : &Vec<u8>, codes_key : Vec<u8>, scales_key : Vec<u8>) -> Result<Fp8, Vec<u8>> {
+  pub fn fp8(self : &mut Engine, prefix : &Vec<u8>, codes_key : Vec<u8>, scales_key : Vec<u8>) -> Result<Fp8, Vec<u8>> {
     let w = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
     let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
     let wi = self.info(w);
@@ -545,7 +547,7 @@ impl Engine {
 
   // A gpu/spawn kernel: from its PTX, or as a Vx function (glm_decode/direct.vx) for the kernels
   // the engine calls directly. Either way logged by run_spawn first.
-  fn spawn_args(self : &mut Engine, kernel : i32, a : &Args) -> Result<i32, Vec<u8>> {
+  pub fn spawn_args(self : &mut Engine, kernel : i32, a : &Args) -> Result<i32, Vec<u8>> {
     let id = self.lk.run_spawn(kernel, &self.bufs, &self.stream, a)?;
     if id > 0 {
       call_direct(id, &self.bufs, &self.stream[0], a, &self.lk.spawns[kernel].manifest.params);
@@ -553,7 +555,7 @@ impl Engine {
     return Result<i32, Vec<u8>>::Ok(0);
   }
 
-  fn hand_args(self : &mut Engine, kernel : i32, grid : i32, block : i32, a : &Args) -> Result<i32, Vec<u8>> {
+  pub fn hand_args(self : &mut Engine, kernel : i32, grid : i32, block : i32, a : &Args) -> Result<i32, Vec<u8>> {
     return self.lk.run_hand(kernel, grid, block, &self.bufs, &self.stream, a);
   }
 
@@ -985,14 +987,17 @@ impl Engine {
         cu<i32>(self.stream[0].begin_capture())?;
       }
       let ran = self.body(short);
+      // The captured graph runs the step: logged as a replay, as ResidentGLM's first launch of it is.
       if self.live {
         let graph = cu<Graph>(self.stream[0].end_capture())?;
         let _r = ran?;
+        self.lk.note(&lit("G replay" as *const u8, 8));
         cu<i32>(graph.launch(&self.stream[0]))?;
         self.graphs.push(graph);
         self.graph_keys.push(key);
       } else {
         let _r = ran?;
+        self.lk.note(&lit("G replay" as *const u8, 8));
       }
     }
     self.position = position + 1i64;
@@ -1102,6 +1107,11 @@ impl Engine {
       out.push(32u8);
       push_dec(&mut out, self.bufs.bytes[b]);
       out.push(10u8);
+    }
+    for m in 0..self.bufs.map_names.len() {
+      push_lit(&mut out, "B " as *const u8, 2);
+      push_text(&mut out, &self.bufs.map_names[m]);
+      push_lit(&mut out, " 256\n" as *const u8, 5);
     }
     let hex = lit("0123456789abcdef" as *const u8, 16);
     for f in 0..self.fills.len() {
@@ -1300,7 +1310,7 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
     embed : no_bf16(), embed32 : -1, table_rows : -1, state : -1, final_norm : -1, lm_head : no_bf16(),
     position : 0i64, device_position : -1i64, tickets : 0i64, slot_positions : Vec<i64>::new(),
     host : Vec<HostMemory>::new(), events : Vec<Event>::new(), graph_keys : Vec<i32>::new(),
-    graphs : Vec<Graph>::new(), warmed : Vec<i32>::new(),
+    graphs : Vec<Graph>::new(), warmed : Vec<i32>::new(), pf : Vec<Prefill>::new(),
   };
   for _s in 0..4 {
     e.slot_positions.push(0i64);

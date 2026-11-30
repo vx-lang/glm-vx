@@ -10,7 +10,7 @@ launches it on the stream that gpu_sys sets with Vx's `vx_cuda_set_stream`. gpu_
 that leaves:
 - the primary context, which Vx's runtime also uses;
 - device memory, streams, events and CUDA graphs;
-- tensor maps, Vx's peer buffers and cuBLASLt's bfloat16 matmul.
+- tensor maps, Vx's peer buffers, and cuBLASLt's bfloat16 and block-FP8 matmuls.
 
 gpu_sys also launches a PTX file itself (`Gpu::load_kernel`, cuLaunchKernelEx) for two kinds of
 kernel that a direct call cannot launch as built:
@@ -32,7 +32,9 @@ the element types or the kernel's preconditions.
   - `Kernel` and `KernelArgs`, for the PTX path;
   - `MatrixTiles` and `TensorMaps` (cuTensorMapEncodeTiled);
   - `PeerBuffer`, Vx's memory that every rank of a job addresses;
-  - `Bf16Matmul`, gpu/cublaslt.py's bfloat16 matmul.
+  - `Bf16Matmul`, gpu/cublaslt.py's bfloat16 matmul;
+  - `LtMatmul`, gpu/cublaslt.py's block-FP8 matmul and its bfloat16 one on a workspace the caller keeps, as
+    gpu/resident.py's prefill shares one between its matmuls (host/glm_decode's prefill).
 - `glm_host/fp8_gemm.vx`: gpu/fp8_gemm.py's FP8GEMM and FP8GroupedGEMM (plan, tensor maps,
   launches) on gpu_sys.
 - `gpu_sys` is the only trusted code. `glm_host` and `gpu_sys_check` are built with
@@ -44,7 +46,7 @@ The values that one `Gpu::primary` makes share a state. While a graph of them li
 of them runs, dropping one only queues its free, and the last graph to drop does the queued frees.
 So a replay never uses freed memory. A use on a capturing stream of another `Gpu` value's memory or
 kernel is refused, since that graph would not hold its free back: `fill_words`, `copy_from`, a PTX
-launch and `Bf16Matmul::run` return an error, and a view for a direct call stops the program.
+launch and `Bf16Matmul::run` (and `LtMatmul`'s runs) return an error, and a view for a direct call stops the program.
 Limits:
 - one capture of a `Gpu` value's values at a time, on one stream;
 - a view taken before a capture and used in it is not checked;

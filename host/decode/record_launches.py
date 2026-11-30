@@ -27,6 +27,9 @@ sys.path.insert(0, str(ROOT))
 # The README serve command's decode options (its prefill options do not change device_step).
 DECODE_OPTIONS = dict(moe_down2=True, fuse_router=True, device_decode=True, moe_mma=True, fuse_mla_q=True,
                       topk_bitmap=True)
+# Its prefill options (prefill_chunk). prefill_sum='nccl' sums nothing at one rank.
+PREFILL_OPTIONS = dict(prefill_rows=2048, prefill_gemm='cublaslt', prefill_sum='nccl', prefill_moe='grouped',
+                       prefill_attention='mha_tc')
 _SIZES = {'float32': 4, 'int32': 4, 'uint32': 4, 'uint16': 2, 'uint8': 1, 'int64': 8, 'uint64': 8, 'float64': 8}
 
 
@@ -52,7 +55,8 @@ class Tensor:
 
     @property
     def pointer(self):
-        return 0x10000000 * (self.allocation.id + 1) + self.offset
+        # An allocation's views at its own 2**40 bytes: an address names its allocation and offset (tensor maps).
+        return ((self.allocation.id + 1) << 40) + self.offset
 
     closed = False
 
@@ -241,6 +245,92 @@ class Recorder:
         pass
 
 
+class PrefillRecorder(Recorder):
+    """The context for prefill_chunk. It has no spawn_kernel: ResidentGLM takes that as a test context and scores the
+    indexer with index_scores_rows, where a GPU takes gpu/index_chunk.py. record_libraries() makes the GPU path's
+    kernels and library calls record instead."""
+    spawn_kernel = None
+    driver = None
+
+    @contextlib.contextmanager
+    def _activate(self):
+        yield
+
+
+def _address(pointer):
+    """A recorded tensor's pointer as (allocation, offset)."""
+    return (pointer >> 40) - 1, pointer & ((1 << 40) - 1)
+
+
+class _LtHandle:
+    """gpu.cublaslt.CublasLt on a recording context: no library."""
+
+    def __init__(self, context, lib=None):
+        self.context = context
+
+    def close(self):
+        pass
+
+
+class _LtMatmul:
+    """A gpu.cublaslt matmul: each call logged with its shape (the padded rows, n, k), its layout keywords, the shared
+    workspace and its operands."""
+
+    def __init__(self, kind, lt, m, n, k, workspace, layout):
+        if workspace is None:
+            raise ValueError('prefill_chunk shares one workspace between its matmuls')
+        self.recorder, self.kind, self.n, self.k = lt.context, kind, n, k
+        self.padded_m = -(-m // 4) * 4
+        self.layout, self.workspace = layout, workspace
+
+    def _log(self, **operands):
+        self.recorder.log('matmul', type=self.kind, m=self.padded_m, n=self.n, k=self.k, layout=self.layout,
+                          workspace=self.workspace.describe(),
+                          operands={name: t.describe() for name, t in operands.items()})
+
+
+class _Fp8BlockMatmul(_LtMatmul):
+    def __init__(self, lt, m, n, k, *, out_dtype='float32', orientation='weights_a', workspace_bytes=32 << 20,
+                 workspace=None):
+        super().__init__('fp8_block', lt, m, n, k, workspace, {'out_dtype': out_dtype, 'orientation': orientation})
+
+    def __call__(self, out, x_codes, x_scales, w_codes, w_scales, stream=None):
+        self._log(out=out, x_codes=x_codes, x_scales=x_scales, w_codes=w_codes, w_scales=w_scales)
+        return out
+
+
+class _Bf16Matmul(_LtMatmul):
+    def __init__(self, lt, m, n, k, *, workspace_bytes=32 << 20, workspace=None, **layout):
+        super().__init__('bf16', lt, m, n, k, workspace, layout)
+
+    def __call__(self, out, x, w, stream=None):
+        self._log(out=out, x=x, w=w)
+        return out
+
+
+def record_libraries(recorder):
+    """Point what ResidentGLM's GPU path imports at the recorder: gpu/spawn kernels (gpu/spawn/launch.py's
+    SpawnKernel, which gpu/fp8_gemm.py and gpu/index_chunk.py use too), cuBLASLt (gpu/cublaslt.py) and tensor maps
+    (gpu/runtime.py's encode_tensor_map_2d: each logged with its matrix and box, its 128 bytes zeros)."""
+    import gpu.cublaslt
+    import gpu.runtime
+    import gpu.spawn.launch
+
+    def encode(driver, address, rows, cols, row_stride, box_rows, box_cols, *, element_bytes=1, data_type=0,
+               swizzle='128B', l2_promotion='256B'):
+        alloc, offset = _address(address)
+        recorder.log('tensor_map', alloc=alloc, offset=offset, rows=rows, cols=cols, row_stride=row_stride,
+                     box_rows=box_rows, box_cols=box_cols, element_bytes=element_bytes, data_type=data_type,
+                     swizzle=swizzle, l2_promotion=l2_promotion)
+        return bytes(128)
+
+    gpu.spawn.launch.SpawnKernel = SpawnKernel
+    gpu.cublaslt.CublasLt = _LtHandle
+    gpu.cublaslt.Fp8BlockMatmul = _Fp8BlockMatmul
+    gpu.cublaslt.Bf16Matmul = _Bf16Matmul
+    gpu.runtime.encode_tensor_map_2d = encode
+
+
 def name_allocations(resident, recorder):
     """Each allocation's name: the ResidentGLM attribute (or _weights / _device key) that holds its root."""
     names = {}
@@ -254,6 +344,8 @@ def name_allocations(resident, recorder):
                 visit(v, f'{name}[{i}]')
         elif isinstance(value, dict):
             for k, v in value.items():
+                if isinstance(k, tuple):  # prefill_chunk's scratch: (name, width, dtype) as name:width:dtype
+                    k = ':'.join(str(part) for part in k)
                 visit(v, f'{name}[{k}]' if not isinstance(k, str) or not name.startswith('w:') else f'{name}:{k}')
 
     for key, value in resident._weights.items():
@@ -261,9 +353,18 @@ def name_allocations(resident, recorder):
     for key, value in (resident._device or {}).items():
         visit(value, 'device.' + key)
     for key, value in vars(resident).items():
-        if key in ('_weights', '_device', 'model', 'config', 'ctx'):
+        if key in ('_weights', '_device', 'model', 'config', 'ctx', '_grouped'):
             continue
         visit(value, key)
+    grouped = getattr(resident, '_grouped', None)  # gpu/fp8_gemm.py's FP8GroupedGEMM: named by what it was made for
+    if grouped is not None:
+        named = lambda pointer: names.get(_address(pointer)[0], 'unnamed')
+        for dtype, t in grouped._dummy.items():
+            visit(t, f'_grouped.dummy[{dtype}]')
+        for (tiles, tiles_max), t in grouped._ranges.items():
+            visit(t, f'_grouped.ranges[{named(tiles)}:{tiles_max}]')
+        for (a, b, rows, n, k, experts), t in grouped._maps.items():
+            visit(t, f'_grouped.maps[{named(a)}:{named(b)}:{rows}:{n}:{k}:{experts}]')
     for allocation in recorder.allocations:
         allocation.name = names.get(allocation.id, f'unnamed#{allocation.id}')
 
@@ -274,25 +375,48 @@ def main():
     p.add_argument('--layers', type=int, default=4)
     p.add_argument('--max-tokens', type=int, default=4096)
     p.add_argument('--positions', default='5,3000', help='device_step positions to record (one graph key each)')
+    p.add_argument('--prompt', help='a file of decimal token ids: record its prefill instead (prefill_chunk over all '
+                                    'but the last token, in chunks of --prefill-rows, as ResidentSequenceModel feeds '
+                                    'them), then a device_step of the last token and one from the token it chose')
+    p.add_argument('--prefill-rows', type=int, default=PREFILL_OPTIONS['prefill_rows'])
     p.add_argument('--out', required=True)
     args = p.parse_args()
     from gpu.resident import ResidentGLM
     from gpu.tp_serve import OPTIONS, load_model
     model = load_model(args.checkpoint, args.layers)
-    ctx = Recorder()
-    resident = ResidentGLM(model, ctx=ctx, max_tokens=args.max_tokens, tp=None, **{**OPTIONS, **DECODE_OPTIONS})
-    steps = []
-    for position in [int(s) for s in args.positions.split(',')]:
-        resident.position = position
-        resident._device_position = None
-        start = len(ctx.events)
-        ctx.log('step_begin', position=position)
-        resident.device_step(1)
-        ctx.log('step_end', position=position)
-        steps.append((position, start, len(ctx.events)))
+    options = {**OPTIONS, **DECODE_OPTIONS}
+    if args.prompt:
+        options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows)
+        ctx = PrefillRecorder()
+        record_libraries(ctx)
+    else:
+        ctx = Recorder()
+    resident = ResidentGLM(model, ctx=ctx, max_tokens=args.max_tokens, tp=None, **options)
+    if args.prompt:
+        prompt = [int(t) for t in Path(args.prompt).read_text().split()]
+        if len(prompt) < 2:
+            raise SystemExit('a prefill needs a prompt of at least 2 tokens')
+        rows = resident.prefill_rows
+        for start in range(0, len(prompt) - 1, rows):
+            chunk = prompt[start:min(start + rows, len(prompt) - 1)]
+            ctx.log('chunk_begin', start=start, count=len(chunk))
+            resident.prefill_chunk(chunk)
+            ctx.log('chunk_end', start=start, count=len(chunk))
+        for given in (prompt[-1], None):
+            position = resident.position
+            ctx.log('step_begin', position=position)
+            resident.device_step(given)
+            ctx.log('step_end', position=position)
+    else:
+        for position in [int(s) for s in args.positions.split(',')]:
+            resident.position = position
+            resident._device_position = None
+            ctx.log('step_begin', position=position)
+            resident.device_step(1)
+            ctx.log('step_end', position=position)
     name_allocations(resident, ctx)
     out = {
-        'options': {**OPTIONS, **DECODE_OPTIONS}, 'max_tokens': args.max_tokens, 'layers': args.layers,
+        'options': options, 'max_tokens': args.max_tokens, 'layers': args.layers,
         'allocations': [{'id': a.id, 'name': a.name, 'nbytes': a.nbytes, 'dtype': a.dtype, 'shape': list(a.shape),
                          'uploads': a.uploads} for a in ctx.allocations],
         'events': ctx.events,
@@ -306,6 +430,16 @@ def main():
         kinds[key] = kinds.get(key, 0) + 1
     for (path, kernel, budget), n in sorted(kinds.items()):
         print(f'  {path:5} {kernel}{" (maxnreg)" if budget else ""}: {n}')
+    matmuls = {}
+    for e in ctx.events:
+        if e['event'] == 'matmul':
+            key = (e['type'], e['m'], e['n'], e['k'])
+            matmuls[key] = matmuls.get(key, 0) + 1
+    for (kind, m, n, k), count in sorted(matmuls.items()):
+        print(f'  cuBLASLt {kind} m={m} n={n} k={k}: {count}')
+    maps = sum(e['event'] == 'tensor_map' for e in ctx.events)
+    if maps:
+        print(f'  tensor maps: {maps}')
 
 
 if __name__ == '__main__':

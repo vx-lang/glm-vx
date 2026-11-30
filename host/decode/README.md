@@ -33,10 +33,13 @@ uses: gpu/tp_serve.py's `OPTIONS`, and the README serve command's decode options
   into page-locked memory.
 
 The packages are:
-- `gpu_sys`: trusted, the CUDA driver calls;
+- `gpu_sys`: trusted, the CUDA driver and cuBLASLt calls;
+- `glm_kernels` (build/decode_kernels): the directly called kernels, pasted with their device helpers;
 - `glm_decode` (host/glm_decode), `reader` and `front` (its JSON parser): built with `--no-trusted-code`.
 
-`build/glm_decode-audit.txt` lists the trusted code: only `gpu_sys`'s, and Vx's `core` and `std`.
+`build/glm_decode-audit.txt` lists the trusted code: `gpu_sys`'s; in `glm_kernels`, the device helpers of
+gpu/spawn's `device.vx` and `fp8_cvt_sm90.vx` (`unsafe` and `mlir!` blocks: fma, bfloat16 and FP8 conversions), which
+run on the GPU in the direct kernels; and Vx's `core` and `std`.
 
 ```
 bash gpu/build.sh && bash gpu/spawn/build.sh       # gpu/build: the PTX and manifests
@@ -86,6 +89,63 @@ also the same at all 65,536 that the engine takes (`--dry-run --max-tokens 65536
 Python used numpy's float32 `power`, `cos` and `sin`, which are not correctly rounded: 57,763 of the 4-layer proxy's
 278,528 words differed, by up to 2.4e-4. The H200 runs in `evidence/h200-20261130-step3` and `-step3b` were made
 then, with `--rope-table PY/rope-py.bin`, which loads a table from a file (reference.py writes Python's).
+
+## Prefill
+
+`--prefill-rows R` prefills a prompt's tokens before its last as `ResidentSequenceModel.prefill_tokens` feeds them:
+`prefill_chunk` calls of up to R tokens, under the README serve command's prefill options at one rank
+(`prefill_gemm="cublaslt"`, `prefill_moe="grouped"`, `prefill_attention="mha_tc"`; `prefill_sum` sums nothing at one
+rank). The decode steps then start from the prompt's last token. `glm_decode/prefill.vx`:
+- **Inputs:** the chunk's embedding rows (the BF16 table's rows, widened) and each token's RoPE row and step buffer,
+  uploaded.
+- **Linears:** over the chunk's rows, on cuBLASLt:
+  - FP8 ones: the rows quantized to e4m3 per 128 columns (`fp8_quant_groups`), then gpu_sys's `LtMatmul`
+    (gpu/cublaslt.py's `Fp8BlockMatmul`);
+  - the router's gate and the indexer's `weights_proj`: rounded to bfloat16 (`bf16_rows`), then its bfloat16 matmul.
+
+  All of them share one 32 MiB workspace, as in Python.
+- **Attention:** the cache rows (`kv_rows_prefill_bf16`, `index_key_rows`), then `kv_b_proj` over every cached
+  latent, then `mha_prefill_tc`. Past `index_topk`, the indexer chooses each query's keys first (`iq_rows_prefill`,
+  `index_q_bf16_at`, `index_scores_chunk_at` on the tensor cores, `topk_select_rows`), and `mha_prefill_sparse`
+  attends to them.
+- **Experts:** grouped by expert, with the shared one folded in:
+  - `moe_group_*` and `fp8_quant_rows`;
+  - fp8_gemm's grouped GEMM, its tensor maps made by gpu_sys;
+  - `moe_combine_rows_bf16`.
+- **Hand-off:** the chunk's last row goes to the decode step's inputs.
+
+It adds two kinds of weight to the upload:
+- `kv_b_proj` again as a plain Linear (decode keeps the absorb's copy);
+- each of its Linears' scales as `:fp8:cublaslt-scales`. That is gpu/cublaslt.py's `pack_weight_scales` layout,
+  which for GLM-5.3's widths is the stored scales.
+
+Its scratch buffers are made on first use, under ResidentGLM's names.
+
+**No GPU:**
+- `record_launches.py --prompt P --prefill-rows R` records `ResidentGLM`'s prefill and the two steps after it. The
+  GPU path's kernels, cuBLASLt calls and tensor maps record where it calls them, so it takes the GPU's branches.
+- `glm_decode --dry-run --prompt P --prefill-rows R` writes the same, plus `uploads-vx.bin`, the bytes of each chunk's
+  uploads.
+- `check_decode.py --static` compares these, in order:
+  - every launch;
+  - every cuBLASLt call (its shape, workspace and operands);
+  - every tensor map;
+  - every chunk upload's bytes.
+
+```
+python host/decode/record_launches.py --checkpoint PROXY --layers 4 --prompt P.txt --prefill-rows 2048 --out launches.json
+host/build/glm_decode PROXY gpu/build DRY --dry-run --prompt P.txt --prefill-rows 2048
+python host/decode/check_decode.py --static --trace launches.json --dry DRY --checkpoint PROXY
+```
+
+**One GPU:** the same prompt prefilled by both engines, then N greedy steps. Every step must choose the same token,
+with bit-identical logits.
+
+```
+python host/decode/reference.py --checkpoint PROXY --layers 4 --prompt P.txt --prefill-rows 2048 --generate 32 --out PY
+host/build/glm_decode PROXY gpu/build VX --prompt P.txt --prefill-rows 2048 --generate 32
+python host/decode/check_decode.py --gpu --vx VX --py PY
+```
 
 ## Step time
 
