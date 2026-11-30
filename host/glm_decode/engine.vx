@@ -9,6 +9,7 @@
 //   selected, or the indexer's top-k): run eagerly the first time, captured the second, replayed after;
 // - the device state [token, position] read back by an async copy into page-locked memory.
 import front::bytes;
+import glm_decode::direct;
 import glm_decode::launch;
 import glm_decode::manifest;
 import glm_decode::table;
@@ -542,8 +543,14 @@ impl Engine {
 
   // ---- Launch helpers ----
 
+  // A gpu/spawn kernel: from its PTX, or as a Vx function (glm_decode/direct.vx) for the kernels
+  // the engine calls directly. Either way logged by run_spawn first.
   fn spawn_args(self : &mut Engine, kernel : i32, a : &Args) -> Result<i32, Vec<u8>> {
-    return self.lk.run_spawn(kernel, &self.bufs, &self.stream, a);
+    let id = self.lk.run_spawn(kernel, &self.bufs, &self.stream, a)?;
+    if id > 0 {
+      call_direct(id, &self.bufs, &self.stream[0], a, &self.lk.spawns[kernel].manifest.params);
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
   }
 
   fn hand_args(self : &mut Engine, kernel : i32, grid : i32, block : i32, a : &Args) -> Result<i32, Vec<u8>> {
@@ -631,7 +638,7 @@ impl Engine {
     a2.i(if full { c.rows as i32 } else { 0 });
     a2.t1(x, 0i64, hidden);
     a2.i(hidden as i32);
-    self.lk.run_spawn(self.k.tiles3, &self.bufs, &self.stream, &a2)?;
+    self.spawn_args(self.k.tiles3, &a2)?;
     let la3 = self.layers[l];
     let mut a3 = Args::new();
     a3.p(self.q_res, 0i64, self.q_rank * 4i64);
@@ -663,7 +670,7 @@ impl Engine {
     a4.t1(self.inputs, step_at, 4i64);
     a4.i(self.rank as i32);
     a4.i(self.rot as i32);
-    self.lk.run_spawn(self.k.kv_rows, &self.bufs, &self.stream, &a4)?;
+    self.spawn_args(self.k.kv_rows, &a4)?;
     if full {
       let la5 = self.layers[l];
       let mut a5 = Args::new();
@@ -711,14 +718,14 @@ impl Engine {
         a8.i(self.index_heads as i32);
         a8.i(self.index_dim as i32);
         a8.f(as_bits((self.index_dim as f64).powf(-0.5f64)));
-        self.lk.run_spawn(self.k.index_scores, &self.bufs, &self.stream, &a8)?;
+        self.spawn_args(self.k.index_scores, &a8)?;
         let mut a9 = Args::new();
         a9.t1(self.selected, 0i64, self.index_topk);
         a9.t1(self.scores, 0i64, self.cap);
         a9.t1(self.score_bins, 0i64, 4096i64);
         a9.t1(self.inputs, step_at, 4i64);
         a9.i(self.index_topk as i32);
-        self.lk.run_spawn(self.k.topk, &self.bufs, &self.stream, &a9)?;
+        self.spawn_args(self.k.topk, &a9)?;
       }
     }
     let hp = self.heads;
@@ -734,7 +741,7 @@ impl Engine {
     a10.i((self.nope + self.value) as i32);
     a10.i(0);
     a10.i((self.nope + self.rot) as i32);
-    self.lk.run_spawn(self.k.cols_cvt, &self.bufs, &self.stream, &a10)?;
+    self.spawn_args(self.k.cols_cvt, &a10)?;
     let mut a11 = Args::new();
     a11.t3(self.q_t, 0i64, hp / 16i64, 1024i64, 8i64);
     a11.t3(self.qr_t, 0i64, hp / 16i64, 128i64, 8i64);
@@ -748,7 +755,7 @@ impl Engine {
     a11.i(self.rot as i32);
     a11.i((self.nope + self.rot) as i32);
     a11.i(self.nope as i32);
-    self.lk.run_spawn(self.k.q_rope, &self.bufs, &self.stream, &a11)?;
+    self.spawn_args(self.k.q_rope, &a11)?;
     let la12 = self.layers[l];
     let mut a12 = Args::new();
     a12.t2(self.numerator, 0i64, hp * self.splits_max, self.rank);
@@ -765,7 +772,7 @@ impl Engine {
     a12.i(0);
     a12.i(self.splits_max as i32);
     a12.f(as_bits(((self.nope + self.rot) as f64).powf(-0.5f64)));
-    self.lk.run_spawn(self.k.mla_tc, &self.bufs, &self.stream, &a12)?;
+    self.spawn_args(self.k.mla_tc, &a12)?;
     let mut a13 = Args::new();
     a13.t2(self.attended, 0i64, hp, self.rank);
     a13.t3(self.numerator, 0i64, hp / 16i64, self.splits_max, self.rank * 16i64);
@@ -774,7 +781,7 @@ impl Engine {
     a13.i(hp as i32);
     a13.i(self.rank as i32);
     a13.i(self.splits_max as i32);
-    self.lk.run_spawn(self.k.flash_merge, &self.bufs, &self.stream, &a13)?;
+    self.spawn_args(self.k.flash_merge, &a13)?;
     let la14 = self.layers[l];
     let mut a14 = Args::new();
     a14.t1(self.heads_out, 0i64, self.heads * self.value);
@@ -787,7 +794,7 @@ impl Engine {
     a14.i(self.rank as i32);
     a14.i((self.nope + self.value) as i32);
     a14.i(self.nope as i32);
-    self.lk.run_spawn(self.k.heads_cvt, &self.bufs, &self.stream, &a14)?;
+    self.spawn_args(self.k.heads_cvt, &a14)?;
     let o = self.layers[l].o;
     self.tiles(self.attn_out, 0i64, &o, self.heads_out, 0i64)?;
     return Result<i32, Vec<u8>>::Ok(0);
@@ -812,7 +819,7 @@ impl Engine {
       a.i(0);
       a.i(inter as i32);
       a.i(self.hidden as i32);
-      self.lk.run_spawn(self.k.moe_gate_up, &self.bufs, &self.stream, &a)?;
+      self.spawn_args(self.k.moe_gate_up, &a)?;
       let down = self.layers[l].down;
       self.tiles(self.ffn_out, 0i64, &down, self.act, 0i64)?;
       return Result<i32, Vec<u8>>::Ok(self.ffn_out);
@@ -832,7 +839,7 @@ impl Engine {
     a15.i(self.top_k as i32);
     a15.f(self.router_scale);
     a15.t1(self.router_arrivals, 0i64, 1i64);
-    self.lk.run_spawn(self.k.router, &self.bufs, &self.stream, &a15)?;
+    self.spawn_args(self.k.router, &a15)?;
     let la16 = self.layers[l];
     let inter = la16.gate.rows;
     let mut a16 = Args::new();
@@ -849,7 +856,7 @@ impl Engine {
     a16.i(0);
     a16.i(inter as i32);
     a16.i(self.hidden as i32);
-    self.lk.run_spawn(self.k.moe_gate_up, &self.bufs, &self.stream, &a16)?;
+    self.spawn_args(self.k.moe_gate_up, &a16)?;
     let la17 = self.layers[l];
     let mut a17 = Args::new();
     a17.t1(self.moe_sum, 0i64, self.hidden);
@@ -862,7 +869,7 @@ impl Engine {
     a17.i(count as i32);
     a17.i(la17.down.rows as i32);
     a17.i(la17.down.cols as i32);
-    self.lk.run_spawn(self.k.moe_down, &self.bufs, &self.stream, &a17)?;
+    self.spawn_args(self.k.moe_down, &a17)?;
     return Result<i32, Vec<u8>>::Ok(self.moe_sum);
   }
 
@@ -879,7 +886,7 @@ impl Engine {
     a18.i(self.vocab as i32);
     a18.i(self.cap as i32);
     a18.i(0);
-    self.lk.run_spawn(self.k.decode_inputs, &self.bufs, &self.stream, &a18)?;
+    self.spawn_args(self.k.decode_inputs, &a18)?;
     // The residual stream ping-pongs between the step's inputs and x_next; after each layer's two swaps
     // it is back in the inputs.
     let mut x = self.inputs;
@@ -922,12 +929,12 @@ impl Engine {
     a19.i(self.vocab as i32);
     a19.i(0);
     a19.i(1024);
-    self.lk.run_spawn(self.k.argmax_pair, &self.bufs, &self.stream, &a19)?;
+    self.spawn_args(self.k.argmax_pair, &a19)?;
     let mut a20 = Args::new();
     a20.t1(self.state, 0i64, 2i64);
     a20.t1(self.greedy_pair, 0i64, 2i64);
     a20.i(1);
-    self.lk.run_spawn(self.k.decode_next, &self.bufs, &self.stream, &a20)?;
+    self.spawn_args(self.k.decode_next, &a20)?;
     return Result<i32, Vec<u8>>::Ok(0);
   }
 
@@ -1030,6 +1037,50 @@ impl Engine {
   pub fn seek(self : &mut Engine, position : i64) -> void {
     self.position = position;
     self.device_position = -1i64;
+  }
+
+  /// The device time of `n` replays of the current step's graph, one by one, after `warm` untimed
+  /// ones, in milliseconds (live). Each replay is one decode step from the token the step before
+  /// chose: CUDA events are recorded on the engine's stream just before and just after its graph
+  /// launch, and the end event is waited for before the next replay, as host/decode/reference.py's
+  /// --time does on ResidentGLM. The steps stay in the key of the current position (short or long),
+  /// and the position moves on by warm + n.
+  pub fn time_replays(self : &mut Engine, warm : i64, n : i64) -> Result<Vec<f32>, Vec<u8>> {
+    let position = self.position;
+    let short = position + 1i64 <= self.index_topk;
+    let key = if short { 0 } else { 1 };
+    let last = position + warm + n;
+    if !self.live || warm < 0i64 || n < 1i64 || last > self.cap || (short && last > self.index_topk) {
+      return err<Vec<f32>>(lit("a timing run past its graph's positions or max_tokens" as *const u8, 53));
+    }
+    if self.device_position != position {
+      return err<Vec<f32>>(lit("a timing run must follow a step" as *const u8, 31));
+    }
+    let mut g = -1;
+    for i in 0..self.graph_keys.len() {
+      if self.graph_keys[i] == key {
+        g = i;
+      }
+    }
+    if g < 0 {
+      return err<Vec<f32>>(lit("a timing run before its graph was captured" as *const u8, 42));
+    }
+    let start = cu<Event>(self.gpu[0].event())?;
+    let end = cu<Event>(self.gpu[0].event())?;
+    let mut times = Vec<f32>::new();
+    for r in 0..(warm + n) {
+      cu<i32>(self.stream[0].record(&start))?;
+      cu<i32>(self.graphs[g].launch(&self.stream[0]))?;
+      cu<i32>(self.stream[0].record(&end))?;
+      cu<i32>(end.synchronize())?;
+      let ms = cu<f32>(start.elapsed_ms(&end))?;
+      if r >= warm {
+        times.push(ms);
+      }
+    }
+    self.position = last;
+    self.device_position = last;
+    return Result<Vec<f32>, Vec<u8>>::Ok(times);
   }
 
   /// decode_inputs' table as this engine computes it.

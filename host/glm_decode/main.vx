@@ -9,6 +9,10 @@
 //                                          OUT_DIR/tokens-vx.txt (each step's position, input token and
 //                                          chosen token) and logits-vx.bin (the f32 logits of every step
 //                                          from step K on)
+//       --time W,N                         after those steps, W untimed and N timed replays of the
+//                                          last step's graph (Engine::time_replays): writes
+//                                          OUT_DIR/timing-vx.txt, one replay's device time in ms a line.
+//                                          One GPU's step time, for diagnosis, not a served number.
 //
 // MODEL_DIR is read through a Folder by the model reader (reader/), BUILD_DIR is gpu/build (the PTX
 // and manifests). Only the outputs need the right to write files.
@@ -146,6 +150,8 @@ pub fn run(files : &Files, args : &Vec<String>) -> i32 {
   let mut generate = 0i64;
   let mut logits_from = 0i64;
   let mut rope_path = String::new();
+  let mut time_warm = -1i64;
+  let mut time_n = 0i64;
   let mut i = 4;
   while i < args.len() {
     if is_flag(&args[i], "--dry-run" as *const u8, 9) {
@@ -165,6 +171,15 @@ pub fn run(files : &Files, args : &Vec<String>) -> i32 {
       i = i + 2;
     } else if i + 1 < args.len() && is_flag(&args[i], "--logits-from" as *const u8, 13) {
       logits_from = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--time" as *const u8, 6) {
+      let wn = numbers(&bytes_of(&args[i + 1]));
+      if wn.len() != 2 {
+        println!("glm_decode: --time takes W,N");
+        return 2;
+      }
+      time_warm = wn[0];
+      time_n = wn[1];
       i = i + 2;
     } else if i + 1 < args.len() && is_flag(&args[i], "--rope-table" as *const u8, 12) {
       rope_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
@@ -256,9 +271,35 @@ pub fn run(files : &Files, args : &Vec<String>) -> i32 {
     }
     last = chosen;
   }
+  let mut timing = Vec<u8>::new();
+  if time_warm >= 0i64 {
+    let at = e.position;
+    let mut times = match e.time_replays(time_warm, time_n) {
+      Result<Vec<f32>, Vec<u8>>::Ok(t) => { t }
+      Result<Vec<f32>, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    };
+    for t in 0..times.len() {
+      push_text(&mut timing, &times[t].to_string().to_bytes());
+      timing.push(10u8);
+    }
+    // Sorted, for the median and the range.
+    for a in 1..times.len() {
+      let mut b = a;
+      while b > 0 && times[b - 1] > times[b] {
+        let x = times[b];
+        times[b] = times[b - 1];
+        times[b - 1] = x;
+        b = b - 1;
+      }
+    }
+    let n = times.len();
+    println!("glm_decode: {} graph replays from position {} after {} untimed: median {} ms, fastest {}, slowest {} (one GPU, for diagnosis; not a served number)",
+             n, at + time_warm, time_warm, times[n / 2], times[0], times[n - 1]);
+  }
   let rc = write_all(files, &path_in(out_dir, "tokens-vx.txt" as *const u8, 13), &tokens)
            + write_all(files, &path_in(out_dir, "logits-vx.bin" as *const u8, 13), &logits)
-           + write_all(files, &path_in(out_dir, "launches-live-vx.txt" as *const u8, 20), e.launch_log());
+           + write_all(files, &path_in(out_dir, "launches-live-vx.txt" as *const u8, 20), e.launch_log())
+           + (if time_warm >= 0i64 { write_all(files, &path_in(out_dir, "timing-vx.txt" as *const u8, 13), &timing) } else { 0 });
   println!("glm_decode: {} steps, {} launches", steps, e.lk.launches);
   return rc;
 }

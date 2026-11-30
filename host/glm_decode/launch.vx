@@ -207,6 +207,35 @@ struct SpawnKernel {
   name : Vec<u8>,
   manifest : Manifest,
   kernel : Vec<Kernel>,
+  // Its id in glm_decode/direct.vx when the engine calls it directly as a Vx function, or 0 on the
+  // PTX path.
+  direct : i32,
+}
+
+// The direct kernels, in the order of glm_decode/direct.vx's ids (1 on), as host/decode/build.sh
+// lists them.
+fn direct_names() -> Vec<Vec<u8>> {
+  let mut n = Vec<Vec<u8>>::new();
+  n.push(lit("decode_inputs" as *const u8, 13));
+  n.push(lit("argmax_pair" as *const u8, 11));
+  n.push(lit("bf16_matvec4" as *const u8, 12));
+  n.push(lit("decode_next" as *const u8, 11));
+  n.push(lit("fp8_matvec_cols_cvt" as *const u8, 19));
+  n.push(lit("fp8_matvec_heads_cvt" as *const u8, 20));
+  n.push(lit("kv_rows_bf16_at" as *const u8, 15));
+  n.push(lit("topk_select_bitmap_at" as *const u8, 21));
+  return n;
+}
+
+/// The id of gpu/spawn kernel `name` in glm_decode/direct.vx, or 0 for a kernel on the PTX path.
+pub fn direct_id(name : &Vec<u8>) -> i32 {
+  let names = direct_names();
+  for i in 0..names.len() {
+    if same_bytes(&names[i], name) {
+      return i + 1;
+    }
+  }
+  return 0;
 }
 
 struct HandKernel {
@@ -300,7 +329,11 @@ impl Launcher {
     push_lit(&mut json, ".json" as *const u8, 5);
     let manifest = parse_manifest(&read_in(dir, &json)?)?;
     let mut kernel = Vec<Kernel>::new();
-    if self.live {
+    let direct = direct_id(&name);
+    if direct > 0 && manifest.maxnreg > 0i64 {
+      return Result<i32, Vec<u8>>::Err(lit("a direct call would drop a kernel's register budget" as *const u8, 51));
+    }
+    if self.live && direct == 0 {
       let mut ptx_name = Vec<u8>::new();
       push_text(&mut ptx_name, &name);
       push_lit(&mut ptx_name, ".ptx" as *const u8, 4);
@@ -317,7 +350,7 @@ impl Launcher {
       }
       kernel.push(k);
     }
-    self.spawns.push(SpawnKernel { name : name, manifest : manifest, kernel : kernel });
+    self.spawns.push(SpawnKernel { name : name, manifest : manifest, kernel : kernel, direct : direct });
     return Result<i32, Vec<u8>>::Ok(self.spawns.len() - 1);
   }
 
@@ -367,7 +400,8 @@ impl Launcher {
   }
 
   /// Launch spawn kernel `k` with `args` in its manifest's parameter order, in its manifest's launch
-  /// shape, on `stream` (live).
+  /// shape, on `stream` (live). A direct kernel is checked and logged the same way, but not launched
+  /// here: the result is its id for glm_decode/direct.vx's `call` (0 otherwise, and in a dry run).
   pub fn run_spawn(self : &mut Launcher, k : i32, bufs : &Bufs, stream : &Vec<Stream>, args : &Args) -> Result<i32, Vec<u8>> {
     let params = &self.spawns[k].manifest.params;
     if args.list.len() != params.len() {
@@ -434,6 +468,9 @@ impl Launcher {
     self.launches = self.launches + 1i64;
     if !self.live {
       return Result<i32, Vec<u8>>::Ok(0);
+    }
+    if self.spawns[k].direct > 0 {
+      return Result<i32, Vec<u8>>::Ok(self.spawns[k].direct);
     }
     let mut words = KernelArgs::new();
     for i in 0..args.list.len() {

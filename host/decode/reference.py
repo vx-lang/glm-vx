@@ -7,6 +7,10 @@ command's decode options), each token one device_step.
 
 Writes DIR/tokens-py.txt (each step's position, input token and chosen token), logits-py.bin (the f32 logits of every
 step from --logits-from on) and rope-py.bin (decode_inputs' table, as _device_setup uploads it).
+
+--time W,N then replays the last step's graph W times untimed and N times timed, as glm_decode --time does: CUDA events
+recorded on ResidentGLM's stream just before and after each graph launch, the end waited for before the next. It writes
+DIR/timing-py.txt, one replay's device time in ms a line. One GPU's step time, for diagnosis, not a served number.
 """
 import argparse
 import sys
@@ -20,6 +24,33 @@ sys.path.insert(0, str(ROOT))
 from host.decode.record_launches import DECODE_OPTIONS  # noqa: E402
 
 
+def time_replays(resident, warm, n):
+    """glm_decode's Engine::time_replays on ResidentGLM: the device time of n replays of the current step's graph after warm
+    untimed ones, in ms (float32, as cuEventElapsedTime gives it). Each is one device step from the token the step before
+    chose; the position moves on by warm + n."""
+    position = resident.position
+    short = position + 1 <= resident.index_topk
+    key = ('device', short)
+    if key not in resident._graphs or resident._device_position != position:
+        raise RuntimeError('a timing run must follow a step of a captured graph')
+    if position + warm + n > resident.max_tokens or (short and position + warm + n > resident.index_topk):
+        raise ValueError("a timing run past its graph's positions or max_tokens")
+    graph, stream = resident._graphs[key], resident.stream
+    start, end = resident.ctx.event(), resident.ctx.event()
+    times = []
+    for r in range(warm + n):
+        start.record(stream)
+        graph.launch(stream)
+        end.record(stream)
+        end.synchronize()
+        ms = float(np.float32(start.elapsed_ms(end)))
+        if r >= warm:
+            times.append(ms)
+    resident.position = position + warm + n
+    resident._device_position = resident.position
+    return times
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('--checkpoint', required=True)
@@ -29,6 +60,7 @@ def main():
     p.add_argument('--generate', type=int, default=32)
     p.add_argument('--logits-from', type=int, default=0)
     p.add_argument('--out', required=True)
+    p.add_argument('--time', default=None, help='W,N: W untimed and N timed replays of the last step\'s graph')
     args = p.parse_args()
     from gpu.tp_serve import build_rank, load_model
     prompt = [int(t) for t in Path(args.prompt).read_text().split()]
@@ -46,6 +78,13 @@ def main():
         if step >= args.logits_from:
             logits.append(resident.logits.download())
         last = chosen
+    if args.time:
+        warm, n = (int(v) for v in args.time.split(','))
+        times = time_replays(resident, warm, n)
+        (out / 'timing-py.txt').write_text(''.join(f'{t!r}\n' for t in times))
+        s = sorted(times)
+        print(f'reference: {n} graph replays from position {resident.position - n} after {warm} untimed: median {s[n // 2]!r} ms, '
+              f'fastest {s[0]!r}, slowest {s[-1]!r} (one GPU, for diagnosis; not a served number)')
     (out / 'tokens-py.txt').write_text('\n'.join(lines) + '\n')
     (out / 'logits-py.bin').write_bytes(b''.join(logits))
     (out / 'rope-py.bin').write_bytes(resident._device['positions'].download())

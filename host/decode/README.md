@@ -8,9 +8,25 @@ uses: gpu/tp_serve.py's `OPTIONS`, and the README serve command's decode options
   - FP8 codes and scales, and BF16 matrices, as stored;
   - the norms widened from BF16 to f32;
   - the routed experts, and the shared one last, stacked.
-- **Kernels:** the same ones as Python, from gpu/build's PTX through `gpu_sys`:
-  - each gpu/spawn kernel with its manifest's parameters and launch shape, as `SpawnKernel` does;
-  - each hand kernel of `kernels.ptx` with device pointers, as `gpu/runtime.py`'s `Kernel` does.
+- **Kernels:** the same ones as Python, launched two ways:
+  - **directly, as Vx functions** (`glm_decode/direct.vx`): 8 gpu/spawn kernels, which Vx's runtime launches on the
+    engine's stream from the image vxc built into the program. Their types and `&mut`s are the kernels' own
+    signatures. Their views come from gpu_sys's `Views`, which refuses a written view that overlaps another view of
+    the call. `build.sh` pastes them into the package `glm_kernels` as gpu/spawn/build.py pastes one kernel:
+    decode_inputs, argmax_pair, bf16_matvec4, decode_next, fp8_matvec_cols_cvt, fp8_matvec_heads_cvt,
+    kv_rows_bf16_at, topk_select_bitmap_at;
+  - **from gpu/build's PTX through `gpu_sys`**, each with its manifest's parameters and launch shape, as
+    `SpawnKernel` does, or with device pointers, as `gpu/runtime.py`'s `Kernel` does:
+    - the 6 kernels with a `// spawn-maxnreg` budget, which a direct call would drop (vx-lang/Vx#3463);
+    - mla_flash_merge_at and mla_q_rope_bf16_at, whose tensors have three dimensions: Vx 8b95 makes views of device
+      memory with one or two;
+    - index_mma/index_scores_mma_hist_at, whose PTX inline assembly vxc would also compile for the host, where llc
+      aborts on it;
+    - the 8 hand kernels of `kernels.ptx`.
+
+  The program is compiled at vxc's default `-O` and with topk_select_bitmap_at's `// spawn-vxc` flag
+  (`-fweak-relaxed-atomics`), as build.py compiles each direct kernel: the device image follows both, and it must be
+  build.py's PTX. The static check shows that it is.
 - **Step:** decode_inputs, then each layer (MLA with the indexer's top-k past `index_topk` tokens, the dense MLP or
   the experts), the final norm, lm_head, argmax_pair and decode_next. A step's graph is keyed as `_replay` keys
   it: run eagerly the first time, captured the second, replayed after. The token comes back through an async copy
@@ -34,9 +50,12 @@ bash host/decode/build.sh                          # host/build/glm_decode
    position 5 and one at 3000, with its arguments by buffer name.
 2. `glm_decode --dry-run` writes its own launches, buffers and weight plan for the same steps.
 3. `check_decode.py --static` compares them:
-   - every launch: the kernel, grid, block, shared memory and each argument;
+   - every launch: the kernel, grid, block, shared memory and each argument (a direct call is logged the same way);
    - every buffer's size and first contents;
-   - every weight's bytes, hashed from the shards.
+   - every weight's bytes, hashed from the shards;
+   - each direct kernel's code in the program (`--binary`) against build.py's PTX, apart from names, label numbers
+     and `.maxnreg`, and no `.maxnreg` on it;
+   - in each direct launch, no tensor the kernel writes overlapping another of its tensors.
 
 ```
 python host/decode/record_launches.py --checkpoint PROXY --layers 4 --out launches.json
@@ -61,3 +80,16 @@ python host/decode/check_decode.py --gpu --vx VX --py PY
 On the 4-layer proxy, 57,763 of the table's 278,528 words differ, by at most 2.4e-4. Every step buffer is the
 same. So `--rope-table` gives the engine Python's table, for the bit-for-bit check. Without it, the engine uses its
 own table, and the check reports how far apart the two runs end up.
+
+## Step time
+
+`--time W,N` on both engines replays the last step's graph W times untimed, then N times timed: a CUDA event recorded
+on the engine's stream just before and just after each graph launch, and the end waited for before the next replay.
+Each replay is one decode step, from the token the step before chose. They write `timing-vx.txt` and
+`timing-py.txt`, one replay's device time in ms a line. This is one GPU's step time, for diagnosis. It is not a
+served number: those are measured on the 8×H200, under Vx's docs/benchmarking_policy.md.
+
+```
+python host/decode/reference.py --checkpoint PROXY --layers 4 --prompt P.txt --generate 0 --time 20,200 --out PY
+host/build/glm_decode PROXY gpu/build VX --prompt P.txt --generate 0 --time 20,200 --rope-table PY/rope-py.bin
+```

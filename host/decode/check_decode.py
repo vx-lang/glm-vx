@@ -9,7 +9,11 @@ host/decode/record_launches.py's trace of ResidentGLM on the same checkpoint:
 - every first content the same bytes (sha256 of Python's upload);
 - every weight the same bytes: each piece of the plan read from its shard (BF16 widened to f32) hashes to
   Python's upload at that offset;
-- decode_inputs' table (cos, sin and the step buffer of each position) against Python's, element by element.
+- decode_inputs' table (cos, sin and the step buffer of each position) against Python's, element by element;
+- the kernels the engine calls directly (host/build/decode_kernels/direct.txt): each one's code in the program
+  (--binary) does gpu/spawn/build.py's floating-point arithmetic, in order, and has no `.maxnreg` (a direct call
+  cannot carry a register budget); see direct_checks for why not the same PTX. And in each of their launches no
+  tensor the kernel writes overlaps another of its tensors, as gpu_sys's Views refuses on the GPU.
 
 --gpu: host/decode/reference.py's outputs against glm_decode's on the same prompt: the same token at every step, and
 the logits of every step bit-identical.
@@ -17,6 +21,8 @@ the logits of every step bit-identical.
 import argparse
 import hashlib
 import json
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -96,6 +102,135 @@ def python_rope_table(trace_checkpoint, layers, max_tokens):
     return np.ascontiguousarray(np.stack(rows), dtype=np.float32)
 
 
+def entries(ptx):
+    """Each `.visible .entry NAME(...) { ... }` of a PTX text, by name (host/check_gpu_sys.py's)."""
+    found = {}
+    for m in re.finditer(r'^\.visible \.entry (\w+)\(', ptx, re.M):
+        depth, j = 0, ptx.index('{', m.end())
+        for j in range(j, len(ptx)):
+            depth += {'{': 1, '}': -1}.get(ptx[j], 0)
+            if depth == 0:
+                break
+        found[m[1]] = ptx[m.start():j + 1]
+    return found
+
+
+def normalized(body, name):
+    """An entry without its name, label numbers and `.maxnreg` line (build.py's same_kernel, per entry)."""
+    body = re.sub(rf'\b{name}(?=\b|_param)', 'K', body)
+    body = re.sub(r'\$L__BB\d+_', '$L__BB_', body)
+    return re.sub(r'^\.maxnreg \d+\n', '', body, flags=re.M)
+
+
+ELEMENT_BYTES = {'f32': 4, 'i32': 4, 'u32': 4, 'u16': 2, 'bf16': 2, 'f16': 2, 'u8': 1, 'i64': 8}
+# Floating-point arithmetic and conversions, not comparisons (a comparison and its branch can be written either way:
+# `setp.leu` and a branch, or `setp.gt` and the branch the other way).
+FP_ARITH = re.compile(r'^(?:@!?%\w+\s+)?((?:fma|add|sub|mul|div|rcp|sqrt|rsqrt|ex2|lg2|sin|cos|max|min|abs|neg|cvt|copysign|'
+                      r'tanh)[.\w]*\.(?:f16x2|bf16x2|f16|bf16|f32|f64|e4m3x2|e5m2x2)\b[.\w]*)')
+
+
+def fp_arith(body):
+    return [m[1] for line in body.splitlines() if (m := FP_ARITH.match(line.strip()))]
+
+
+def param_list(body, name):
+    """An entry's .param lines, its name taken out, and without the `.global` a program's image puts on its pointers."""
+    head = body[:body.index(')')]
+    return [re.sub(r'\s+', ' ', l.replace(' .global', '')).strip() for l in normalized(head, name).splitlines()
+            if '.param' in l]
+
+
+def sm90_text(ptx_text, entry, ptxas):
+    """The machine code ptxas gives for `entry` on sm_90 (its cubin's .text.<entry> section)."""
+    import struct, subprocess, tempfile
+    with tempfile.TemporaryDirectory() as t:
+        Path(t, 'k.ptx').write_text(ptx_text)
+        subprocess.run([ptxas, '-arch=sm_90', '-o', str(Path(t, 'k.cubin')), str(Path(t, 'k.ptx'))], check=True,
+                       capture_output=True)
+        b = Path(t, 'k.cubin').read_bytes()
+    shoff, = struct.unpack_from('<Q', b, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', b, 0x3a)
+    secs = [struct.unpack_from('<IIQQQQIIQQ', b, shoff + i * shentsize) for i in range(shnum)]
+    base = secs[shstrndx][4]
+    for sec in secs:
+        o = base + sec[0]
+        if b[o:b.index(b'\0', o)].decode() == f'.text.{entry}':
+            return b[sec[4]:sec[4] + sec[5]]
+    return None
+
+
+def direct_checks(args, launch_lines, failures):
+    """The direct kernels' code in the program, and their launches' written ranges.
+
+    A program's kernel images come from vxc compiling the whole program, and glm_decode is compiled on vxc's AST path,
+    not the flat one build.py's --emit-ptx and host/build.sh's check program take: its kernels' pointers are `.global`
+    with no cvta, and some predicates and branches are written the other way. So each direct kernel is found by its
+    parameters, and must have build.py's floating-point arithmetic and conversions, in the same order, and no
+    .maxnreg. With ptxas (PTXAS, or CUDA's), the report says which also give build.py's sm_90 machine code. The GPU
+    check (--gpu) is the comparison of the bits."""
+    names = [l for l in Path(args.direct).read_text().split() if l]
+    spawn = Path(args.spawn)
+    images = [i.decode() for i in re.findall(rb'image=(.*?)\x00', Path(args.binary).read_bytes(), re.S)]
+    carried, whole = {}, {}
+    for image in images:
+        for k, body in entries(image).items():
+            carried[k], whole[k] = body, image
+    ptxas = os.environ.get('PTXAS') or ('/usr/local/cuda/bin/ptxas' if Path('/usr/local/cuda/bin/ptxas').exists() else None)
+    manifests = {}
+    before = len(failures)
+    exact = same_code = 0
+    for name in names:
+        m = manifests[name] = json.loads((spawn / f'{name}.json').read_text())
+        if m.get('maxnreg') is not None:
+            failures.append(f'{name}: a direct kernel with a register budget ({m["maxnreg"]})')
+        ptx = (spawn / f'{name}.ptx').read_text()
+        want = entries(ptx)[m['entry']]
+        mine = [k for k, body in carried.items() if param_list(body, k) == param_list(want, m['entry'])]
+        if len(mine) > 1:
+            mine = [k for k in mine if fp_arith(carried[k]) == fp_arith(want)]
+        if len(mine) != 1:
+            failures.append(f'{name}: {len(mine)} of the program\'s {len(carried)} kernels take its parameters')
+            continue
+        k = mine[0]
+        if fp_arith(carried[k]) != fp_arith(want):
+            failures.append(f'{name}: the program\'s kernel ({k}) does other floating-point arithmetic than build.py\'s')
+        if '.maxnreg' in carried[k]:
+            failures.append(f'{name}: the direct call\'s kernel has a .maxnreg')
+        if normalized(carried[k], k) == normalized(want, m['entry']):
+            exact += 1
+        if ptxas and sm90_text(whole[k], k, ptxas) == sm90_text(ptx, m['entry'], ptxas):
+            same_code += 1
+    if len(failures) == before:
+        print(f'direct calls: {len(names)} kernels, each with build.py\'s floating-point arithmetic in order and no '
+              f'.maxnreg; {exact} the same PTX'
+              + (f', {same_code} the same sm_90 machine code ({Path(ptxas).name})' if ptxas else ''))
+    # In each launch of a direct kernel, no written tensor overlaps another tensor of the launch.
+    launches = 0
+    before = len(failures)
+    for line in launch_lines:
+        parts = line.split(' ')
+        if parts[0] != 'L' or parts[1] not in manifests:
+            continue
+        launches += 1
+        params = {p['name']: p for p in manifests[parts[1]]['params']}
+        ranges = []
+        for word in parts[parts.index(':') + 1:]:
+            pname, value = word.split('=', 1)
+            m = re.fullmatch(r'(.+)@(\d+)\[([\d,]+)\]', value)
+            if not m:
+                continue
+            p = params[pname]
+            count = int(np.prod([int(d) for d in m[3].split(',')]))
+            start = int(m[2])
+            ranges.append((m[1], start, start + count * ELEMENT_BYTES[p['element']], bool(p.get('mut')), pname))
+        for i, a in enumerate(ranges):
+            for b in ranges[i + 1:]:
+                if a[0] == b[0] and a[1] < b[2] and b[1] < a[2] and (a[3] or b[3]):
+                    failures.append(f'{parts[1]}: {a[4]} and {b[4]} overlap in {a[0]}, and one is written')
+    if len(failures) == before:
+        print(f'direct calls: {launches} launches, none with a written tensor overlapping another of its tensors')
+
+
 def static(args):
     trace = json.loads(Path(args.trace).read_text())
     dry = Path(args.dry)
@@ -104,6 +239,8 @@ def static(args):
     want = canonical_python(trace, Path(args.spawn))
     got = [l for l in (dry / 'launches-vx.txt').read_text().splitlines() if l]
     launches = sum(1 for l in want if l.startswith('L '))
+    if args.binary and args.direct:
+        direct_checks(args, got, failures)
     if want == got:
         print(f'launches: the same {launches} launches and {len(want) - launches} other events, in order')
     else:
@@ -257,6 +394,9 @@ def main():
     p.add_argument('--dry', help="glm_decode --dry-run's OUT_DIR")
     p.add_argument('--checkpoint')
     p.add_argument('--spawn', default=str(ROOT / 'gpu' / 'build' / 'spawn'))
+    p.add_argument('--binary', default=str(ROOT / 'host' / 'build' / 'glm_decode'),
+                   help='the program whose direct kernels --static checks ("" to skip)')
+    p.add_argument('--direct', default=str(ROOT / 'host' / 'build' / 'decode_kernels' / 'direct.txt'))
     p.add_argument('--gpu', action='store_true')
     p.add_argument('--vx')
     p.add_argument('--py')

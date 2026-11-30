@@ -552,6 +552,140 @@ impl DeviceMemory {
   }
 }
 
+// --- Views at byte offsets, for one call of a kernel's Vx function ---------------------------
+
+/// The tensor views of one call of a kernel's Vx function, each one typed, row-major, at a byte
+/// offset of a `DeviceMemory`, from its address with no copy. A view is made in two steps:
+/// - `Views::claim` checks its range and returns a `ViewClaim`, a value that borrows nothing;
+/// - `view_f32_mut`, `view_f32`, `view_u32`, ... turn the claim into the view. Each takes the claim (once) and the
+///   memory it was made for, and the view borrows only that memory.
+///
+/// A range to be written may overlap no other range of the same `Views`, and a range to be read no
+/// range to be written, so a call's `&mut` tensors alias nothing else the call gets. Take all of
+/// one call's views from one `Views`. A view is checked as `DeviceMemory::f32s` is: a view inside a
+/// capture of another `Gpu` value stops the program. So does a range past its memory, off `align`,
+/// or overlapping as above, and a claim given with other memory or as another type: these are the
+/// caller's bugs, and a view has no error to return.
+struct Views {
+  starts : Vec<u64>,
+  ends : Vec<u64>,
+  written : Vec<bool>,
+
+  invariant true,
+}
+
+/// A range that `Views::claim` checked: the view of `rows` x `cols` elements (`rows` 1 for a vector)
+/// of `element_bytes` at `address`, in the memory at `memory`, to be written or not.
+struct ViewClaim {
+  address : u64,
+  memory : u64,
+  rows : i64,
+  cols : i64,
+  element_bytes : i64,
+  write : bool,
+
+  invariant true,
+}
+
+impl Views {
+  pub fn new() -> Views {
+    return Views { starts : Vec<u64>::new(), ends : Vec<u64>::new(), written : Vec<bool>::new() };
+  }
+
+  /// The range of `rows` x `cols` elements of `element_bytes` from byte `offset` of `memory`, at an
+  /// address that is a multiple of `align`, to be written (`write`) or read.
+  pub fn claim(self : &mut Views, memory : &DeviceMemory, offset : i64, rows : i64, cols : i64, element_bytes : i64,
+               align : i64, write : bool) -> ViewClaim {
+    check_view(memory.state);
+    let room = memory.bytes as i64;
+    if rows < 0i64 || cols < 0i64 || element_bytes < 1i64 || offset < 0i64 || offset > room {
+      panic("gpu_sys: a tensor view past the end of its memory");
+    }
+    if cols > 0i64 && rows > (room - offset) / element_bytes / cols {
+      panic("gpu_sys: a tensor view past the end of its memory");
+    }
+    let address = memory.pointer + offset as u64;
+    if align < 1i64 || address % (align as u64) != 0u64 {
+      panic("gpu_sys: a tensor view off the alignment its kernel loads with");
+    }
+    let end = address + (rows * cols * element_bytes) as u64;
+    for i in 0..self.starts.len() {
+      if address < self.ends[i] && self.starts[i] < end && (write || self.written[i]) {
+        panic("gpu_sys: two views of one call overlap, and one of them is written");
+      }
+    }
+    self.starts.push(address);
+    self.ends.push(end);
+    self.written.push(write);
+    return ViewClaim { address : address, memory : memory.pointer, rows : rows, cols : cols, element_bytes : element_bytes,
+                       write : write };
+  }
+}
+
+// The claim's address, after checking that it is `memory`'s, of `element_bytes`, and written or
+// not as the view will be.
+fn claimed(memory : &DeviceMemory, c : &ViewClaim, element_bytes : i64, write : bool) -> u64 {
+  check_view(memory.state);
+  if c.memory != memory.pointer || c.element_bytes != element_bytes || c.write != write {
+    panic("gpu_sys: a view claimed for other memory, another type, or the other access");
+  }
+  return c.address;
+}
+
+/// The claimed f32 vector (rows x cols elements), to write.
+pub fn view_f32_mut(memory : &DeviceMemory, c : ViewClaim) -> &mut Tensor<f32, [?], Memory::HBM> {
+  let p : *mut f32 in Memory::HBM = unsafe { claimed(memory, &c, 4i64, true) as *mut f32 in Memory::HBM };
+  return &mut unsafe { tensor_view_1d(p, c.rows * c.cols) };
+}
+
+/// The claimed f32 vector, to read.
+pub fn view_f32(memory : &DeviceMemory, c : ViewClaim) -> &Tensor<f32, [?], Memory::HBM> {
+  let p : *mut f32 in Memory::HBM = unsafe { claimed(memory, &c, 4i64, false) as *mut f32 in Memory::HBM };
+  return &unsafe { tensor_view_1d(p, c.rows * c.cols) };
+}
+
+/// The claimed rows x cols matrix of f32s, to read.
+pub fn view_f32_2d(memory : &DeviceMemory, c : ViewClaim) -> &Tensor<f32, [?, ?], Memory::HBM> {
+  let p : *mut f32 in Memory::HBM = unsafe { claimed(memory, &c, 4i64, false) as *mut f32 in Memory::HBM };
+  return &unsafe { tensor_view_2d(p, c.rows, c.cols) };
+}
+
+/// The claimed i32 vector, to write.
+pub fn view_i32_mut(memory : &DeviceMemory, c : ViewClaim) -> &mut Tensor<i32, [?], Memory::HBM> {
+  let p : *mut i32 in Memory::HBM = unsafe { claimed(memory, &c, 4i64, true) as *mut i32 in Memory::HBM };
+  return &mut unsafe { tensor_view_1d(p, c.rows * c.cols) };
+}
+
+/// The claimed i32 vector, to read.
+pub fn view_i32(memory : &DeviceMemory, c : ViewClaim) -> &Tensor<i32, [?], Memory::HBM> {
+  let p : *mut i32 in Memory::HBM = unsafe { claimed(memory, &c, 4i64, false) as *mut i32 in Memory::HBM };
+  return &unsafe { tensor_view_1d(p, c.rows * c.cols) };
+}
+
+/// The claimed u32 vector, to write.
+pub fn view_u32_mut(memory : &DeviceMemory, c : ViewClaim) -> &mut Tensor<u32, [?], Memory::HBM> {
+  let p : *mut u32 in Memory::HBM = unsafe { claimed(memory, &c, 4i64, true) as *mut u32 in Memory::HBM };
+  return &mut unsafe { tensor_view_1d(p, c.rows * c.cols) };
+}
+
+/// The claimed u32 vector, to read.
+pub fn view_u32(memory : &DeviceMemory, c : ViewClaim) -> &Tensor<u32, [?], Memory::HBM> {
+  let p : *mut u32 in Memory::HBM = unsafe { claimed(memory, &c, 4i64, false) as *mut u32 in Memory::HBM };
+  return &unsafe { tensor_view_1d(p, c.rows * c.cols) };
+}
+
+/// The claimed u16 vector, to read.
+pub fn view_u16(memory : &DeviceMemory, c : ViewClaim) -> &Tensor<u16, [?], Memory::HBM> {
+  let p : *mut u16 in Memory::HBM = unsafe { claimed(memory, &c, 2i64, false) as *mut u16 in Memory::HBM };
+  return &unsafe { tensor_view_1d(p, c.rows * c.cols) };
+}
+
+/// The claimed rows x cols matrix of bf16s, to write.
+pub fn view_bf16_2d_mut(memory : &DeviceMemory, c : ViewClaim) -> &mut Tensor<bf16, [?, ?], Memory::HBM> {
+  let p : *mut bf16 in Memory::HBM = unsafe { claimed(memory, &c, 2i64, true) as *mut bf16 in Memory::HBM };
+  return &mut unsafe { tensor_view_2d(p, c.rows, c.cols) };
+}
+
 impl Drop for DeviceMemory {
   fn drop(self : &mut DeviceMemory) -> void {
     if busy(self.state) {
