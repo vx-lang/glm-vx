@@ -1,0 +1,591 @@
+// gpu_sys: the GPU as safe Vx values (#71). The serving host calls each kernel's Vx function
+// (`glm_vx_spawn_*`) directly, and Vx's runtime launches it, on the stream that `Stream::for_vx`
+// sets. gpu_sys holds what that leaves: the device's primary context (the one Vx's runtime uses),
+// device memory, streams, events and CUDA graphs. `Module` and `Function` launch a PTX file
+// themselves, for the kernels whose PTX build.py edits after vxc writes it (a `// spawn-maxnreg`
+// register budget, a raised `.version`), which a direct call would launch without the edit.
+//
+// This package is the trusted code: each `unsafe` block is a CUDA driver call or a view of device
+// memory. A package built with `--no-trusted-code` (host/gpu_sys_check) uses only the `pub`
+// functions here.
+import core::ptr;
+import core::result;
+import gpu_sys::cuda;
+import std::fs;
+import std::string;
+import std::vec;
+
+/// A CUresult other than CUDA_SUCCESS, with the call that gave it.
+struct CuError {
+  code : i32,
+  call : *const i8,
+}
+
+impl Copy for CuError {}
+
+impl CuError {
+  /// The CUresult.
+  pub fn code(self : &CuError) -> i32 {
+    return self.code;
+  }
+
+  /// "cuMemAlloc_v2: CUDA_ERROR_OUT_OF_MEMORY (2)", or a gpu_sys check's own message (code -1).
+  pub fn message(self : &CuError) -> String {
+    let mut text = c_text(self.call);
+    if self.code < 0 {
+      return text;
+    }
+    let mut name : *const i8 = null<i8>();
+    if unsafe { cuGetErrorName(self.code, &mut name) } == 0 {
+      text.push_str(&c_text(": " as *const i8));
+      text.push_str(&c_text(name));
+    }
+    text.push_str(&c_text(" (" as *const i8));
+    self.code.append_to(&mut text);
+    text.push_str(&c_text(")" as *const i8));
+    return text;
+  }
+}
+
+// A copy of a NUL-terminated string: a literal, or one the driver gives.
+fn c_text(c : *const i8) -> String {
+  return unsafe { String::from_c_str(c) };
+}
+
+fn checked(result : i32, call : *const i8) -> Result<i32, CuError> {
+  if result != 0 {
+    return Result<i32, CuError>::Err(CuError { code : result, call : call });
+  }
+  return Result<i32, CuError>::Ok(0);
+}
+
+fn refused(message : *const i8) -> CuError {
+  return CuError { code : -1, call : message };
+}
+
+fn ok() -> Result<i32, CuError> {
+  return Result<i32, CuError>::Ok(0);
+}
+
+// --- The device ---------------------------------------------------------------------------
+
+/// A GPU's primary context, current on this thread. It is the context Vx's runtime launches in,
+/// so device memory from `alloc` can go straight to a kernel's Vx function. The context is never
+/// released: Vx's runtime holds it for the process too, and memory, streams and modules made from
+/// it may outlive this value.
+struct Gpu {
+  device : i32,
+  context : *mut i8,
+
+  invariant true,
+}
+
+impl Gpu {
+  /// Device `ordinal`'s primary context, made current on this thread.
+  pub fn primary(ordinal : i32) -> Result<Gpu, CuError> {
+    checked(unsafe { cuInit(0u32) }, "cuInit" as *const i8)?;
+    let mut device : i32 = 0;
+    checked(unsafe { cuDeviceGet(&mut device, ordinal) }, "cuDeviceGet" as *const i8)?;
+    let mut context : *mut i8 = null_mut<i8>();
+    checked(unsafe { cuDevicePrimaryCtxRetain(&mut context, device) }, "cuDevicePrimaryCtxRetain" as *const i8)?;
+    checked(unsafe { cuCtxSetCurrent(context) }, "cuCtxSetCurrent" as *const i8)?;
+    return Result<Gpu, CuError>::Ok(Gpu { device : device, context : context });
+  }
+
+  /// Make this context current on the calling thread (a new thread starts with none).
+  pub fn make_current(self : &Gpu) -> Result<i32, CuError> {
+    return checked(unsafe { cuCtxSetCurrent(self.context) }, "cuCtxSetCurrent" as *const i8);
+  }
+
+  /// The device's name, as nvidia-smi prints it.
+  pub fn name(self : &Gpu) -> Result<String, CuError> {
+    let mut bytes = Vec<u8>::new();
+    for _i in 0..256 {
+      bytes.push(0u8);
+    }
+    checked(unsafe { cuDeviceGetName(bytes.as_mut_ptr() as *mut i8, 255, self.device) }, "cuDeviceGetName" as *const i8)?;
+    return Result<String, CuError>::Ok(c_text(bytes.as_mut_ptr() as *const i8));
+  }
+
+  /// The compute capability as major * 10 + minor: 90 for an H100 or H200.
+  pub fn compute_capability(self : &Gpu) -> Result<i32, CuError> {
+    let mut major : i32 = 0;
+    let mut minor : i32 = 0;
+    // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR (75) and _MINOR (76).
+    checked(unsafe { cuDeviceGetAttribute(&mut major, 75, self.device) }, "cuDeviceGetAttribute" as *const i8)?;
+    checked(unsafe { cuDeviceGetAttribute(&mut minor, 76, self.device) }, "cuDeviceGetAttribute" as *const i8)?;
+    return Result<i32, CuError>::Ok(major * 10 + minor);
+  }
+
+  /// Wait for all work in the context.
+  pub fn synchronize(self : &Gpu) -> Result<i32, CuError> {
+    return checked(unsafe { cuCtxSynchronize() }, "cuCtxSynchronize" as *const i8);
+  }
+
+  /// `bytes` of device memory (cuMemAlloc: aligned to 256 bytes, so to the 16 bytes a kernel's
+  /// `&` tensor needs), freed when the value drops. Its contents are undefined until written.
+  pub fn alloc(self : &Gpu, bytes : u64) -> Result<DeviceMemory, CuError> {
+    if bytes == 0u64 {
+      return Result<DeviceMemory, CuError>::Err(refused("gpu_sys: alloc of 0 bytes" as *const i8));
+    }
+    let mut pointer : u64 = 0u64;
+    checked(unsafe { cuMemAlloc_v2(&mut pointer, bytes) }, "cuMemAlloc_v2" as *const i8)?;
+    return Result<DeviceMemory, CuError>::Ok(DeviceMemory { pointer : pointer, bytes : bytes });
+  }
+
+  /// A stream that is ordered with the legacy default stream, as gpu/runtime.py's
+  /// `stream(nonblocking=False)`: the blocking copies (`upload`, `download`) wait for it and it
+  /// waits for them. Destroyed when the value drops.
+  pub fn stream(self : &Gpu) -> Result<Stream, CuError> {
+    let mut raw : *mut i8 = null_mut<i8>();
+    checked(unsafe { cuStreamCreate(&mut raw, 0u32) }, "cuStreamCreate" as *const i8)?;
+    return Result<Stream, CuError>::Ok(Stream { raw : raw });
+  }
+
+  /// A stream that is not ordered with the legacy default stream (CU_STREAM_NON_BLOCKING): order
+  /// it with events, and synchronize it before a blocking copy reads what it wrote.
+  pub fn stream_nonblocking(self : &Gpu) -> Result<Stream, CuError> {
+    let mut raw : *mut i8 = null_mut<i8>();
+    checked(unsafe { cuStreamCreate(&mut raw, 1u32) }, "cuStreamCreate" as *const i8)?;
+    return Result<Stream, CuError>::Ok(Stream { raw : raw });
+  }
+
+  /// An event that records a time.
+  pub fn event(self : &Gpu) -> Result<Event, CuError> {
+    let mut raw : *mut i8 = null_mut<i8>();
+    checked(unsafe { cuEventCreate(&mut raw, 0u32) }, "cuEventCreate" as *const i8)?;
+    return Result<Event, CuError>::Ok(Event { raw : raw });
+  }
+
+  /// The one kernel `entry` of the PTX text `ptx`, loaded into this context. The kernel checks
+  /// each launch's arguments against the `.entry`'s parameter list.
+  pub fn load_kernel(self : &Gpu, ptx : &Vec<u8>, entry : &String) -> Result<Kernel, CuError> {
+    let name = entry.to_bytes();
+    let params = entry_params(ptx, &name);
+    if params < 0 {
+      return Result<Kernel, CuError>::Err(refused("gpu_sys: the PTX has no `.visible .entry` of that name" as *const i8));
+    }
+    // cuModuleLoadDataEx reads PTX as a NUL-terminated string.
+    let mut image = Vec<u8>::with_capacity(ptx.len() + 1);
+    for i in 0..ptx.len() {
+      image.push(ptx[i]);
+    }
+    image.push(0u8);
+    let mut module : *mut i8 = null_mut<i8>();
+    checked(unsafe { cuModuleLoadDataEx(&mut module, image.as_mut_ptr() as *const i8, 0u32, null_mut<i32>(),
+                                        null_mut<*mut i8>()) }, "cuModuleLoadDataEx" as *const i8)?;
+    let mut c_name = name;
+    c_name.push(0u8);
+    let mut function : *mut i8 = null_mut<i8>();
+    let found = checked(unsafe { cuModuleGetFunction(&mut function, module, c_name.as_mut_ptr() as *const i8) },
+                        "cuModuleGetFunction" as *const i8);
+    match found {
+      Result<i32, CuError>::Ok(_z) => {}
+      Result<i32, CuError>::Err(e) => {
+        let _u = unsafe { cuModuleUnload(module) };
+        return Result<Kernel, CuError>::Err(e);
+      }
+    }
+    return Result<Kernel, CuError>::Ok(Kernel { module : module, function : function, params : params });
+  }
+}
+
+// The number of parameters of `.visible .entry NAME(` in the PTX, or -1 when there is no such
+// entry: each `.param` up to the list's `)`.
+fn entry_params(ptx : &Vec<u8>, name : &Vec<u8>) -> i32 {
+  let head = ".visible .entry " as *const u8;
+  let n = ptx.len();
+  let mut at = 0;
+  while at < n {
+    // A match of ".visible .entry " (16 bytes), then the name, then "(".
+    let mut same = at + 16 + name.len() < n;
+    let mut k = 0;
+    while same && k < 16 {
+      if ptx[at + k] != unsafe { head[k] } {
+        same = false;
+      }
+      k = k + 1;
+    }
+    k = 0;
+    while same && k < name.len() {
+      if ptx[at + 16 + k] != name[k] {
+        same = false;
+      }
+      k = k + 1;
+    }
+    if same && ptx[at + 16 + name.len()] == 40u8 {
+      let mut count = 0;
+      let mut i = at + 17 + name.len();
+      // ".param" is 46 112 97 114 97 109; the list ends at the first ')' (41).
+      while i + 6 < n && ptx[i] != 41u8 {
+        if ptx[i] == 46u8 && ptx[i + 1] == 112u8 && ptx[i + 2] == 97u8 && ptx[i + 3] == 114u8 && ptx[i + 4] == 97u8
+           && ptx[i + 5] == 109u8 {
+          count = count + 1;
+        }
+        i = i + 1;
+      }
+      return count;
+    }
+    at = at + 1;
+  }
+  return -1;
+}
+
+// --- Device memory ------------------------------------------------------------------------
+
+/// Device memory from `Gpu::alloc`, freed when the value drops. Copies in and out are blocking
+/// copies on the legacy default stream.
+struct DeviceMemory {
+  pointer : u64,
+  bytes : u64,
+
+  invariant true,
+}
+
+impl DeviceMemory {
+  /// Its size in bytes.
+  pub fn bytes(self : &DeviceMemory) -> u64 {
+    return self.bytes;
+  }
+
+  /// Copy `data` to the start of this memory. It must fit.
+  pub fn upload(self : &mut DeviceMemory, data : &Vec<u8>) -> Result<i32, CuError> {
+    if data.len() as u64 > self.bytes {
+      return Result<i32, CuError>::Err(refused("gpu_sys: upload larger than the memory" as *const i8));
+    }
+    if data.len() == 0 {
+      return ok();
+    }
+    return checked(unsafe { cuMemcpyHtoD_v2(self.pointer, data.as_mut_ptr() as *const i8, data.len() as u64) },
+                   "cuMemcpyHtoD_v2" as *const i8);
+  }
+
+  /// Copy a mapped file to the start of this memory. It must fit.
+  pub fn upload_mapping(self : &mut DeviceMemory, file : &Mapping) -> Result<i32, CuError> {
+    if file.len() < 0i64 || file.len() as u64 > self.bytes {
+      return Result<i32, CuError>::Err(refused("gpu_sys: file larger than the memory" as *const i8));
+    }
+    if file.len() == 0i64 {
+      return ok();
+    }
+    return checked(unsafe { cuMemcpyHtoD_v2(self.pointer, file.as_ptr() as *const i8, file.len() as u64) },
+                   "cuMemcpyHtoD_v2" as *const i8);
+  }
+
+  /// A copy of all of this memory.
+  pub fn download(self : &DeviceMemory) -> Result<Vec<u8>, CuError> {
+    if self.bytes > 2147483647u64 {
+      return Result<Vec<u8>, CuError>::Err(refused("gpu_sys: download of 2 GiB or more into a Vec" as *const i8));
+    }
+    let n = self.bytes as i32;
+    let mut out = Vec<u8>::with_capacity(n);
+    for _i in 0..n {
+      out.push(0u8);
+    }
+    checked(unsafe { cuMemcpyDtoH_v2(out.as_mut_ptr() as *mut i8, self.pointer, self.bytes) },
+            "cuMemcpyDtoH_v2" as *const i8)?;
+    return Result<Vec<u8>, CuError>::Ok(out);
+  }
+
+  /// Set every 4-byte word to `value`, in order on `stream`. The size must be a multiple of 4.
+  pub fn fill_words(self : &mut DeviceMemory, value : u32, stream : &Stream) -> Result<i32, CuError> {
+    if self.bytes % 4u64 != 0u64 {
+      return Result<i32, CuError>::Err(refused("gpu_sys: fill_words of a size that is not a multiple of 4" as *const i8));
+    }
+    return checked(unsafe { cuMemsetD32Async(self.pointer, value, self.bytes / 4u64, stream.raw) },
+                   "cuMemsetD32Async" as *const i8);
+  }
+
+  /// Copy all of `source` to the start of this memory, in order on `stream`. It must fit.
+  pub fn copy_from(self : &mut DeviceMemory, source : &DeviceMemory, stream : &Stream) -> Result<i32, CuError> {
+    if source.bytes > self.bytes {
+      return Result<i32, CuError>::Err(refused("gpu_sys: copy larger than the memory" as *const i8));
+    }
+    return checked(unsafe { cuMemcpyDtoDAsync_v2(self.pointer, source.pointer, source.bytes, stream.raw) },
+                   "cuMemcpyDtoDAsync_v2" as *const i8);
+  }
+
+  /// The memory as f32s, for a kernel's `&mut Tensor<f32, [?], Memory::HBM>`. The view borrows this
+  /// value, so the memory cannot drop while a kernel call holds it.
+  pub fn f32s(self : &mut DeviceMemory) -> &mut Tensor<f32, [?], Memory::HBM> {
+    let p : *mut f32 in Memory::HBM = unsafe { self.pointer as *mut f32 in Memory::HBM };
+    return &mut unsafe { tensor_view_1d(p, (self.bytes / 4u64) as i64) };
+  }
+
+  /// The memory as u32s, for a kernel's `&mut Tensor<u32, [?], Memory::HBM>`.
+  pub fn u32s(self : &mut DeviceMemory) -> &mut Tensor<u32, [?], Memory::HBM> {
+    let p : *mut u32 in Memory::HBM = unsafe { self.pointer as *mut u32 in Memory::HBM };
+    return &mut unsafe { tensor_view_1d(p, (self.bytes / 4u64) as i64) };
+  }
+}
+
+impl Drop for DeviceMemory {
+  fn drop(self : &mut DeviceMemory) -> void {
+    let _f = unsafe { cuMemFree_v2(self.pointer) };
+  }
+}
+
+// --- Streams, events and graphs -----------------------------------------------------------
+
+/// A CUDA stream, destroyed when the value drops (after the work on it ends: cuStreamDestroy
+/// does not wait, and the driver keeps the stream until its work is done).
+struct Stream {
+  raw : *mut i8,
+
+  invariant true,
+}
+
+impl Stream {
+  /// Wait for the work on this stream.
+  pub fn synchronize(self : &Stream) -> Result<i32, CuError> {
+    return checked(unsafe { cuStreamSynchronize(self.raw) }, "cuStreamSynchronize" as *const i8);
+  }
+
+  /// Record `event` at this point of the stream.
+  pub fn record(self : &Stream, event : &Event) -> Result<i32, CuError> {
+    return checked(unsafe { cuEventRecord(event.raw, self.raw) }, "cuEventRecord" as *const i8);
+  }
+
+  /// Make the work after this point wait for `event`.
+  pub fn wait(self : &Stream, event : &Event) -> Result<i32, CuError> {
+    return checked(unsafe { cuStreamWaitEvent(self.raw, event.raw, 0u32) }, "cuStreamWaitEvent" as *const i8);
+  }
+
+  /// Make Vx's runtime launch on this stream from this thread until the value it gives drops:
+  /// each call of a kernel's Vx function, until then, is ordered on this stream (Vx's
+  /// `vx_cuda_set_stream`, Vx #2100). The stream set before is put back after.
+  pub fn for_vx(self : &Stream) -> VxStream {
+    let previous = unsafe { vx_cuda_get_stream() };
+    unsafe { vx_cuda_set_stream(self.raw) };
+    return VxStream { previous : previous };
+  }
+
+  /// Start recording the work enqueued on this stream into a graph, in thread-local mode (calls
+  /// such as cuMemAlloc from this thread are refused until the capture ends). Call each kernel
+  /// once before: its first call loads its image, which a capture cannot hold.
+  pub fn begin_capture(self : &Stream) -> Result<i32, CuError> {
+    return checked(unsafe { cuStreamBeginCapture_v2(self.raw, 1) }, "cuStreamBeginCapture_v2" as *const i8);
+  }
+
+  /// End the capture `begin_capture` started, and instantiate what it recorded.
+  pub fn end_capture(self : &Stream) -> Result<Graph, CuError> {
+    let mut graph : *mut i8 = null_mut<i8>();
+    checked(unsafe { cuStreamEndCapture(self.raw, &mut graph) }, "cuStreamEndCapture" as *const i8)?;
+    let mut exec : *mut i8 = null_mut<i8>();
+    let made = checked(unsafe { cuGraphInstantiateWithFlags(&mut exec, graph, 0u64) }, "cuGraphInstantiateWithFlags" as *const i8);
+    match made {
+      Result<i32, CuError>::Ok(_z) => {}
+      Result<i32, CuError>::Err(e) => {
+        let _d = unsafe { cuGraphDestroy(graph) };
+        return Result<Graph, CuError>::Err(e);
+      }
+    }
+    return Result<Graph, CuError>::Ok(Graph { graph : graph, exec : exec });
+  }
+}
+
+impl Drop for Stream {
+  fn drop(self : &mut Stream) -> void {
+    let _d = unsafe { cuStreamDestroy_v2(self.raw) };
+  }
+}
+
+/// While it lives, Vx's runtime launches on a `Stream` (`Stream::for_vx`).
+struct VxStream {
+  previous : *mut i8,
+
+  invariant true,
+}
+
+impl Drop for VxStream {
+  fn drop(self : &mut VxStream) -> void {
+    unsafe { vx_cuda_set_stream(self.previous) };
+  }
+}
+
+/// A CUDA event that records a time, destroyed when the value drops.
+struct Event {
+  raw : *mut i8,
+
+  invariant true,
+}
+
+impl Event {
+  /// Wait until the work before the event's last record is done.
+  pub fn synchronize(self : &Event) -> Result<i32, CuError> {
+    return checked(unsafe { cuEventSynchronize(self.raw) }, "cuEventSynchronize" as *const i8);
+  }
+
+  /// The milliseconds from this event to `end`, both recorded and done.
+  pub fn elapsed_ms(self : &Event, end : &Event) -> Result<f32, CuError> {
+    let mut ms : f32 = 0.0;
+    checked(unsafe { cuEventElapsedTime(&mut ms, self.raw, end.raw) }, "cuEventElapsedTime" as *const i8)?;
+    return Result<f32, CuError>::Ok(ms);
+  }
+}
+
+impl Drop for Event {
+  fn drop(self : &mut Event) -> void {
+    let _d = unsafe { cuEventDestroy_v2(self.raw) };
+  }
+}
+
+/// An instantiated CUDA graph from `Stream::end_capture`. Replaying it reads and writes the
+/// memory its kernels were captured with, so that memory must outlive the replays.
+struct Graph {
+  graph : *mut i8,
+  exec : *mut i8,
+
+  invariant true,
+}
+
+impl Graph {
+  /// Replay the graph on `stream`.
+  pub fn launch(self : &Graph, stream : &Stream) -> Result<i32, CuError> {
+    return checked(unsafe { cuGraphLaunch(self.exec, stream.raw) }, "cuGraphLaunch" as *const i8);
+  }
+
+  /// The number of nodes the capture recorded: one for each launch or copy on the stream.
+  pub fn nodes(self : &Graph) -> Result<u64, CuError> {
+    let mut count : u64 = 0u64;
+    checked(unsafe { cuGraphGetNodes(self.graph, null_mut<*mut i8>(), &mut count) }, "cuGraphGetNodes" as *const i8)?;
+    return Result<u64, CuError>::Ok(count);
+  }
+}
+
+impl Drop for Graph {
+  fn drop(self : &mut Graph) -> void {
+    let _e = unsafe { cuGraphExecDestroy(self.exec) };
+    let _g = unsafe { cuGraphDestroy(self.graph) };
+  }
+}
+
+// --- Kernels from PTX ---------------------------------------------------------------------
+
+/// The parameters of one PTX launch, as the kernel's `.param` list takes them: a scalar is one
+/// word (its low 4 bytes for an i32 or f32), and a tensor of rank r its memref descriptor of
+/// 3 + 2r words (base and aligned pointer, offset 0, sizes, row-major strides; Vx abi.md 3.5).
+struct KernelArgs {
+  words : Vec<u64>,
+}
+
+impl KernelArgs {
+  pub fn new() -> KernelArgs {
+    return KernelArgs { words : Vec<u64>::new() };
+  }
+
+  /// How many `.param`s these words fill.
+  pub fn count(self : &KernelArgs) -> i32 {
+    return self.words.len();
+  }
+
+  pub fn i32(self : &mut KernelArgs, value : i32) -> void {
+    self.words.push((value as u32) as u64);
+  }
+
+  pub fn f32(self : &mut KernelArgs, value : f32) -> void {
+    self.words.push(value.to_bits() as u64);
+  }
+
+  pub fn i64(self : &mut KernelArgs, value : i64) -> void {
+    self.words.push(value as u64);
+  }
+
+  /// A rank-1 tensor of `elements` elements of `element_bytes` each at the start of `memory`.
+  pub fn tensor(self : &mut KernelArgs, memory : &DeviceMemory, element_bytes : i64, elements : i64) -> Result<i32, CuError> {
+    if element_bytes <= 0i64 || elements < 0i64 || (elements * element_bytes) as u64 > memory.bytes {
+      return Result<i32, CuError>::Err(refused("gpu_sys: tensor larger than its memory" as *const i8));
+    }
+    self.words.push(memory.pointer);
+    self.words.push(memory.pointer);
+    self.words.push(0u64);
+    self.words.push(elements as u64);
+    self.words.push(1u64);
+    return ok();
+  }
+
+  /// A rank-2 row-major tensor of rows x cols elements at the start of `memory`.
+  pub fn tensor2(self : &mut KernelArgs, memory : &DeviceMemory, element_bytes : i64, rows : i64, cols : i64) -> Result<i32, CuError> {
+    if element_bytes <= 0i64 || rows < 0i64 || cols < 0i64 || (rows * cols * element_bytes) as u64 > memory.bytes {
+      return Result<i32, CuError>::Err(refused("gpu_sys: tensor larger than its memory" as *const i8));
+    }
+    self.words.push(memory.pointer);
+    self.words.push(memory.pointer);
+    self.words.push(0u64);
+    self.words.push(rows as u64);
+    self.words.push(cols as u64);
+    self.words.push(cols as u64);
+    self.words.push(1u64);
+    return ok();
+  }
+}
+
+/// A kernel loaded from PTX (`Gpu::load_kernel`), unloaded when the value drops.
+struct Kernel {
+  module : *mut i8,
+  function : *mut i8,
+  params : i32,
+
+  invariant true,
+}
+
+impl Kernel {
+  /// The registers a thread of it uses (CU_FUNC_ATTRIBUTE_NUM_REGS): at most a `.maxnreg`
+  /// budget in its PTX.
+  pub fn registers(self : &Kernel) -> Result<i32, CuError> {
+    let mut n : i32 = 0;
+    checked(unsafe { cuFuncGetAttribute(&mut n, 4, self.function) }, "cuFuncGetAttribute" as *const i8)?;
+    return Result<i32, CuError>::Ok(n);
+  }
+
+  /// Let a launch take up to `bytes` of dynamic shared memory (above 48 KiB needs this).
+  pub fn allow_dynamic_shared(self : &Kernel, bytes : i32) -> Result<i32, CuError> {
+    // CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES (8).
+    return checked(unsafe { cuFuncSetAttribute(self.function, 8, bytes) }, "cuFuncSetAttribute" as *const i8);
+  }
+
+  /// Launch a grid of grid_x x grid_y x grid_z blocks of `block` threads on `stream`, with
+  /// `shared_bytes` of dynamic shared memory. The arguments must fill the `.entry`'s parameters.
+  ///
+  /// Not yet as safe as a direct call: gpu_sys checks the number of words against the PTX and
+  /// each tensor against its memory, but not the element types, which tensors the kernel writes,
+  /// or the kernel's own preconditions on its scalars (a `rows` past `out`'s end writes past it).
+  /// Those are in build.py's manifest. A direct call gets its types and `&`/`&mut` from the
+  /// kernel function's signature, so this path is only for the kernels a direct call cannot launch
+  /// as built (a `// spawn-maxnreg` budget, until Vx can state one).
+  pub fn launch(self : &Kernel, stream : &Stream, grid_x : u32, grid_y : u32, grid_z : u32, block : u32, shared_bytes : u32,
+                args : &KernelArgs) -> Result<i32, CuError> {
+    if args.count() != self.params {
+      return Result<i32, CuError>::Err(refused("gpu_sys: the arguments do not fill the kernel's parameters" as *const i8));
+    }
+    if grid_x == 0u32 || grid_y == 0u32 || grid_z == 0u32 || block == 0u32 {
+      return Result<i32, CuError>::Err(refused("gpu_sys: an empty grid or block" as *const i8));
+    }
+    // cuLaunchKernelEx copies each parameter before it returns, so the words need live only
+    // until then.
+    let mut pointers = Vec<*mut u64>::with_capacity(args.count());
+    let base = args.words.as_mut_ptr();
+    for i in 0..args.count() {
+      pointers.push(offset_mut(base, i as i64));
+    }
+    let config = LaunchConfig {
+      grid_x : grid_x, grid_y : grid_y, grid_z : grid_z, block_x : block, block_y : 1u32, block_z : 1u32,
+      shared_bytes : shared_bytes, stream : stream.raw, attributes : null_mut<i8>(), attribute_count : 0u32,
+    };
+    return checked(unsafe { cuLaunchKernelEx((&config) as *const LaunchConfig, self.function, pointers.as_mut_ptr(),
+                                             null_mut<*mut i8>()) }, "cuLaunchKernelEx" as *const i8);
+  }
+}
+
+impl Drop for Kernel {
+  fn drop(self : &mut Kernel) -> void {
+    let _u = unsafe { cuModuleUnload(self.module) };
+  }
+}
+
+/// The CUDA driver's version, as 13000 for 13.0. Needs no device.
+pub fn driver_version() -> Result<i32, CuError> {
+  let mut version : i32 = 0;
+  checked(unsafe { cuDriverGetVersion(&mut version) }, "cuDriverGetVersion" as *const i8)?;
+  return Result<i32, CuError>::Ok(version);
+}

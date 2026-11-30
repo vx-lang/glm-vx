@@ -1,0 +1,333 @@
+// The gpu_sys check (#71, step 2): two gpu/spawn kernels run from Vx with no Python, each the way
+// the Vx host will run it.
+// - scale and fp8_matvec_cvt_tiles by a direct call of their Vx functions, which Vx's runtime
+//   launches on a gpu_sys stream;
+// - fp8_matvec_cvt_tiles again from gpu/build/spawn's PTX, which carries build.py's
+//   `.maxnreg 96` (a direct call launches vxc's image, which has no budget), through
+//   `Gpu::load_kernel` and cuLaunchKernelEx;
+// - then all three captured into one CUDA graph and replayed.
+// Each result goes to a file that host/check_gpu_sys.py compares, byte for byte, with what
+// gpu/spawn/launch.py and vx_launch.py give on the same inputs.
+//
+// This package is built with `--no-trusted-code gpu_sys_check`: it uses only gpu_sys's `pub`
+// functions and the kernels' Vx functions.
+import core::result;
+import glm_kernels::kernels;
+import gpu_sys::gpu;
+import std::fs;
+import std::string;
+import std::vec;
+
+// scale's alpha; check_gpu_sys.py uses the same.
+fn alpha() -> f32 {
+  return 0.75;
+}
+
+// `dir` + "/" + the `n` bytes of the literal `name`.
+fn file_in(dir : &String, name : *const u8, n : i32) -> String
+requires valid(name, n)
+requires initialized(name, n)
+{
+  let tail = match String::from_bytes(name, n) {
+    Result<String, Utf8Error>::Ok(s) => { s.to_bytes() }
+    Result<String, Utf8Error>::Err(_e) => { Vec<u8>::new() }
+  };
+  let mut path = dir.to_bytes();
+  path.push(47u8);
+  for i in 0..tail.len() {
+    path.push(tail[i]);
+  }
+  match String::from_utf8(&path) {
+    Result<String, Utf8Error>::Ok(s) => { return s; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+fn say(text : *const u8, n : i32) -> void
+requires valid(text, n)
+requires initialized(text, n)
+{
+  match String::from_bytes(text, n) {
+    Result<String, Utf8Error>::Ok(s) => { println!("{}", s); }
+    Result<String, Utf8Error>::Err(_e) => {}
+  }
+}
+
+// The file `path`, mapped.
+fn map_file(files : &Files, path : &String) -> Result<Mapping, FileError> {
+  let f = File::open(files, path, OpenMode::Read)?;
+  return f.map();
+}
+
+// All of `bytes` into the file `path`, made or truncated.
+fn write_file(files : &Files, path : &String, bytes : &Vec<u8>) -> Result<i32, FileError> {
+  let mut f = File::open(files, path, OpenMode::Write)?;
+  let mut done = 0;
+  while done < bytes.len() {
+    let mut rest = Vec<u8>::with_capacity(bytes.len() - done);
+    for i in done..bytes.len() {
+      rest.push(bytes[i]);
+    }
+    let n = f.write(&rest)?;
+    if n == 0u64 {
+      return Result<i32, FileError>::Err(FileError::Os(0));
+    }
+    done = done + (n as i32);
+  }
+  return Result<i32, FileError>::Ok(0);
+}
+
+// Device memory holding the file `path`.
+fn upload_file(gpu : &Gpu, files : &Files, path : &String) -> Result<DeviceMemory, i32> {
+  let mapped = match map_file(files, path) {
+    Result<Mapping, FileError>::Ok(m) => { m }
+    Result<Mapping, FileError>::Err(_e) => {
+      println!("cannot read {}", path);
+      return Result<DeviceMemory, i32>::Err(2);
+    }
+  };
+  if mapped.len() <= 0i64 {
+    println!("{} is empty", path);
+    return Result<DeviceMemory, i32>::Err(2);
+  }
+  let mut memory = match gpu.alloc(mapped.len() as u64) {
+    Result<DeviceMemory, CuError>::Ok(m) => { m }
+    Result<DeviceMemory, CuError>::Err(e) => {
+      println!("{}", e.message());
+      return Result<DeviceMemory, i32>::Err(1);
+    }
+  };
+  match memory.upload_mapping(&mapped) {
+    Result<i32, CuError>::Ok(_z) => {}
+    Result<i32, CuError>::Err(e) => {
+      println!("{}", e.message());
+      return Result<DeviceMemory, i32>::Err(1);
+    }
+  }
+  return Result<DeviceMemory, i32>::Ok(memory);
+}
+
+fn save(files : &Files, dir : &String, name : *const u8, n : i32, memory : &DeviceMemory) -> i32
+requires valid(name, n)
+requires initialized(name, n)
+{
+  let path = file_in(dir, name, n);
+  let bytes = match memory.download() {
+    Result<Vec<u8>, CuError>::Ok(b) => { b }
+    Result<Vec<u8>, CuError>::Err(e) => {
+      println!("{}", e.message());
+      return 1;
+    }
+  };
+  match write_file(files, &path, &bytes) {
+    Result<i32, FileError>::Ok(_z) => {}
+    Result<i32, FileError>::Err(_e) => {
+      println!("cannot write {}", path);
+      return 2;
+    }
+  }
+  println!("wrote {} ({} bytes)", path, bytes.len());
+  return 0;
+}
+
+// fp8_matvec_cvt_tiles' parameters from the PTX path: out, weight, scales, x (each a rank-1
+// memref, 5 words), rows, cols. check_gpu_sys.py checks the manifest says so.
+fn cvt_args(out : &DeviceMemory, weight : &DeviceMemory, scales : &DeviceMemory, x : &DeviceMemory, rows : i32,
+            cols : i32) -> Result<KernelArgs, CuError> {
+  let mut args = KernelArgs::new();
+  args.tensor(out, 4i64, rows as i64)?;
+  args.tensor(weight, 4i64, (weight.bytes() / 4u64) as i64)?;
+  args.tensor(scales, 4i64, (scales.bytes() / 4u64) as i64)?;
+  args.tensor(x, 4i64, cols as i64)?;
+  args.i32(rows);
+  args.i32(cols);
+  return Result<KernelArgs, CuError>::Ok(args);
+}
+
+// scale into scale_out and fp8_matvec_cvt_tiles into cvt_out, by calls of their Vx functions:
+// Vx's runtime launches each on `stream`, which `_on` sets until it drops at the return.
+fn direct(stream : &Stream, scale_out : &mut DeviceMemory, x : &mut DeviceMemory, cvt_out : &mut DeviceMemory,
+          weight : &mut DeviceMemory, scales : &mut DeviceMemory, cx : &mut DeviceMemory, n : i32, rows : i32,
+          cols : i32) -> void {
+  let _on = stream.for_vx();
+  glm_vx_spawn_scale(scale_out.f32s(), x.f32s(), alpha(), n);
+  glm_vx_spawn_fp8_matvec_cvt_tiles(cvt_out.f32s(), weight.u32s(), scales.f32s(), cx.f32s(), rows, cols);
+}
+
+fn fail(e : CuError) -> i32 {
+  println!("{}", e.message());
+  return 1;
+}
+
+// DIR holds scale_x.bin (f32), cvt_weight.bin (FP8 codes, rows x cols), cvt_scales.bin (f32, one a
+// 128 x 128 tile) and cvt_x.bin (f32, cols); the results go there too. PTX is
+// gpu/build/spawn/fp8_matvec_cvt_tiles.ptx.
+pub fn run(files : &Files, args : &Vec<String>) -> i32 {
+  if args.len() != 3 {
+    say("usage: gpu_sys_check DIR FP8_MATVEC_CVT_TILES_PTX" as *const u8, 49);
+    return 2;
+  }
+  let dir = &args[1];
+  let gpu = match Gpu::primary(0) {
+    Result<Gpu, CuError>::Ok(g) => { g }
+    Result<Gpu, CuError>::Err(e) => { return fail(e); }
+  };
+  match gpu.name() {
+    Result<String, CuError>::Ok(name) => { println!("device 0: {}", name); }
+    Result<String, CuError>::Err(e) => { return fail(e); }
+  }
+  match gpu.compute_capability() {
+    Result<i32, CuError>::Ok(cc) => { println!("compute capability {}", cc); }
+    Result<i32, CuError>::Err(e) => { return fail(e); }
+  }
+  let stream = match gpu.stream() {
+    Result<Stream, CuError>::Ok(s) => { s }
+    Result<Stream, CuError>::Err(e) => { return fail(e); }
+  };
+
+  // Inputs.
+  let mut x = match upload_file(&gpu, files, &file_in(dir, "scale_x.bin" as *const u8, 11)) {
+    Result<DeviceMemory, i32>::Ok(m) => { m }
+    Result<DeviceMemory, i32>::Err(code) => { return code; }
+  };
+  let mut weight = match upload_file(&gpu, files, &file_in(dir, "cvt_weight.bin" as *const u8, 14)) {
+    Result<DeviceMemory, i32>::Ok(m) => { m }
+    Result<DeviceMemory, i32>::Err(code) => { return code; }
+  };
+  let mut scales = match upload_file(&gpu, files, &file_in(dir, "cvt_scales.bin" as *const u8, 14)) {
+    Result<DeviceMemory, i32>::Ok(m) => { m }
+    Result<DeviceMemory, i32>::Err(code) => { return code; }
+  };
+  let mut cx = match upload_file(&gpu, files, &file_in(dir, "cvt_x.bin" as *const u8, 9)) {
+    Result<DeviceMemory, i32>::Ok(m) => { m }
+    Result<DeviceMemory, i32>::Err(code) => { return code; }
+  };
+  let n = (x.bytes() / 4u64) as i32;
+  let cols = (cx.bytes() / 4u64) as i32;
+  if cols <= 0 || weight.bytes() % (cols as u64) != 0u64 {
+    say("cvt_weight.bin is not rows x cols codes" as *const u8, 39);
+    return 2;
+  }
+  let rows = (weight.bytes() / (cols as u64)) as i32;
+  println!("scale: n {}; fp8_matvec_cvt_tiles: rows {}, cols {}", n, rows, cols);
+
+  // Outputs, each filled with 0xFFFFFFFF words first, so a value the kernel never wrote is a NaN.
+  let mut scale_out = match gpu.alloc((n as u64) * 4u64) {
+    Result<DeviceMemory, CuError>::Ok(m) => { m }
+    Result<DeviceMemory, CuError>::Err(e) => { return fail(e); }
+  };
+  let mut cvt_direct = match gpu.alloc((rows as u64) * 4u64) {
+    Result<DeviceMemory, CuError>::Ok(m) => { m }
+    Result<DeviceMemory, CuError>::Err(e) => { return fail(e); }
+  };
+  let mut cvt_ptx = match gpu.alloc((rows as u64) * 4u64) {
+    Result<DeviceMemory, CuError>::Ok(m) => { m }
+    Result<DeviceMemory, CuError>::Err(e) => { return fail(e); }
+  };
+  let mut scale_graph = match gpu.alloc((n as u64) * 4u64) {
+    Result<DeviceMemory, CuError>::Ok(m) => { m }
+    Result<DeviceMemory, CuError>::Err(e) => { return fail(e); }
+  };
+  let mut cvt_direct_graph = match gpu.alloc((rows as u64) * 4u64) {
+    Result<DeviceMemory, CuError>::Ok(m) => { m }
+    Result<DeviceMemory, CuError>::Err(e) => { return fail(e); }
+  };
+  let mut cvt_ptx_graph = match gpu.alloc((rows as u64) * 4u64) {
+    Result<DeviceMemory, CuError>::Ok(m) => { m }
+    Result<DeviceMemory, CuError>::Err(e) => { return fail(e); }
+  };
+  match scale_out.fill_words(4294967295u32, &stream) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  match cvt_direct.fill_words(4294967295u32, &stream) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  match cvt_ptx.fill_words(4294967295u32, &stream) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  match scale_graph.fill_words(4294967295u32, &stream) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  match cvt_direct_graph.fill_words(4294967295u32, &stream) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  match cvt_ptx_graph.fill_words(4294967295u32, &stream) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+
+  // 1. The direct calls, on our stream. Their first calls also load their images, which a
+  // capture could not hold.
+  direct(&stream, &mut scale_out, &mut x, &mut cvt_direct, &mut weight, &mut scales, &mut cx, n, rows, cols);
+
+  // 2. The PTX path: the same kernel with its register budget. Its manifest's launch: a block
+  // of 4 subgroups of 32 lanes, (rows - 1) / 8 + 1 blocks.
+  let mut ptx_text = Vec<u8>::new();
+  match map_file(files, &args[2]) {
+    Result<Mapping, FileError>::Ok(m) => {
+      for i in 0..(m.len() as i32) {
+        ptx_text.push(m.byte(i as i64));
+      }
+    }
+    Result<Mapping, FileError>::Err(_e) => {
+      println!("cannot read {}", args[2]);
+      return 2;
+    }
+  }
+  let entry = match String::from_bytes("glm_vx_spawn_fp8_matvec_cvt_tiles" as *const u8, 33) {
+    Result<String, Utf8Error>::Ok(s) => { s }
+    Result<String, Utf8Error>::Err(_e) => { return 2; }
+  };
+  let kernel = match gpu.load_kernel(&ptx_text, &entry) {
+    Result<Kernel, CuError>::Ok(k) => { k }
+    Result<Kernel, CuError>::Err(e) => { return fail(e); }
+  };
+  match kernel.registers() {
+    Result<i32, CuError>::Ok(r) => { println!("PTX path: {} registers a thread", r); }
+    Result<i32, CuError>::Err(e) => { return fail(e); }
+  }
+  let grid = ((rows - 1) / 8 + 1) as u32;
+  let ptx_args = match cvt_args(&cvt_ptx, &weight, &scales, &cx, rows, cols) {
+    Result<KernelArgs, CuError>::Ok(a) => { a }
+    Result<KernelArgs, CuError>::Err(e) => { return fail(e); }
+  };
+  match kernel.launch(&stream, grid, 1u32, 1u32, 128u32, 0u32, &ptx_args) {
+    Result<i32, CuError>::Ok(_z) => {}
+    Result<i32, CuError>::Err(e) => { return fail(e); }
+  }
+  match stream.synchronize() { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+
+  // 3. All three in one graph: Vx's two launches and ours, captured on our stream.
+  let graph_args = match cvt_args(&cvt_ptx_graph, &weight, &scales, &cx, rows, cols) {
+    Result<KernelArgs, CuError>::Ok(a) => { a }
+    Result<KernelArgs, CuError>::Err(e) => { return fail(e); }
+  };
+  match stream.begin_capture() { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  direct(&stream, &mut scale_graph, &mut x, &mut cvt_direct_graph, &mut weight, &mut scales, &mut cx, n, rows, cols);
+  match kernel.launch(&stream, grid, 1u32, 1u32, 128u32, 0u32, &graph_args) {
+    Result<i32, CuError>::Ok(_z) => {}
+    Result<i32, CuError>::Err(e) => { return fail(e); }
+  }
+  let graph = match stream.end_capture() {
+    Result<Graph, CuError>::Ok(g) => { g }
+    Result<Graph, CuError>::Err(e) => { return fail(e); }
+  };
+  // Three nodes only if Vx's runtime launched both direct calls on our capturing stream.
+  match graph.nodes() {
+    Result<u64, CuError>::Ok(count) => { println!("graph: {} nodes", count); }
+    Result<u64, CuError>::Err(e) => { return fail(e); }
+  }
+  let start = match gpu.event() { Result<Event, CuError>::Ok(e) => { e } Result<Event, CuError>::Err(e) => { return fail(e); } };
+  let end = match gpu.event() { Result<Event, CuError>::Ok(e) => { e } Result<Event, CuError>::Err(e) => { return fail(e); } };
+  match graph.launch(&stream) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  match stream.record(&start) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  for _r in 0..20 {
+    match graph.launch(&stream) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  }
+  match stream.record(&end) { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  match end.synchronize() { Result<i32, CuError>::Ok(_z) => {} Result<i32, CuError>::Err(e) => { return fail(e); } }
+  match start.elapsed_ms(&end) {
+    Result<f32, CuError>::Ok(ms) => { println!("graph: 20 replays in {} ms (not a measurement: no warm-up, one run)", ms); }
+    Result<f32, CuError>::Err(e) => { return fail(e); }
+  }
+
+  let mut bad = 0;
+  bad = bad + save(files, dir, "vx_scale_direct.bin" as *const u8, 19, &scale_out);
+  bad = bad + save(files, dir, "vx_cvt_direct.bin" as *const u8, 17, &cvt_direct);
+  bad = bad + save(files, dir, "vx_cvt_ptx.bin" as *const u8, 14, &cvt_ptx);
+  bad = bad + save(files, dir, "vx_scale_graph.bin" as *const u8, 18, &scale_graph);
+  bad = bad + save(files, dir, "vx_cvt_direct_graph.bin" as *const u8, 23, &cvt_direct_graph);
+  bad = bad + save(files, dir, "vx_cvt_ptx_graph.bin" as *const u8, 20, &cvt_ptx_graph);
+  if bad != 0 {
+    return 1;
+  }
+  say("gpu_sys_check: done" as *const u8, 19);
+  return 0;
+}

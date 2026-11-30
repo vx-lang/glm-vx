@@ -1,0 +1,7 @@
+// The entry of host/build/gpu_sys_check. `--no-trusted-code` never covers the entry file, so it
+// only hands `run` the file right; the check itself is the package gpu_sys_check.
+import gpu_sys_check::check;
+
+fn main(root : Root, args : Vec<String>) -> i32 {
+  return run(&root.files, &args);
+}
