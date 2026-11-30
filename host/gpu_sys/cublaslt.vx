@@ -1,0 +1,51 @@
+// The cuBLASLt functions gpu_sys uses (cublasLt.h of CUDA 13), for the bfloat16 matmul of the
+// prompt's BF16 Linears (gpu/cublaslt.py's Bf16Matmul). Only gpu_sys/gpu.vx calls them. host/build.sh
+// links the libcublasLt that gpu/cublaslt.py loads, so both run the same library.
+//
+// Every argument is a pointer or a scalar of 32 or 64 bits. Handles, descriptors and layouts are
+// `*mut i8`; a status is an i32 (0: CUBLAS_STATUS_SUCCESS); a device pointer (cuBLASLt's
+// `const void *`) is a CUdeviceptr's u64, the same register. The heuristic result goes by pointer,
+// and `algo` points at its first field, the cublasLtMatmulAlgo_t.
+
+extern "C" {
+  pub fn cublasLtGetVersion() -> u64;
+  pub fn cublasLtCreate(handle : *mut *mut i8) -> i32;
+  pub fn cublasLtDestroy(handle : *mut i8) -> i32;
+  pub fn cublasLtMatmulDescCreate(desc : *mut *mut i8, compute_type : i32, scale_type : i32) -> i32;
+  pub fn cublasLtMatmulDescDestroy(desc : *mut i8) -> i32;
+  pub fn cublasLtMatmulDescSetAttribute(desc : *mut i8, attribute : i32, value : *const i8, bytes : u64) -> i32;
+  pub fn cublasLtMatrixLayoutCreate(layout : *mut *mut i8, data_type : i32, rows : u64, cols : u64, ld : i64) -> i32;
+  pub fn cublasLtMatrixLayoutDestroy(layout : *mut i8) -> i32;
+  pub fn cublasLtMatmulPreferenceCreate(preference : *mut *mut i8) -> i32;
+  pub fn cublasLtMatmulPreferenceDestroy(preference : *mut i8) -> i32;
+  pub fn cublasLtMatmulPreferenceSetAttribute(preference : *mut i8, attribute : i32, value : *const i8, bytes : u64) -> i32;
+  pub fn cublasLtMatmulAlgoGetHeuristic(handle : *mut i8, desc : *mut i8, a : *mut i8, b : *mut i8, c : *mut i8,
+                                        d : *mut i8, preference : *mut i8, requested : i32, results : *mut LtHeuristic,
+                                        found : *mut i32) -> i32;
+  pub fn cublasLtMatmul(handle : *mut i8, desc : *mut i8, alpha : *const f32, a : u64, a_layout : *mut i8, b : u64,
+                        b_layout : *mut i8, beta : *const f32, c : u64, c_layout : *mut i8, d : u64, d_layout : *mut i8,
+                        algo : *const LtHeuristic, workspace : u64, workspace_bytes : u64, stream : *mut i8) -> i32;
+}
+
+/// cublasLtMatmulHeuristicResult_t: the algorithm (cublasLtMatmulAlgo_t, 8 u64s), its workspace
+/// size, its status, its waves count and 4 reserved ints. 96 bytes in C, which this field order
+/// and alignment give too. Passed by pointer.
+struct LtHeuristic {
+  algo0 : u64,
+  algo1 : u64,
+  algo2 : u64,
+  algo3 : u64,
+  algo4 : u64,
+  algo5 : u64,
+  algo6 : u64,
+  algo7 : u64,
+  workspace_size : u64,
+  state : i32,
+  waves : f32,
+  reserved0 : i32,
+  reserved1 : i32,
+  reserved2 : i32,
+  reserved3 : i32,
+}
+
+impl Copy for LtHeuristic {}

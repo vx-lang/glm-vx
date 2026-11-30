@@ -1,0 +1,346 @@
+// gpu/fp8_gemm.py's FP8GEMM and FP8GroupedGEMM on gpu_sys (#71): the block-FP8 GEMMs of
+// gpu/build/spawn/fp8_gemm. They are built with gpu/spawn/fp8_gemm/machine-sm90a.vx (wgmma, TMA),
+// which a direct call from a program built with another machine file cannot take, so they go
+// through gpu_sys's PTX path (`Kernel::launch`) with their tensor maps. This package has no
+// trusted code: host/build.sh builds it with `--no-trusted-code glm_host`.
+//
+//   C[M, N] = sum_kb a_scale[m, kb] * b_scale[n / 128, kb] * sum_{k in kb} A[m, k] * B[n, k]
+//
+// A [M, K] and B [N, K] are e4m3 codes (u8), row-major; a_scale is f32 [M, KB] and b_scale f32
+// [ceil(N / 128), KB], KB = ceil(K / 128); C is f32 or bfloat16 bits (u16). The grouped GEMM
+// multiplies each expert's rows of A (offsets[E + 1]) by that expert's B of [E, N, K].
+import core::result;
+import gpu_sys::gpu;
+import std::fs;
+import std::string;
+import std::vec;
+
+// gpu/fp8_gemm.py's BLOCK_N, BLOCK_K and GROUPED_BLOCK_M, and its one variant m64: one consumer
+// warpgroup of 64 rows, 160 threads, 4 stages, 227 registers a thread (REGISTERS, ptxas 13.1).
+const BLOCK_N : i32 = 128;
+const BLOCK_K : i32 = 128;
+const GROUPED_BLOCK_M : i32 = 64;
+const M64_ROWS : i32 = 64;
+const M64_THREADS : i32 = 160;
+const M64_STAGES : i32 = 4;
+const REGISTERS : i32 = 227;
+// The dynamic shared memory of fp8_gemm_m64 and fp8_gemm_grouped_m64: their manifests'
+// dynamic_shared_bytes, which host/check_gpu_sys.py checks.
+const SHARED_BYTES : i32 = 98368;
+
+fn ceil_div(a : i32, b : i32) -> i32 {
+  return (a + b - 1) / b;
+}
+
+fn lift<T>(r : Result<T, CuError>) -> Result<T, i32> {
+  match r {
+    Result<T, CuError>::Ok(v) => { return Result<T, i32>::Ok(v); }
+    Result<T, CuError>::Err(e) => {
+      println!("{}", e.message());
+      return Result<T, i32>::Err(1);
+    }
+  }
+}
+
+fn lit(s : *const u8, n : i32) -> String
+requires valid(s, n)
+requires initialized(s, n)
+{
+  match String::from_bytes(s, n) {
+    Result<String, Utf8Error>::Ok(t) => { return t; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+fn in_dir(dir : &String, name : &String) -> String {
+  let mut path = dir.to_bytes();
+  path.push(47u8);
+  let tail = name.to_bytes();
+  for i in 0..tail.len() {
+    path.push(tail[i]);
+  }
+  match String::from_utf8(&path) {
+    Result<String, Utf8Error>::Ok(s) => { return s; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+// The kernel `entry` of the PTX file `dir`/`name`, allowed `shared` bytes of dynamic shared memory.
+fn load(gpu : &Gpu, files : &Files, dir : &String, name : &String, entry : &String, shared : i32) -> Result<Kernel, i32> {
+  let path = in_dir(dir, name);
+  let mut ptx = Vec<u8>::new();
+  let opened = File::open(files, &path, OpenMode::Read);
+  match opened {
+    Result<File, FileError>::Ok(f) => {
+      match f.map() {
+        Result<Mapping, FileError>::Ok(m) => {
+          for i in 0..(m.len() as i32) {
+            ptx.push(m.byte(i as i64));
+          }
+        }
+        Result<Mapping, FileError>::Err(_e) => {
+          println!("cannot map {}", path);
+          return Result<Kernel, i32>::Err(2);
+        }
+      }
+    }
+    Result<File, FileError>::Err(_e) => {
+      println!("cannot read {}", path);
+      return Result<Kernel, i32>::Err(2);
+    }
+  }
+  let kernel = lift(gpu.load_kernel(&ptx, entry))?;
+  if shared > 0 {
+    lift(kernel.allow_dynamic_shared(shared))?;
+  }
+  return Result<Kernel, i32>::Ok(kernel);
+}
+
+/// gpu/fp8_gemm.py's Plan, for the m64 variant: C [m, n] in tiles of 64 x 128, K in `splits`
+/// parts of `split_blocks` 128-k blocks (the last may have fewer).
+struct Fp8Plan {
+  m : i32,
+  n : i32,
+  k : i32,
+  splits : i32,
+  split_blocks : i32,
+}
+
+impl Copy for Fp8Plan {}
+
+impl Fp8Plan {
+  pub fn blocks_k(self : &Fp8Plan) -> i32 {
+    return ceil_div(self.k, BLOCK_K);
+  }
+
+  /// The blocks of the GEMM's launch: a tile of C and a split of K each.
+  pub fn grid(self : &Fp8Plan) -> i32 {
+    return ceil_div(self.m, M64_ROWS) * ceil_div(self.n, BLOCK_N) * self.splits;
+  }
+}
+
+// Variant.ctas_per_sm for m64: resident CTAs an SM by shared memory (228 KiB an SM, 1 KiB reserved
+// a CTA) and by registers (four sub-partitions of 16384, a CTA's warps dealt to them in turn).
+fn m64_ctas_per_sm() -> i32 {
+  let shared = M64_STAGES * (M64_ROWS * BLOCK_K + BLOCK_N * BLOCK_K) + 1024 + 16 * M64_STAGES;
+  let warps_per_partition = 16384 / (ceil_div(REGISTERS, 8) * 8 * 32);
+  let warps = ceil_div(M64_THREADS, 32);
+  let by_shared = (228 * 1024) / (shared + 1024);
+  let by_registers = 4 * warps_per_partition / warps;
+  let mut ctas = by_shared;
+  if by_registers < ctas {
+    ctas = by_registers;
+  }
+  if ctas < 1 {
+    ctas = 1;
+  }
+  return ctas;
+}
+
+/// gpu/fp8_gemm.py's `plan(m, n, k, sms=sms)`: m64, and K split until the CTAs fill the GPU's CTA
+/// slots (sms * ctas_per_sm), at least 2 k blocks a split and at most 2 waves: the split with the
+/// best wave efficiency, then the fewest splits. The efficiencies are compared as fractions, which
+/// orders them as Python's floats do.
+pub fn fp8_plan(m : i32, n : i32, k : i32, sms : i32) -> Result<Fp8Plan, i32> {
+  if m < 1 || n < 1 || k < 1 || k % 16 != 0 || sms < 1 {
+    println!("fp8_plan: m, n, k and sms must be positive and k a multiple of 16, got m {} n {} k {} sms {}", m, n, k, sms);
+    return Result<Fp8Plan, i32>::Err(2);
+  }
+  let blocks_k = ceil_div(k, BLOCK_K);
+  let tiles = (ceil_div(m, M64_ROWS) as i64) * (ceil_div(n, BLOCK_N) as i64);
+  let slots = (sms as i64) * (m64_ctas_per_sm() as i64);
+  let mut splits = 1;
+  if tiles < slots {
+    let mut top = blocks_k / 2;
+    if top < 1 {
+      top = 1;
+    }
+    let mut best = 0;
+    let mut best_work : i64 = 0i64;
+    let mut best_slots : i64 = 1i64;
+    for s in 1..(top + 1) {
+      let c = ceil_div(blocks_k, ceil_div(blocks_k, s));
+      let work = tiles * (c as i64);
+      if c != 1 && work > 2i64 * slots {
+        continue;
+      }
+      let used = (work + slots - 1i64) / slots * slots;
+      // work / used against best_work / best_slots.
+      if best == 0 || work * best_slots > best_work * used || (work * best_slots == best_work * used && c < best) {
+        best = c;
+        best_work = work;
+        best_slots = used;
+      }
+    }
+    splits = best;
+  }
+  let split_blocks = ceil_div(blocks_k, splits);
+  return Result<Fp8Plan, i32>::Ok(Fp8Plan { m : m, n : n, k : k, splits : ceil_div(blocks_k, split_blocks),
+                                            split_blocks : split_blocks });
+}
+
+/// The kernels of gpu/build/spawn/fp8_gemm on one Gpu (gpu/spawn/fp8_gemm/build.sh's PTX), and
+/// the outputs that a launch does not write: gpu/fp8_gemm.py's `_scratch`, [1] for the dense
+/// GEMM and [1, 2] for the grouped one, f32 and u16.
+struct Fp8Kernels {
+  gemm : Kernel,
+  reduce : Kernel,
+  plan : Kernel,
+  grouped : Kernel,
+  sms : i32,
+  scratch_f32 : DeviceMemory,
+  scratch_u16 : DeviceMemory,
+}
+
+impl Fp8Kernels {
+  /// The SMs the plans fill.
+  pub fn sms(self : &Fp8Kernels) -> i32 {
+    return self.sms;
+  }
+}
+
+/// The four kernels from the PTX files in `dir`, on `gpu`.
+pub fn load_fp8_kernels(gpu : &Gpu, files : &Files, dir : &String, stream : &Stream) -> Result<Fp8Kernels, i32> {
+  let gemm = load(gpu, files, dir, &lit("fp8_gemm_m64.ptx" as *const u8, 16), &lit("glm_vx_fp8_gemm_m64" as *const u8, 19), SHARED_BYTES)?;
+  let reduce = load(gpu, files, dir, &lit("fp8_gemm_reduce.ptx" as *const u8, 19), &lit("glm_vx_fp8_gemm_reduce" as *const u8, 22), 0)?;
+  let plan = load(gpu, files, dir, &lit("fp8_gemm_grouped_plan.ptx" as *const u8, 25), &lit("glm_vx_fp8_gemm_grouped_plan" as *const u8, 28), 0)?;
+  let grouped = load(gpu, files, dir, &lit("fp8_gemm_grouped_m64.ptx" as *const u8, 24), &lit("glm_vx_fp8_gemm_grouped_m64" as *const u8, 27), SHARED_BYTES)?;
+  let sms = lift(gpu.multiprocessors())?;
+  let mut scratch_f32 = lift(gpu.alloc(256u64))?;
+  let mut scratch_u16 = lift(gpu.alloc(256u64))?;
+  lift(scratch_f32.fill_words(0u32, stream))?;
+  lift(scratch_u16.fill_words(0u32, stream))?;
+  lift(stream.synchronize())?;
+  return Result<Fp8Kernels, i32>::Ok(Fp8Kernels { gemm : gemm, reduce : reduce, plan : plan, grouped : grouped, sms : sms,
+                                                  scratch_f32 : scratch_f32, scratch_u16 : scratch_u16 });
+}
+
+/// The tensor maps of the dense GEMM's A [m, k] and B [n, k]: gpu/fp8_gemm.py's
+/// FP8GEMM.tensor_maps, boxes of 64 x 128 and 128 x 128 bytes, a 128-byte swizzle and a 256-byte
+/// L2 promotion.
+pub fn fp8_maps(gpu : &Gpu, a : &DeviceMemory, b : &DeviceMemory, m : i32, n : i32, k : i32) -> Result<TensorMaps, i32> {
+  let a_tiles = MatrixTiles { rows : m as u64, cols : k as u64, row_stride : k as u64, box_rows : M64_ROWS as u32,
+                              box_cols : BLOCK_K as u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
+  let b_tiles = MatrixTiles { rows : n as u64, cols : k as u64, row_stride : k as u64, box_rows : BLOCK_N as u32,
+                              box_cols : BLOCK_K as u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
+  return lift(gpu.tensor_maps_2d(a, a_tiles, b, b_tiles));
+}
+
+/// The grouped GEMM's maps: A [rows, k] in boxes of 64 rows, B [experts n, k] (FP8GroupedGEMM.tensor_maps).
+pub fn fp8_grouped_maps(gpu : &Gpu, a : &DeviceMemory, b : &DeviceMemory, rows : i32, n : i32, k : i32, experts : i32) -> Result<TensorMaps, i32> {
+  let a_tiles = MatrixTiles { rows : rows as u64, cols : k as u64, row_stride : k as u64, box_rows : GROUPED_BLOCK_M as u32,
+                              box_cols : BLOCK_K as u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
+  let b_tiles = MatrixTiles { rows : (experts as u64) * (n as u64), cols : k as u64, row_stride : k as u64,
+                              box_rows : BLOCK_N as u32, box_cols : BLOCK_K as u32, element_bytes : 1u32, swizzle : 3,
+                              l2_promotion : 3 };
+  return lift(gpu.tensor_maps_2d(a, a_tiles, b, b_tiles));
+}
+
+/// gpu/fp8_gemm.py's FP8GEMM.gemm on `stream`: C [m, n] into `out` (f32, or bfloat16 bits with
+/// `bf16`), as plan `p` says. With p.splits > 1 the partial sums go to `workspace` (f32
+/// [splits, m, n]) and fp8_gemm_reduce adds them.
+pub fn fp8_gemm(kernels : &Fp8Kernels, stream : &Stream, maps : &TensorMaps, a : &DeviceMemory, a_scale : &DeviceMemory,
+                b : &DeviceMemory, b_scale : &DeviceMemory, out : &mut DeviceMemory, bf16 : bool, workspace : &mut DeviceMemory,
+                p : Fp8Plan) -> Result<i32, i32> {
+  let kb = p.blocks_k() as i64;
+  let mn = (p.m as i64) * (p.n as i64);
+  let out_bytes = if bf16 { 2i64 } else { 4i64 };
+  let mut args = KernelArgs::new();
+  lift(args.tensor_maps(maps, a, b))?;
+  lift(args.tensor(a_scale, 4i64, (p.m as i64) * kb))?;
+  lift(args.tensor(b_scale, 4i64, (ceil_div(p.n, BLOCK_N) as i64) * kb))?;
+  if p.splits > 1 {
+    lift(args.tensor(workspace, 4i64, (p.splits as i64) * mn))?;
+    lift(args.tensor(&kernels.scratch_u16, 2i64, 1i64))?;
+  } else if bf16 {
+    lift(args.tensor(&kernels.scratch_f32, 4i64, 1i64))?;
+    lift(args.tensor(out, out_bytes, mn))?;
+  } else {
+    lift(args.tensor(out, out_bytes, mn))?;
+    lift(args.tensor(&kernels.scratch_u16, 2i64, 1i64))?;
+  }
+  args.i32(p.m);
+  args.i32(p.n);
+  args.i32(p.k);
+  args.i32(p.splits);
+  args.i32(p.split_blocks);
+  args.i32(if bf16 { 1 } else { 0 });
+  lift(kernels.gemm.launch(stream, p.grid() as u32, 1u32, 1u32, M64_THREADS as u32, SHARED_BYTES as u32, &args))?;
+  if p.splits > 1 {
+    let mut sum = KernelArgs::new();
+    lift(sum.tensor(workspace, 4i64, (p.splits as i64) * mn))?;
+    if bf16 {
+      lift(sum.tensor(&kernels.scratch_f32, 4i64, 1i64))?;
+      lift(sum.tensor(out, 2i64, mn))?;
+    } else {
+      lift(sum.tensor(out, 4i64, mn))?;
+      lift(sum.tensor(&kernels.scratch_u16, 2i64, 1i64))?;
+    }
+    sum.i32(mn as i32);
+    sum.i32(p.splits);
+    sum.i32(if bf16 { 1 } else { 0 });
+    let blocks = ((mn + 255i64) / 256i64) as u32;
+    lift(kernels.reduce.launch(stream, blocks, 1u32, 1u32, 256u32, 0u32, &sum))?;
+  }
+  return Result<i32, i32>::Ok(0);
+}
+
+/// gpu/fp8_gemm.py's grouped_tiles_max: tile-table entries enough for any offsets.
+pub fn grouped_tiles_max(rows : i32, experts : i32) -> i32 {
+  return ceil_div(rows, GROUPED_BLOCK_M) + experts;
+}
+
+/// FP8GroupedGEMM.plan on `stream`: fp8_gemm_grouped_plan turns `offsets` (i32 [experts + 1], on
+/// the device) into the tile table `tiles` (i32 [1 + 3 tiles_max]) and the row ranges `ranges`
+/// (i32 [tiles_max, 2]). Returns tiles_max.
+pub fn fp8_grouped_plan(kernels : &Fp8Kernels, stream : &Stream, offsets : &DeviceMemory, tiles : &mut DeviceMemory,
+                        ranges : &mut DeviceMemory, rows : i32, experts : i32) -> Result<i32, i32> {
+  if experts < 1 || experts > 1024 {
+    println!("fp8_gemm_grouped_plan counts 1 to 1024 experts, not {}", experts);
+    return Result<i32, i32>::Err(2);
+  }
+  let tiles_max = grouped_tiles_max(rows, experts);
+  let mut args = KernelArgs::new();
+  lift(args.tensor(tiles, 4i64, 1i64 + 3i64 * (tiles_max as i64)))?;
+  lift(args.tensor2(ranges, 4i64, tiles_max as i64, 2i64))?;
+  lift(args.tensor(offsets, 4i64, (experts as i64) + 1i64))?;
+  args.i32(experts);
+  args.i32(tiles_max);
+  lift(kernels.plan.launch(stream, 1u32, 1u32, 1u32, 1024u32, 0u32, &args))?;
+  return Result<i32, i32>::Ok(tiles_max);
+}
+
+/// FP8GroupedGEMM.gemm on `stream`, after fp8_grouped_plan with the same `tiles` and `ranges`: C
+/// [rows, n] into `out` (f32, or bfloat16 bits with `bf16`). n must be a multiple of 128 and k
+/// of 16.
+pub fn fp8_grouped_gemm(kernels : &Fp8Kernels, stream : &Stream, maps : &TensorMaps, a : &DeviceMemory, a_scale : &DeviceMemory,
+                        b : &DeviceMemory, b_scale : &DeviceMemory, out : &mut DeviceMemory, bf16 : bool, tiles : &DeviceMemory,
+                        ranges : &DeviceMemory, rows : i32, n : i32, k : i32, experts : i32) -> Result<i32, i32> {
+  if n % BLOCK_N != 0 || k % 16 != 0 || rows < 1 {
+    println!("the grouped GEMM needs N % 128 == 0, K % 16 == 0 and rows > 0, got N {} K {} rows {}", n, k, rows);
+    return Result<i32, i32>::Err(2);
+  }
+  let kb = ceil_div(k, BLOCK_K) as i64;
+  let tiles_max = grouped_tiles_max(rows, experts);
+  let mut args = KernelArgs::new();
+  lift(args.tensor_maps(maps, a, b))?;
+  lift(args.tensor(a_scale, 4i64, (rows as i64) * kb))?;
+  lift(args.tensor(b_scale, 4i64, (experts as i64) * (ceil_div(n, BLOCK_N) as i64) * kb))?;
+  if bf16 {
+    lift(args.tensor2(&kernels.scratch_f32, 4i64, 1i64, 2i64))?;
+    lift(args.tensor2(out, 2i64, rows as i64, n as i64))?;
+  } else {
+    lift(args.tensor2(out, 4i64, rows as i64, n as i64))?;
+    lift(args.tensor2(&kernels.scratch_u16, 2i64, 1i64, 2i64))?;
+  }
+  lift(args.tensor(tiles, 4i64, 1i64 + 3i64 * (tiles_max as i64)))?;
+  lift(args.tensor2(ranges, 4i64, tiles_max as i64, 2i64))?;
+  args.i32(rows);
+  args.i32(n);
+  args.i32(k);
+  args.i32(tiles_max);
+  args.i32(if bf16 { 1 } else { 0 });
+  let blocks = (tiles_max * (n / BLOCK_N)) as u32;
+  lift(kernels.grouped.launch(stream, blocks, 1u32, 1u32, M64_THREADS as u32, SHARED_BYTES as u32, &args))?;
+  return Result<i32, i32>::Ok(0);
+}

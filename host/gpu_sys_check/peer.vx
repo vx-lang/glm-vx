@@ -1,0 +1,53 @@
+// A peer buffer from Vx (#71, step 2): a job of one rank (std::collective's join_job, NCCL with
+// one rank), a peer buffer, its one part zeroed, then written by a direct call of scale on it.
+// A job of two or more ranks needs as many GPUs (step 4).
+import core::result;
+import glm_kernels::kernels;
+import gpu_sys::gpu;
+import gpu_sys_check::common;
+import std::fs;
+import std::string;
+import std::vec;
+import std::collective;
+
+// 1 MiB of f32s.
+const PEER_N : i32 = 262144;
+
+fn scale_into_peer(stream : &Stream, buffer : &mut PeerBuffer, x : &mut DeviceMemory, n : i32) -> void {
+  let _on = stream.for_vx();
+  glm_vx_spawn_scale(buffer.own_f32s(), x.f32s(), 0.75, n);
+}
+
+pub fn peer_check(files : &Files, network : &Network) -> Result<i32, i32> {
+  let gpu = cu(Gpu::primary(0))?;
+  let stream = cu(gpu.stream())?;
+  join_job(files, network, 0, 1);
+  println!("peer: rank {} of {}", job_rank(), job_ranks());
+  let n = PEER_N;
+  let bytes = (n as u64) * 4u64;
+  let mut buffer = cu(gpu.peer_buffer(bytes))?;
+  println!("peer: {} ranks; rank {}'s part is in an allocation of {} bytes", buffer.ranks(), buffer.rank(),
+           gpu.allocation_size(buffer.part(buffer.rank())));
+  let first = cu(buffer.download_own())?;
+  let mut nonzero = 0;
+  for i in 0..first.len() {
+    if first[i] != 0u8 {
+      nonzero = nonzero + 1;
+    }
+  }
+  println!("peer: {} of {} bytes are not zero after create", nonzero, first.len());
+  let mut x = filled(&gpu, bytes, 1065353216u32, &stream)?;
+  scale_into_peer(&stream, &mut buffer, &mut x, n);
+  cu(stream.synchronize())?;
+  let got = cu(buffer.download_own())?;
+  let mut wrong = 0;
+  for i in 0..(got.len() / 4) {
+    if got[4 * i] != 0u8 || got[4 * i + 1] != 0u8 || got[4 * i + 2] != 64u8 || got[4 * i + 3] != 63u8 {
+      wrong = wrong + 1;
+    }
+  }
+  println!("peer: after a direct call of scale on the part, {} of {} values are not 0.75", wrong, got.len() / 4);
+  leave_job();
+  println!("peer: left the job");
+  return Result<i32, i32>::Ok(0);
+}

@@ -1,0 +1,4 @@
+gpu/build/spawn/fp8_gemm/fp8_gemm_grouped_m64.ptx: glm_vx_fp8_gemm_grouped_m64 (12 params)
+gpu/build/spawn/fp8_gemm/fp8_gemm_grouped_plan.ptx: glm_vx_fp8_gemm_grouped_plan (5 params)
+gpu/build/spawn/fp8_gemm/fp8_gemm_m64.ptx: glm_vx_fp8_gemm_m64 (11 params)
+gpu/build/spawn/fp8_gemm/fp8_gemm_reduce.ptx: glm_vx_fp8_gemm_reduce (6 params)

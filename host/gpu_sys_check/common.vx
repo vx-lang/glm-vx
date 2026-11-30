@@ -1,0 +1,205 @@
+// What the gpu_sys checks share: files in the work folder, messages, and CuError to an exit code.
+// Built with `--no-trusted-code gpu_sys_check`, as all of host/gpu_sys_check.
+import core::result;
+import gpu_sys::gpu;
+import std::fs;
+import std::string;
+import std::vec;
+
+// `dir` + "/" + the `n` bytes of the literal `name`.
+pub fn file_in(dir : &String, name : *const u8, n : i32) -> String
+requires valid(name, n)
+requires initialized(name, n)
+{
+  let tail = match String::from_bytes(name, n) {
+    Result<String, Utf8Error>::Ok(s) => { s.to_bytes() }
+    Result<String, Utf8Error>::Err(_e) => { Vec<u8>::new() }
+  };
+  let mut path = dir.to_bytes();
+  path.push(47u8);
+  for i in 0..tail.len() {
+    path.push(tail[i]);
+  }
+  match String::from_utf8(&path) {
+    Result<String, Utf8Error>::Ok(s) => { return s; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+pub fn say(text : *const u8, n : i32) -> void
+requires valid(text, n)
+requires initialized(text, n)
+{
+  match String::from_bytes(text, n) {
+    Result<String, Utf8Error>::Ok(s) => { println!("{}", s); }
+    Result<String, Utf8Error>::Err(_e) => {}
+  }
+}
+
+// The file `path`, mapped.
+pub fn map_file(files : &Files, path : &String) -> Result<Mapping, FileError> {
+  let f = File::open(files, path, OpenMode::Read)?;
+  return f.map();
+}
+
+// All of `bytes` into the file `path`, made or truncated.
+pub fn write_file(files : &Files, path : &String, bytes : &Vec<u8>) -> Result<i32, FileError> {
+  let mut f = File::open(files, path, OpenMode::Write)?;
+  let mut done = 0;
+  while done < bytes.len() {
+    let mut rest = Vec<u8>::with_capacity(bytes.len() - done);
+    for i in done..bytes.len() {
+      rest.push(bytes[i]);
+    }
+    let n = f.write(&rest)?;
+    if n == 0u64 {
+      return Result<i32, FileError>::Err(FileError::Os(0));
+    }
+    done = done + (n as i32);
+  }
+  return Result<i32, FileError>::Ok(0);
+}
+
+// Device memory holding the file `path`.
+pub fn upload_file(gpu : &Gpu, files : &Files, path : &String) -> Result<DeviceMemory, i32> {
+  let mapped = match map_file(files, path) {
+    Result<Mapping, FileError>::Ok(m) => { m }
+    Result<Mapping, FileError>::Err(_e) => {
+      println!("cannot read {}", path);
+      return Result<DeviceMemory, i32>::Err(2);
+    }
+  };
+  if mapped.len() <= 0i64 {
+    println!("{} is empty", path);
+    return Result<DeviceMemory, i32>::Err(2);
+  }
+  let mut memory = match gpu.alloc(mapped.len() as u64) {
+    Result<DeviceMemory, CuError>::Ok(m) => { m }
+    Result<DeviceMemory, CuError>::Err(e) => {
+      println!("{}", e.message());
+      return Result<DeviceMemory, i32>::Err(1);
+    }
+  };
+  match memory.upload_mapping(&mapped) {
+    Result<i32, CuError>::Ok(_z) => {}
+    Result<i32, CuError>::Err(e) => {
+      println!("{}", e.message());
+      return Result<DeviceMemory, i32>::Err(1);
+    }
+  }
+  return Result<DeviceMemory, i32>::Ok(memory);
+}
+
+pub fn save(files : &Files, dir : &String, name : *const u8, n : i32, memory : &DeviceMemory) -> i32
+requires valid(name, n)
+requires initialized(name, n)
+{
+  let path = file_in(dir, name, n);
+  let bytes = match memory.download() {
+    Result<Vec<u8>, CuError>::Ok(b) => { b }
+    Result<Vec<u8>, CuError>::Err(e) => {
+      println!("{}", e.message());
+      return 1;
+    }
+  };
+  match write_file(files, &path, &bytes) {
+    Result<i32, FileError>::Ok(_z) => {}
+    Result<i32, FileError>::Err(_e) => {
+      println!("cannot write {}", path);
+      return 2;
+    }
+  }
+  println!("wrote {} ({} bytes)", path, bytes.len());
+  return 0;
+}
+
+pub fn fail(e : CuError) -> i32 {
+  println!("{}", e.message());
+  return 1;
+}
+
+/// A gpu_sys result as one with an exit code: the error's message is printed, and the code is 1.
+pub fn cu<T>(r : Result<T, CuError>) -> Result<T, i32> {
+  match r {
+    Result<T, CuError>::Ok(v) => { return Result<T, i32>::Ok(v); }
+    Result<T, CuError>::Err(e) => {
+      println!("{}", e.message());
+      return Result<T, i32>::Err(1);
+    }
+  }
+}
+
+/// The `n` bytes of a literal as a String.
+pub fn text(s : *const u8, n : i32) -> String
+requires valid(s, n)
+requires initialized(s, n)
+{
+  match String::from_bytes(s, n) {
+    Result<String, Utf8Error>::Ok(t) => { return t; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+/// The bytes of the file `path`.
+pub fn read_bytes(files : &Files, path : &String) -> Result<Vec<u8>, i32> {
+  match map_file(files, path) {
+    Result<Mapping, FileError>::Ok(m) => {
+      let mut bytes = Vec<u8>::with_capacity(m.len() as i32);
+      for i in 0..(m.len() as i32) {
+        bytes.push(m.byte(i as i64));
+      }
+      return Result<Vec<u8>, i32>::Ok(bytes);
+    }
+    Result<Mapping, FileError>::Err(_e) => {
+      println!("cannot read {}", path);
+      return Result<Vec<u8>, i32>::Err(2);
+    }
+  }
+}
+
+/// The kernel `entry` of the PTX file `path`.
+pub fn load_ptx(gpu : &Gpu, files : &Files, path : &String, entry : &String) -> Result<Kernel, i32> {
+  let ptx = read_bytes(files, path)?;
+  return cu(gpu.load_kernel(&ptx, entry));
+}
+
+/// Device memory of `bytes`, each 4-byte word `value`, filled in order on `stream`.
+pub fn filled(gpu : &Gpu, bytes : u64, value : u32, stream : &Stream) -> Result<DeviceMemory, i32> {
+  let mut m = cu(gpu.alloc(bytes))?;
+  cu(m.fill_words(value, stream))?;
+  return Result<DeviceMemory, i32>::Ok(m);
+}
+
+/// `save` with an exit code.
+pub fn saved(files : &Files, dir : &String, name : &String, memory : &DeviceMemory) -> Result<i32, i32> {
+  let bytes = cu(memory.download())?;
+  let path = join(dir, name);
+  match write_file(files, &path, &bytes) {
+    Result<i32, FileError>::Ok(_z) => {}
+    Result<i32, FileError>::Err(_e) => {
+      println!("cannot write {}", path);
+      return Result<i32, i32>::Err(2);
+    }
+  }
+  println!("wrote {} ({} bytes)", path, bytes.len());
+  return Result<i32, i32>::Ok(0);
+}
+
+/// `dir` + "/" + `name`.
+pub fn join(dir : &String, name : &String) -> String {
+  let mut path = dir.to_bytes();
+  path.push(47u8);
+  let tail = name.to_bytes();
+  for i in 0..tail.len() {
+    path.push(tail[i]);
+  }
+  match String::from_utf8(&path) {
+    Result<String, Utf8Error>::Ok(s) => { return s; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+/// Device memory holding the file `dir`/`name`, with an exit code.
+pub fn uploaded(gpu : &Gpu, files : &Files, dir : &String, name : &String) -> Result<DeviceMemory, i32> {
+  return upload_file(gpu, files, &join(dir, name));
+}

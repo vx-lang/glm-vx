@@ -1,0 +1,13 @@
+start 03:39:49 vxc=vxc 0.0.6 tree=repo-main VX_NCCL_LIB=system
+spawn build rc=0
+fp8_gemm build rc=0
+host build rc=0 :: built: host/build/gpu_sys_check (kernels: scale fp8_matvec_cvt_tiles; cuBLASLt /usr/local/cuda/lib64/libcublasLt.so.13)
+check rc=0 :: ok
+--- direct: ok
+--- lifetimes: ok
+--- mixed-view: ok
+--- fp8-gemm: ok
+--- peer: ok
+--- bf16-matmul: ok
+NVIDIA H200, 580.196.07
+JOB-DONE 03:40:47

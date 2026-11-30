@@ -1,0 +1,91 @@
+// gpu/spawn/fp8_gemm's GEMMs from Vx (#71, step 2): glm_host's FP8 GEMMs, launched from their
+// PTX with tensor maps, on the inputs that host/check_gpu_sys.py writes. Each result goes to
+// DIR/vx_NAME.bin, which it compares with gpu/fp8_gemm.py's FP8GEMM and FP8GroupedGEMM.
+// - d1: a dense f32 GEMM of one split (m 200, n 6144, k 2048);
+// - d2: a dense bfloat16 one that splits K, so fp8_gemm_reduce runs too (m 16, n 2048, k 6144);
+// - g1, g2: the grouped GEMMs of the prompt's routed experts on one of 8 ranks, gate (n 256,
+//   k 6144, f32) and down (n 6144, k 256, bfloat16), for 1152 rows over 257 experts.
+import core::result;
+import glm_kernels::kernels;
+import gpu_sys::gpu;
+import glm_host::fp8_gemm;
+import gpu_sys_check::common;
+import std::fs;
+import std::string;
+import std::vec;
+
+fn named(name : &String, tail : &String) -> String {
+  let mut t = String::new();
+  t.push_str(name);
+  t.push_str(tail);
+  return t;
+}
+
+fn result_name(name : &String) -> String {
+  let mut t = text("vx_" as *const u8, 3);
+  t.push_str(name);
+  t.push_str(&text(".bin" as *const u8, 4));
+  return t;
+}
+
+fn dense_case(gpu : &Gpu, files : &Files, dir : &String, kernels : &Fp8Kernels, stream : &Stream, name : &String, m : i32,
+              n : i32, k : i32, bf16 : bool) -> Result<i32, i32> {
+  let a = uploaded(gpu, files, dir, &named(name, &text("_a.bin" as *const u8, 6)))?;
+  let a_scale = uploaded(gpu, files, dir, &named(name, &text("_as.bin" as *const u8, 7)))?;
+  let b = uploaded(gpu, files, dir, &named(name, &text("_b.bin" as *const u8, 6)))?;
+  let b_scale = uploaded(gpu, files, dir, &named(name, &text("_bs.bin" as *const u8, 7)))?;
+  let p = fp8_plan(m, n, k, kernels.sms())?;
+  println!("fp8-gemm {}: plan m {} n {} k {} splits {} split_blocks {} grid {}", name, m, n, k, p.splits, p.split_blocks, p.grid());
+  let maps = fp8_maps(gpu, &a, &b, m, n, k)?;
+  let mut out_bytes = (m as u64) * (n as u64) * 4u64;
+  if bf16 {
+    out_bytes = (m as u64) * (n as u64) * 2u64;
+  }
+  let mut out = filled(gpu, out_bytes, 4294967295u32, stream)?;
+  let mut workspace_bytes = (p.splits as u64) * (m as u64) * (n as u64) * 4u64;
+  if workspace_bytes < 256u64 {
+    workspace_bytes = 256u64;
+  }
+  let mut workspace = cu(gpu.alloc(workspace_bytes))?;
+  fp8_gemm(kernels, stream, &maps, &a, &a_scale, &b, &b_scale, &mut out, bf16, &mut workspace, p)?;
+  cu(stream.synchronize())?;
+  saved(files, dir, &result_name(name), &out)?;
+  return Result<i32, i32>::Ok(0);
+}
+
+fn grouped_case(gpu : &Gpu, files : &Files, dir : &String, kernels : &Fp8Kernels, stream : &Stream, name : &String, rows : i32,
+                n : i32, k : i32, experts : i32, bf16 : bool) -> Result<i32, i32> {
+  let a = uploaded(gpu, files, dir, &named(name, &text("_a.bin" as *const u8, 6)))?;
+  let a_scale = uploaded(gpu, files, dir, &named(name, &text("_as.bin" as *const u8, 7)))?;
+  let b = uploaded(gpu, files, dir, &named(name, &text("_b.bin" as *const u8, 6)))?;
+  let b_scale = uploaded(gpu, files, dir, &named(name, &text("_bs.bin" as *const u8, 7)))?;
+  let offsets = uploaded(gpu, files, dir, &named(name, &text("_off.bin" as *const u8, 8)))?;
+  let tiles_max = grouped_tiles_max(rows, experts);
+  println!("fp8-gemm {}: grouped rows {} n {} k {} experts {} tiles_max {}", name, rows, n, k, experts, tiles_max);
+  let mut tiles = filled(gpu, 4u64 * (1u64 + 3u64 * (tiles_max as u64)), 0u32, stream)?;
+  let mut ranges = filled(gpu, 8u64 * (tiles_max as u64), 0u32, stream)?;
+  let maps = fp8_grouped_maps(gpu, &a, &b, rows, n, k, experts)?;
+  let mut out_bytes = (rows as u64) * (n as u64) * 4u64;
+  if bf16 {
+    out_bytes = (rows as u64) * (n as u64) * 2u64;
+  }
+  let mut out = filled(gpu, out_bytes, 4294967295u32, stream)?;
+  fp8_grouped_plan(kernels, stream, &offsets, &mut tiles, &mut ranges, rows, experts)?;
+  fp8_grouped_gemm(kernels, stream, &maps, &a, &a_scale, &b, &b_scale, &mut out, bf16, &tiles, &ranges, rows, n, k, experts)?;
+  cu(stream.synchronize())?;
+  saved(files, dir, &result_name(name), &out)?;
+  saved(files, dir, &result_name(&named(name, &text("_tiles" as *const u8, 6))), &tiles)?;
+  return Result<i32, i32>::Ok(0);
+}
+
+pub fn fp8_gemm_check(files : &Files, dir : &String, ptx_dir : &String) -> Result<i32, i32> {
+  let gpu = cu(Gpu::primary(0))?;
+  let stream = cu(gpu.stream())?;
+  let kernels = load_fp8_kernels(&gpu, files, ptx_dir, &stream)?;
+  println!("fp8-gemm: {} SMs", kernels.sms());
+  dense_case(&gpu, files, dir, &kernels, &stream, &text("d1" as *const u8, 2), 200, 6144, 2048, false)?;
+  dense_case(&gpu, files, dir, &kernels, &stream, &text("d2" as *const u8, 2), 16, 2048, 6144, true)?;
+  grouped_case(&gpu, files, dir, &kernels, &stream, &text("g1" as *const u8, 2), 1152, 256, 6144, 257, false)?;
+  grouped_case(&gpu, files, dir, &kernels, &stream, &text("g2" as *const u8, 2), 1152, 6144, 256, 257, true)?;
+  return Result<i32, i32>::Ok(0);
+}

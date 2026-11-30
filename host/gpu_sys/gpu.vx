@@ -1,16 +1,30 @@
 // gpu_sys: the GPU as safe Vx values (#71). The serving host calls each kernel's Vx function
 // (`glm_vx_spawn_*`) directly, and Vx's runtime launches it, on the stream that `Stream::for_vx`
 // sets. gpu_sys holds what that leaves: the device's primary context (the one Vx's runtime uses),
-// device memory, streams, events and CUDA graphs. `Module` and `Function` launch a PTX file
-// themselves, for the kernels whose PTX build.py edits after vxc writes it (a `// spawn-maxnreg`
-// register budget, a raised `.version`), which a direct call would launch without the edit.
+// device memory, streams, events, CUDA graphs, tensor maps, Vx's peer buffers and cuBLASLt's
+// bfloat16 matmul. `Kernel` launches a PTX file itself, for the kernels that a direct call cannot
+// launch as built: a `// spawn-maxnreg` kernel, whose register budget build.py adds to the PTX
+// after vxc writes it, and fp8_gemm's, which are built with another machine file (sm_90a).
 //
-// This package is the trusted code: each `unsafe` block is a CUDA driver call or a view of device
-// memory. A package built with `--no-trusted-code` (host/gpu_sys_check) uses only the `pub`
-// functions here.
+// This package is the trusted code: each `unsafe` block is a CUDA driver or cuBLASLt call, a view
+// of device memory, or the state below. A package built with `--no-trusted-code`
+// (host/gpu_sys_check) uses only the `pub` functions here. Each value that holds a handle has an
+// `invariant`, so only this file can build it or change its fields.
+//
+// Graph lifetimes. A CUDA graph keeps using the memory, kernels and events it was captured with.
+// The values one `Gpu::primary` makes share a `GpuState`: while a graph of them lives, or a capture
+// of them runs, dropping one of them only queues its free, and the last graph to drop does the
+// queued frees. A capture records the stream it runs on, and each use of memory or of a kernel
+// on a capturing stream is refused unless that capture is of the same `Gpu` value's state, since
+// only then does the graph hold its frees back. Use one `Gpu` value for a device, and one stream
+// for a capture.
+import core::mem;
 import core::ptr;
 import core::result;
+import gpu_sys::cublaslt;
 import gpu_sys::cuda;
+import std::alloc;
+import std::collective;
 import std::fs;
 import std::string;
 import std::vec;
@@ -19,6 +33,10 @@ import std::vec;
 struct CuError {
   code : i32,
   call : *const i8,
+  // A CUresult (named by cuGetErrorName), or a cuBLASLt status.
+  cuda : bool,
+
+  invariant true,
 }
 
 impl Copy for CuError {}
@@ -36,6 +54,11 @@ impl CuError {
       return text;
     }
     let mut name : *const i8 = null<i8>();
+    if !self.cuda {
+      text.push_str(&c_text(": cuBLAS status " as *const i8));
+      self.code.append_to(&mut text);
+      return text;
+    }
     if unsafe { cuGetErrorName(self.code, &mut name) } == 0 {
       text.push_str(&c_text(": " as *const i8));
       text.push_str(&c_text(name));
@@ -54,17 +77,113 @@ fn c_text(c : *const i8) -> String {
 
 fn checked(result : i32, call : *const i8) -> Result<i32, CuError> {
   if result != 0 {
-    return Result<i32, CuError>::Err(CuError { code : result, call : call });
+    return Result<i32, CuError>::Err(CuError { code : result, call : call, cuda : true });
   }
   return Result<i32, CuError>::Ok(0);
 }
 
 fn refused(message : *const i8) -> CuError {
-  return CuError { code : -1, call : message };
+  return CuError { code : -1, call : message, cuda : true };
+}
+
+fn lt_checked(status : i32, call : *const i8) -> Result<i32, CuError> {
+  if status != 0 {
+    return Result<i32, CuError>::Err(CuError { code : status, call : call, cuda : false });
+  }
+  return Result<i32, CuError>::Ok(0);
 }
 
 fn ok() -> Result<i32, CuError> {
   return Result<i32, CuError>::Ok(0);
+}
+
+// --- What a Gpu's values share --------------------------------------------------------------
+
+// The state that the memory, streams, events, kernels and graphs of one `Gpu::primary` share (see
+// the top of the file). `capturing` is the stream that a capture of these values runs on, or null.
+// It is never freed: the primary context it describes is never released either.
+struct GpuState {
+  graphs : i64,
+  capturing : *mut i8,
+  memory : Vec<u64>,
+  modules : Vec<*mut i8>,
+  events : Vec<*mut i8>,
+
+  invariant true,
+}
+
+fn new_state() -> *mut GpuState {
+  let p : *mut GpuState = alloc(sizeof<GpuState>(), 16);
+  if is_null_mut(p) {
+    panic("gpu_sys: out of host memory");
+  }
+  unsafe {
+    *p = GpuState { graphs : 0i64, capturing : null_mut<i8>(), memory : Vec<u64>::new(), modules : Vec<*mut i8>::new(),
+                    events : Vec<*mut i8>::new() };
+  }
+  return p;
+}
+
+// Whether a graph or a capture can still use the state's values.
+fn busy(state : *mut GpuState) -> bool {
+  let s = unsafe { &mut *state };
+  return s.graphs > 0i64 || !is_null_mut(s.capturing);
+}
+
+// The frees that waited, once nothing can use their values.
+fn release_deferred(state : *mut GpuState) -> void {
+  if busy(state) {
+    return;
+  }
+  let s = unsafe { &mut *state };
+  for i in 0..s.memory.len() {
+    let _f = unsafe { cuMemFree_v2(s.memory[i]) };
+  }
+  for i in 0..s.modules.len() {
+    let _u = unsafe { cuModuleUnload(s.modules[i]) };
+  }
+  for i in 0..s.events.len() {
+    let _d = unsafe { cuEventDestroy_v2(s.events[i]) };
+  }
+  s.memory = Vec<u64>::new();
+  s.modules = Vec<*mut i8>::new();
+  s.events = Vec<*mut i8>::new();
+}
+
+// Whether `stream` records a CUDA graph now (or its capture was invalidated). The legacy stream
+// (null) cannot record one. A query that fails counts as a capture, so that a use is refused.
+fn capturing(stream : *mut i8) -> bool {
+  if is_null_mut(stream) {
+    return false;
+  }
+  let mut status : i32 = 0;
+  if unsafe { cuStreamIsCapturing(stream, &mut status) } != 0 {
+    return true;
+  }
+  return status != 0;
+}
+
+// Whether work on `stream` may use the values of `state`: the stream records no graph, or it
+// records the capture of `state`, whose graph holds their frees back.
+fn usable_on(state : *mut GpuState, stream : *mut i8) -> bool {
+  if !capturing(stream) {
+    return true;
+  }
+  let s = unsafe { &mut *state };
+  return eq(s.capturing as *const i8, stream as *const i8);
+}
+
+// A view for a kernel's Vx function, which Vx's runtime launches on the stream it has now
+// (`Stream::for_vx`). A view has no error to return, so a view that a capture of another `Gpu`
+// value would record stops the program.
+fn check_view(state : *mut GpuState) -> void {
+  if !usable_on(state, unsafe { vx_cuda_get_stream() }) {
+    panic("gpu_sys: a view of device memory in a CUDA graph capture of another Gpu value's values. That graph would not keep the memory: use one Gpu value for a device");
+  }
+}
+
+fn refused_on_stream() -> CuError {
+  return refused("gpu_sys: memory or a kernel of another Gpu value on a stream that records a CUDA graph. That graph would not keep it: use one Gpu value for a device" as *const i8);
 }
 
 // --- The device ---------------------------------------------------------------------------
@@ -76,6 +195,7 @@ fn ok() -> Result<i32, CuError> {
 struct Gpu {
   device : i32,
   context : *mut i8,
+  state : *mut GpuState,
 
   invariant true,
 }
@@ -89,7 +209,7 @@ impl Gpu {
     let mut context : *mut i8 = null_mut<i8>();
     checked(unsafe { cuDevicePrimaryCtxRetain(&mut context, device) }, "cuDevicePrimaryCtxRetain" as *const i8)?;
     checked(unsafe { cuCtxSetCurrent(context) }, "cuCtxSetCurrent" as *const i8)?;
-    return Result<Gpu, CuError>::Ok(Gpu { device : device, context : context });
+    return Result<Gpu, CuError>::Ok(Gpu { device : device, context : context, state : new_state() });
   }
 
   /// Make this context current on the calling thread (a new thread starts with none).
@@ -122,6 +242,35 @@ impl Gpu {
     return checked(unsafe { cuCtxSynchronize() }, "cuCtxSynchronize" as *const i8);
   }
 
+  /// The number of SMs (CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT): 132 on an H100 or H200 SXM.
+  pub fn multiprocessors(self : &Gpu) -> Result<i32, CuError> {
+    let mut count : i32 = 0;
+    checked(unsafe { cuDeviceGetAttribute(&mut count, 16, self.device) }, "cuDeviceGetAttribute" as *const i8)?;
+    return Result<i32, CuError>::Ok(count);
+  }
+
+  /// The device memory that is free now, in bytes (cuMemGetInfo).
+  pub fn free_memory(self : &Gpu) -> Result<u64, CuError> {
+    let mut free : u64 = 0u64;
+    let mut total : u64 = 0u64;
+    checked(unsafe { cuMemGetInfo_v2(&mut free, &mut total) }, "cuMemGetInfo_v2" as *const i8)?;
+    return Result<u64, CuError>::Ok(free);
+  }
+
+  /// The size of the allocation that holds the device address `address`, or 0 when no live
+  /// allocation of this process holds it (CU_POINTER_ATTRIBUTE_RANGE_SIZE). Only a number: it
+  /// gives no access to the memory.
+  pub fn allocation_size(self : &Gpu, address : u64) -> u64 {
+    let mut size : u64 = 0u64;
+    // A pointer of another element type converts to `*mut i8` only by assignment.
+    let sized : *mut u64 = &mut size;
+    let data : *mut i8 = sized;
+    if unsafe { cuPointerGetAttribute(data, 12, address) } != 0 {
+      return 0u64;
+    }
+    return size;
+  }
+
   /// `bytes` of device memory (cuMemAlloc: aligned to 256 bytes, so to the 16 bytes a kernel's
   /// `&` tensor needs), freed when the value drops. Its contents are undefined until written.
   pub fn alloc(self : &Gpu, bytes : u64) -> Result<DeviceMemory, CuError> {
@@ -130,7 +279,7 @@ impl Gpu {
     }
     let mut pointer : u64 = 0u64;
     checked(unsafe { cuMemAlloc_v2(&mut pointer, bytes) }, "cuMemAlloc_v2" as *const i8)?;
-    return Result<DeviceMemory, CuError>::Ok(DeviceMemory { pointer : pointer, bytes : bytes });
+    return Result<DeviceMemory, CuError>::Ok(DeviceMemory { pointer : pointer, bytes : bytes, state : self.state });
   }
 
   /// A stream that is ordered with the legacy default stream, as gpu/runtime.py's
@@ -139,7 +288,7 @@ impl Gpu {
   pub fn stream(self : &Gpu) -> Result<Stream, CuError> {
     let mut raw : *mut i8 = null_mut<i8>();
     checked(unsafe { cuStreamCreate(&mut raw, 0u32) }, "cuStreamCreate" as *const i8)?;
-    return Result<Stream, CuError>::Ok(Stream { raw : raw });
+    return Result<Stream, CuError>::Ok(Stream { raw : raw, state : self.state });
   }
 
   /// A stream that is not ordered with the legacy default stream (CU_STREAM_NON_BLOCKING): order
@@ -147,14 +296,14 @@ impl Gpu {
   pub fn stream_nonblocking(self : &Gpu) -> Result<Stream, CuError> {
     let mut raw : *mut i8 = null_mut<i8>();
     checked(unsafe { cuStreamCreate(&mut raw, 1u32) }, "cuStreamCreate" as *const i8)?;
-    return Result<Stream, CuError>::Ok(Stream { raw : raw });
+    return Result<Stream, CuError>::Ok(Stream { raw : raw, state : self.state });
   }
 
   /// An event that records a time.
   pub fn event(self : &Gpu) -> Result<Event, CuError> {
     let mut raw : *mut i8 = null_mut<i8>();
     checked(unsafe { cuEventCreate(&mut raw, 0u32) }, "cuEventCreate" as *const i8)?;
-    return Result<Event, CuError>::Ok(Event { raw : raw });
+    return Result<Event, CuError>::Ok(Event { raw : raw, state : self.state });
   }
 
   /// The one kernel `entry` of the PTX text `ptx`, loaded into this context. The kernel checks
@@ -186,7 +335,7 @@ impl Gpu {
         return Result<Kernel, CuError>::Err(e);
       }
     }
-    return Result<Kernel, CuError>::Ok(Kernel { module : module, function : function, params : params });
+    return Result<Kernel, CuError>::Ok(Kernel { module : module, function : function, params : params, state : self.state });
   }
 }
 
@@ -238,6 +387,7 @@ fn entry_params(ptx : &Vec<u8>, name : &Vec<u8>) -> i32 {
 struct DeviceMemory {
   pointer : u64,
   bytes : u64,
+  state : *mut GpuState,
 
   invariant true,
 }
@@ -246,6 +396,11 @@ impl DeviceMemory {
   /// Its size in bytes.
   pub fn bytes(self : &DeviceMemory) -> u64 {
     return self.bytes;
+  }
+
+  /// Its device address. Only a number: it gives no access to the memory.
+  pub fn address(self : &DeviceMemory) -> u64 {
+    return self.pointer;
   }
 
   /// Copy `data` to the start of this memory. It must fit.
@@ -292,6 +447,9 @@ impl DeviceMemory {
     if self.bytes % 4u64 != 0u64 {
       return Result<i32, CuError>::Err(refused("gpu_sys: fill_words of a size that is not a multiple of 4" as *const i8));
     }
+    if !usable_on(self.state, stream.raw) {
+      return Result<i32, CuError>::Err(refused_on_stream());
+    }
     return checked(unsafe { cuMemsetD32Async(self.pointer, value, self.bytes / 4u64, stream.raw) },
                    "cuMemsetD32Async" as *const i8);
   }
@@ -301,6 +459,9 @@ impl DeviceMemory {
     if source.bytes > self.bytes {
       return Result<i32, CuError>::Err(refused("gpu_sys: copy larger than the memory" as *const i8));
     }
+    if !usable_on(self.state, stream.raw) || !usable_on(source.state, stream.raw) {
+      return Result<i32, CuError>::Err(refused_on_stream());
+    }
     return checked(unsafe { cuMemcpyDtoDAsync_v2(self.pointer, source.pointer, source.bytes, stream.raw) },
                    "cuMemcpyDtoDAsync_v2" as *const i8);
   }
@@ -308,12 +469,14 @@ impl DeviceMemory {
   /// The memory as f32s, for a kernel's `&mut Tensor<f32, [?], Memory::HBM>`. The view borrows this
   /// value, so the memory cannot drop while a kernel call holds it.
   pub fn f32s(self : &mut DeviceMemory) -> &mut Tensor<f32, [?], Memory::HBM> {
+    check_view(self.state);
     let p : *mut f32 in Memory::HBM = unsafe { self.pointer as *mut f32 in Memory::HBM };
     return &mut unsafe { tensor_view_1d(p, (self.bytes / 4u64) as i64) };
   }
 
   /// The memory as u32s, for a kernel's `&mut Tensor<u32, [?], Memory::HBM>`.
   pub fn u32s(self : &mut DeviceMemory) -> &mut Tensor<u32, [?], Memory::HBM> {
+    check_view(self.state);
     let p : *mut u32 in Memory::HBM = unsafe { self.pointer as *mut u32 in Memory::HBM };
     return &mut unsafe { tensor_view_1d(p, (self.bytes / 4u64) as i64) };
   }
@@ -321,6 +484,11 @@ impl DeviceMemory {
 
 impl Drop for DeviceMemory {
   fn drop(self : &mut DeviceMemory) -> void {
+    if busy(self.state) {
+      let s = unsafe { &mut *self.state };
+      s.memory.push(self.pointer);
+      return;
+    }
     let _f = unsafe { cuMemFree_v2(self.pointer) };
   }
 }
@@ -331,6 +499,7 @@ impl Drop for DeviceMemory {
 /// does not wait, and the driver keeps the stream until its work is done).
 struct Stream {
   raw : *mut i8,
+  state : *mut GpuState,
 
   invariant true,
 }
@@ -362,30 +531,71 @@ impl Stream {
 
   /// Start recording the work enqueued on this stream into a graph, in thread-local mode (calls
   /// such as cuMemAlloc from this thread are refused until the capture ends). Call each kernel
-  /// once before: its first call loads its image, which a capture cannot hold.
+  /// once before: its first call loads its image, which a capture cannot hold. One capture of a
+  /// `Gpu` value's values runs at a time. Until the graph drops, the frees of these values wait.
   pub fn begin_capture(self : &Stream) -> Result<i32, CuError> {
-    return checked(unsafe { cuStreamBeginCapture_v2(self.raw, 1) }, "cuStreamBeginCapture_v2" as *const i8);
+    let s = unsafe { &mut *self.state };
+    if !is_null_mut(s.capturing) {
+      return Result<i32, CuError>::Err(refused("gpu_sys: a capture of this Gpu value's values runs already" as *const i8));
+    }
+    checked(unsafe { cuStreamBeginCapture_v2(self.raw, 1) }, "cuStreamBeginCapture_v2" as *const i8)?;
+    s.capturing = self.raw;
+    return ok();
   }
 
   /// End the capture `begin_capture` started, and instantiate what it recorded.
   pub fn end_capture(self : &Stream) -> Result<Graph, CuError> {
+    let s = unsafe { &mut *self.state };
+    if !eq(s.capturing as *const i8, self.raw as *const i8) {
+      return Result<Graph, CuError>::Err(refused("gpu_sys: end_capture on a stream that begin_capture did not start" as *const i8));
+    }
     let mut graph : *mut i8 = null_mut<i8>();
-    checked(unsafe { cuStreamEndCapture(self.raw, &mut graph) }, "cuStreamEndCapture" as *const i8)?;
+    let ended = checked(unsafe { cuStreamEndCapture(self.raw, &mut graph) }, "cuStreamEndCapture" as *const i8);
+    s.capturing = null_mut<i8>();
+    match ended {
+      Result<i32, CuError>::Ok(_z) => {}
+      Result<i32, CuError>::Err(e) => {
+        if !is_null_mut(graph) {
+          let _d = unsafe { cuGraphDestroy(graph) };
+        }
+        release_deferred(self.state);
+        return Result<Graph, CuError>::Err(e);
+      }
+    }
     let mut exec : *mut i8 = null_mut<i8>();
     let made = checked(unsafe { cuGraphInstantiateWithFlags(&mut exec, graph, 0u64) }, "cuGraphInstantiateWithFlags" as *const i8);
     match made {
       Result<i32, CuError>::Ok(_z) => {}
       Result<i32, CuError>::Err(e) => {
         let _d = unsafe { cuGraphDestroy(graph) };
+        release_deferred(self.state);
         return Result<Graph, CuError>::Err(e);
       }
     }
-    return Result<Graph, CuError>::Ok(Graph { graph : graph, exec : exec });
+    s.graphs = s.graphs + 1i64;
+    return Result<Graph, CuError>::Ok(Graph { graph : graph, exec : exec, state : self.state });
+  }
+
+  /// The CUstream, for a library call that takes one (cuBLASLt). Only a handle: safe code can do
+  /// nothing with it.
+  pub fn handle(self : &Stream) -> *mut i8 {
+    return self.raw;
   }
 }
 
 impl Drop for Stream {
   fn drop(self : &mut Stream) -> void {
+    // A capture that never ended: end it, and drop what it recorded.
+    let s = unsafe { &mut *self.state };
+    if eq(s.capturing as *const i8, self.raw as *const i8) {
+      let mut graph : *mut i8 = null_mut<i8>();
+      let _e = unsafe { cuStreamEndCapture(self.raw, &mut graph) };
+      if !is_null_mut(graph) {
+        let _g = unsafe { cuGraphDestroy(graph) };
+      }
+      s.capturing = null_mut<i8>();
+      release_deferred(self.state);
+    }
     let _d = unsafe { cuStreamDestroy_v2(self.raw) };
   }
 }
@@ -406,6 +616,7 @@ impl Drop for VxStream {
 /// A CUDA event that records a time, destroyed when the value drops.
 struct Event {
   raw : *mut i8,
+  state : *mut GpuState,
 
   invariant true,
 }
@@ -426,15 +637,22 @@ impl Event {
 
 impl Drop for Event {
   fn drop(self : &mut Event) -> void {
+    if busy(self.state) {
+      let s = unsafe { &mut *self.state };
+      s.events.push(self.raw);
+      return;
+    }
     let _d = unsafe { cuEventDestroy_v2(self.raw) };
   }
 }
 
 /// An instantiated CUDA graph from `Stream::end_capture`. Replaying it reads and writes the
-/// memory its kernels were captured with, so that memory must outlive the replays.
+/// memory its kernels were captured with. While it lives, the frees of its `Gpu` value's memory,
+/// kernels and events wait, so a replay never uses freed memory.
 struct Graph {
   graph : *mut i8,
   exec : *mut i8,
+  state : *mut GpuState,
 
   invariant true,
 }
@@ -455,8 +673,13 @@ impl Graph {
 
 impl Drop for Graph {
   fn drop(self : &mut Graph) -> void {
+    // cuGraphExecDestroy does not wait for a replay that runs, so wait for the context first.
+    let _w = unsafe { cuCtxSynchronize() };
     let _e = unsafe { cuGraphExecDestroy(self.exec) };
     let _g = unsafe { cuGraphDestroy(self.graph) };
+    let s = unsafe { &mut *self.state };
+    s.graphs = s.graphs - 1i64;
+    release_deferred(self.state);
   }
 }
 
@@ -467,11 +690,15 @@ impl Drop for Graph {
 /// 3 + 2r words (base and aligned pointer, offset 0, sizes, row-major strides; Vx abi.md 3.5).
 struct KernelArgs {
   words : Vec<u64>,
+  // The state of each tensor's memory, for the launch's capture check.
+  states : Vec<*mut GpuState>,
+
+  invariant true,
 }
 
 impl KernelArgs {
   pub fn new() -> KernelArgs {
-    return KernelArgs { words : Vec<u64>::new() };
+    return KernelArgs { words : Vec<u64>::new(), states : Vec<*mut GpuState>::new() };
   }
 
   /// How many `.param`s these words fill.
@@ -501,6 +728,7 @@ impl KernelArgs {
     self.words.push(0u64);
     self.words.push(elements as u64);
     self.words.push(1u64);
+    self.states.push(memory.state);
     return ok();
   }
 
@@ -516,6 +744,20 @@ impl KernelArgs {
     self.words.push(cols as u64);
     self.words.push(cols as u64);
     self.words.push(1u64);
+    self.states.push(memory.state);
+    return ok();
+  }
+
+  /// The tensor maps `maps` as a kernel's `&Tensor<u8, [?]>` of their 128 bytes each, with the
+  /// matrices they read. `a` and `b` must be the memory the maps were made over, so they live for
+  /// the launch (and, in a capture, for its graph).
+  pub fn tensor_maps(self : &mut KernelArgs, maps : &TensorMaps, a : &DeviceMemory, b : &DeviceMemory) -> Result<i32, CuError> {
+    if a.pointer != maps.a_address || a.bytes < maps.a_span || b.pointer != maps.b_address || b.bytes < maps.b_span {
+      return Result<i32, CuError>::Err(refused("gpu_sys: the matrices are not the ones the tensor maps were made over" as *const i8));
+    }
+    self.tensor(&maps.memory, 1i64, 256i64)?;
+    self.states.push(a.state);
+    self.states.push(b.state);
     return ok();
   }
 }
@@ -525,6 +767,7 @@ struct Kernel {
   module : *mut i8,
   function : *mut i8,
   params : i32,
+  state : *mut GpuState,
 
   invariant true,
 }
@@ -561,6 +804,14 @@ impl Kernel {
     if grid_x == 0u32 || grid_y == 0u32 || grid_z == 0u32 || block == 0u32 {
       return Result<i32, CuError>::Err(refused("gpu_sys: an empty grid or block" as *const i8));
     }
+    if !usable_on(self.state, stream.raw) {
+      return Result<i32, CuError>::Err(refused_on_stream());
+    }
+    for i in 0..args.states.len() {
+      if !usable_on(args.states[i], stream.raw) {
+        return Result<i32, CuError>::Err(refused_on_stream());
+      }
+    }
     // cuLaunchKernelEx copies each parameter before it returns, so the words need live only
     // until then.
     let mut pointers = Vec<*mut u64>::with_capacity(args.count());
@@ -579,7 +830,253 @@ impl Kernel {
 
 impl Drop for Kernel {
   fn drop(self : &mut Kernel) -> void {
+    if busy(self.state) {
+      let s = unsafe { &mut *self.state };
+      s.modules.push(self.module);
+      return;
+    }
     let _u = unsafe { cuModuleUnload(self.module) };
+  }
+}
+
+// --- Tensor maps --------------------------------------------------------------------------
+
+/// How a CUDA tensor map tiles a row-major matrix: `rows` x `cols` elements of `element_bytes`
+/// (1, 2, 4 or 8) with `row_stride` bytes between rows, loaded `box_rows` x `box_cols` at a time.
+/// `swizzle` is 0 (none), 1 (32 B), 2 (64 B) or 3 (128 B) and `l2_promotion` 0 (none), 1 (64 B),
+/// 2 (128 B) or 3 (256 B). Elements outside the matrix load as zero, with no interleave.
+/// gpu/runtime.py's encode_tensor_map_2d, with its checks.
+struct MatrixTiles {
+  rows : u64,
+  cols : u64,
+  row_stride : u64,
+  box_rows : u32,
+  box_cols : u32,
+  element_bytes : u32,
+  swizzle : i32,
+  l2_promotion : i32,
+}
+
+impl Copy for MatrixTiles {}
+
+/// Two CUDA tensor maps in device memory, A's at byte 0 and B's at byte 128 (each 64-byte
+/// aligned), and the span of memory each one reads. `KernelArgs::tensor_maps` passes them.
+struct TensorMaps {
+  memory : DeviceMemory,
+  a_address : u64,
+  a_span : u64,
+  b_address : u64,
+  b_span : u64,
+
+  invariant true,
+}
+
+// The bytes a tensor map over `memory` reads, from its start, after encode_tensor_map_2d's checks
+// and one more: that span lies inside the memory.
+fn tile_span(memory : &DeviceMemory, t : MatrixTiles) -> Result<u64, CuError> {
+  if t.rows < 1u64 || t.rows > 4294967296u64 || t.cols < 1u64 || t.cols > 4294967296u64 {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's rows and cols must be 1 to 2^32" as *const i8));
+  }
+  if t.box_rows < 1u32 || t.box_rows > 256u32 || t.box_cols < 1u32 || t.box_cols > 256u32 {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's box must be 1 to 256 each way" as *const i8));
+  }
+  if t.element_bytes != 1u32 && t.element_bytes != 2u32 && t.element_bytes != 4u32 && t.element_bytes != 8u32 {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's elements must be 1, 2, 4 or 8 bytes" as *const i8));
+  }
+  let row = t.cols * (t.element_bytes as u64);
+  if t.row_stride < 1u64 || t.row_stride > 1099511627775u64 || t.row_stride % 16u64 != 0u64 || t.row_stride < row {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's row stride must be a multiple of 16, below 2^40, and at least a row" as *const i8));
+  }
+  let inner = t.box_cols * t.element_bytes;
+  if inner % 16u32 != 0u32 {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's box row must be a multiple of 16 bytes" as *const i8));
+  }
+  if t.swizzle < 0 || t.swizzle > 3 || t.l2_promotion < 0 || t.l2_promotion > 3 {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's swizzle and L2 promotion must be 0 to 3" as *const i8));
+  }
+  if t.swizzle > 0 && inner > (16u32 << (t.swizzle as u32)) {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's box row is wider than its swizzle" as *const i8));
+  }
+  if memory.pointer % 16u64 != 0u64 {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's matrix must start 16-byte aligned" as *const i8));
+  }
+  let span = (t.rows - 1u64) * t.row_stride + row;
+  if span > memory.bytes {
+    return Result<u64, CuError>::Err(refused("gpu_sys: a tensor map's matrix is larger than its memory" as *const i8));
+  }
+  return Result<u64, CuError>::Ok(span);
+}
+
+// CU_TENSOR_MAP_DATA_TYPE_UINT8, _UINT16, _UINT32 or _UINT64 for the element size.
+fn tile_data_type(element_bytes : u32) -> i32 {
+  if element_bytes == 1u32 {
+    return 0;
+  }
+  if element_bytes == 2u32 {
+    return 1;
+  }
+  if element_bytes == 4u32 {
+    return 2;
+  }
+  return 4;
+}
+
+// cuTensorMapEncodeTiled of a 2-D map into the 128 bytes at `map` (64-byte aligned).
+fn encode_tiled(map : *mut i8, address : u64, t : MatrixTiles) -> Result<i32, CuError> {
+  let mut dims = Vec<u64>::new();
+  dims.push(t.cols);
+  dims.push(t.rows);
+  let mut strides = Vec<u64>::new();
+  strides.push(t.row_stride);
+  let mut boxes = Vec<u32>::new();
+  boxes.push(t.box_cols);
+  boxes.push(t.box_rows);
+  let mut steps = Vec<u32>::new();
+  steps.push(1u32);
+  steps.push(1u32);
+  return checked(unsafe { cuTensorMapEncodeTiled(map, tile_data_type(t.element_bytes), 2u32, address,
+                                                 dims.as_mut_ptr() as *const u64, strides.as_mut_ptr() as *const u64,
+                                                 boxes.as_mut_ptr() as *const u32, steps.as_mut_ptr() as *const u32,
+                                                 0, t.swizzle, t.l2_promotion, 0) },
+                 "cuTensorMapEncodeTiled" as *const i8);
+}
+
+impl Gpu {
+  /// The tensor maps of the matrices `a` and `b`, tiled as `a_tiles` and `b_tiles`, in device
+  /// memory of this context. They hold the matrices' addresses, so `KernelArgs::tensor_maps` takes
+  /// the matrices too. The copy to the device ends before this returns (it waits for the context),
+  /// so make them outside a capture. A kernel reads a map through the tensormap proxy, so each
+  /// block that uses one first fences it (fence.proxy.tensormap::generic.acquire.sys).
+  pub fn tensor_maps_2d(self : &Gpu, a : &DeviceMemory, a_tiles : MatrixTiles, b : &DeviceMemory, b_tiles : MatrixTiles) -> Result<TensorMaps, CuError> {
+    let a_span = tile_span(a, a_tiles)?;
+    let b_span = tile_span(b, b_tiles)?;
+    let memory = self.alloc(256u64)?;
+    // CUtensorMap must sit 64-byte aligned on the host too.
+    let host : *mut i8 = alloc(256i64, 64i64);
+    if is_null_mut(host) {
+      return Result<TensorMaps, CuError>::Err(refused("gpu_sys: out of host memory" as *const i8));
+    }
+    let mut done = encode_tiled(host, a.pointer, a_tiles);
+    if done.is_ok() {
+      done = encode_tiled(offset_mut(host, 128i64), b.pointer, b_tiles);
+    }
+    if done.is_ok() {
+      done = checked(unsafe { cuMemcpyHtoD_v2(memory.pointer, host as *const i8, 256u64) }, "cuMemcpyHtoD_v2" as *const i8);
+    }
+    if done.is_ok() {
+      done = checked(unsafe { cuCtxSynchronize() }, "cuCtxSynchronize" as *const i8);
+    }
+    unsafe { dealloc(host, 64i64) };
+    done?;
+    return Result<TensorMaps, CuError>::Ok(TensorMaps { memory : memory, a_address : a.pointer, a_span : a_span,
+                                                         b_address : b.pointer, b_span : b_span });
+  }
+}
+
+// --- Peer buffers -------------------------------------------------------------------------
+
+/// GPU memory that every rank of a job addresses: Vx's peer buffer (vx_peer_buffer_create), one
+/// part of `bytes` on each rank's GPU, zeroed, each part open in every rank. Made after
+/// std::collective's `join_job`, by every rank with the same size in the same order. It lives
+/// until `leave_job`, which frees every peer buffer of the job: that free is a barrier of the
+/// ranks, so it cannot wait for a graph as other memory does. Call `leave_job` only once no graph
+/// that uses a peer buffer lives.
+struct PeerBuffer {
+  raw : *mut i8,
+  bytes : u64,
+  parts : Vec<u64>,
+  rank : i32,
+  state : *mut GpuState,
+
+  invariant true,
+}
+
+impl Gpu {
+  /// A peer buffer of `bytes` a rank (below 2^62). Every rank of the job calls this with the same
+  /// size, in the same order; it returns once every rank's part is zeroed and open here.
+  pub fn peer_buffer(self : &Gpu, bytes : u64) -> Result<PeerBuffer, CuError> {
+    let ranks = job_ranks();
+    if ranks < 1 {
+      return Result<PeerBuffer, CuError>::Err(refused("gpu_sys: a peer buffer needs std::collective's join_job first" as *const i8));
+    }
+    if bytes == 0u64 || bytes > 4611686018427387904u64 {
+      return Result<PeerBuffer, CuError>::Err(refused("gpu_sys: a peer buffer of 0 bytes, or of 2^62 or more" as *const i8));
+    }
+    let s = unsafe { &mut *self.state };
+    if !is_null_mut(s.capturing) {
+      return Result<PeerBuffer, CuError>::Err(refused("gpu_sys: a peer buffer during a capture" as *const i8));
+    }
+    let raw = unsafe { vx_peer_buffer_create(bytes as i64) };
+    if is_null_mut(raw) {
+      return Result<PeerBuffer, CuError>::Err(refused("gpu_sys: vx_peer_buffer_create gave no buffer" as *const i8));
+    }
+    let mut parts = Vec<u64>::with_capacity(ranks);
+    for _r in 0..ranks {
+      parts.push(0u64);
+    }
+    unsafe { vx_peer_buffer_pointers(raw, parts.as_mut_ptr()) };
+    return Result<PeerBuffer, CuError>::Ok(PeerBuffer { raw : raw, bytes : bytes, parts : parts, rank : job_rank(),
+                                                         state : self.state });
+  }
+}
+
+impl PeerBuffer {
+  /// The bytes of each rank's part.
+  pub fn bytes(self : &PeerBuffer) -> u64 {
+    return self.bytes;
+  }
+
+  /// The number of ranks, one part each.
+  pub fn ranks(self : &PeerBuffer) -> i32 {
+    return self.parts.len();
+  }
+
+  /// This process's rank in the job.
+  pub fn rank(self : &PeerBuffer) -> i32 {
+    return self.rank;
+  }
+
+  /// The address of rank `rank`'s part in this process, or 0 for a rank the job does not have.
+  /// Only a number: it gives no access to the memory.
+  pub fn part(self : &PeerBuffer, rank : i32) -> u64 {
+    if rank < 0 || rank >= self.parts.len() {
+      return 0u64;
+    }
+    return self.parts[rank];
+  }
+
+  /// Set every 4-byte word of this rank's part to `value`, in order on `stream`.
+  pub fn fill_own_words(self : &mut PeerBuffer, value : u32, stream : &Stream) -> Result<i32, CuError> {
+    if self.bytes % 4u64 != 0u64 {
+      return Result<i32, CuError>::Err(refused("gpu_sys: fill_own_words of a size that is not a multiple of 4" as *const i8));
+    }
+    if !usable_on(self.state, stream.raw) {
+      return Result<i32, CuError>::Err(refused_on_stream());
+    }
+    return checked(unsafe { cuMemsetD32Async(self.parts[self.rank], value, self.bytes / 4u64, stream.raw) },
+                   "cuMemsetD32Async" as *const i8);
+  }
+
+  /// A copy of this rank's part (a blocking copy on the legacy default stream).
+  pub fn download_own(self : &PeerBuffer) -> Result<Vec<u8>, CuError> {
+    if self.bytes > 2147483647u64 {
+      return Result<Vec<u8>, CuError>::Err(refused("gpu_sys: download of 2 GiB or more into a Vec" as *const i8));
+    }
+    let n = self.bytes as i32;
+    let mut out = Vec<u8>::with_capacity(n);
+    for _i in 0..n {
+      out.push(0u8);
+    }
+    checked(unsafe { cuMemcpyDtoH_v2(out.as_mut_ptr() as *mut i8, self.parts[self.rank], self.bytes) },
+            "cuMemcpyDtoH_v2" as *const i8)?;
+    return Result<Vec<u8>, CuError>::Ok(out);
+  }
+
+  /// This rank's part as f32s, for a kernel's `&mut Tensor<f32, [?], Memory::HBM>`.
+  pub fn own_f32s(self : &mut PeerBuffer) -> &mut Tensor<f32, [?], Memory::HBM> {
+    check_view(self.state);
+    let p : *mut f32 in Memory::HBM = unsafe { self.parts[self.rank] as *mut f32 in Memory::HBM };
+    return &mut unsafe { tensor_view_1d(p, (self.bytes / 4u64) as i64) };
   }
 }
 
@@ -588,4 +1085,161 @@ pub fn driver_version() -> Result<i32, CuError> {
   let mut version : i32 = 0;
   checked(unsafe { cuDriverGetVersion(&mut version) }, "cuDriverGetVersion" as *const i8)?;
   return Result<i32, CuError>::Ok(version);
+}
+
+// --- cuBLASLt -----------------------------------------------------------------------------
+
+// cublasLt.h, cublas_api.h and library_types.h: the values gpu/cublaslt.py uses.
+const CUBLAS_OP_N : i32 = 0;
+const CUBLAS_OP_T : i32 = 1;
+const CUBLAS_COMPUTE_32F : i32 = 68;
+const CUDA_R_32F : i32 = 0;
+const CUDA_R_16BF : i32 = 14;
+const DESC_TRANSA : i32 = 3;
+const DESC_TRANSB : i32 = 4;
+const PREF_MAX_WORKSPACE_BYTES : i32 = 1;
+
+/// The linked libcublasLt's version (cublasLtGetVersion): 130201 for 13.2.1.
+pub fn cublaslt_version() -> u64 {
+  return unsafe { cublasLtGetVersion() };
+}
+
+/// out = x W^T for m tokens through cuBLASLt's bfloat16 matmul: gpu/cublaslt.py's Bf16Matmul with
+/// one matmul and plain strides. x [mp, k] and W [n, k] are bfloat16 bits, the sums float32, and out
+/// float32 [mp, n]: token i's n outputs at out[i n .. (i + 1) n]. mp (`padded_m`) is m rounded up
+/// to a multiple of 4, as gpu/cublaslt.py's, so rows m .. mp - 1 of x are multiplied too and their
+/// outputs are not used. k must be a multiple of 8. It owns its cuBLASLt handle and its workspace,
+/// and the algorithm comes from cuBLASLt's heuristic for that workspace size, as in gpu/cublaslt.py.
+struct Bf16Matmul {
+  handle : *mut i8,
+  desc : *mut i8,
+  a : *mut i8,
+  b : *mut i8,
+  c : *mut i8,
+  heuristic : LtHeuristic,
+  workspace : DeviceMemory,
+  padded_m : u64,
+  n : u64,
+  k : u64,
+
+  invariant true,
+}
+
+// The 4 bytes of an i32 for a cuBLASLt attribute.
+fn lt_set_desc_i32(desc : *mut i8, attribute : i32, value : i32) -> Result<i32, CuError> {
+  let mut v : i32 = value;
+  let typed : *mut i32 = &mut v;
+  let bytes : *mut i8 = typed;
+  return lt_checked(unsafe { cublasLtMatmulDescSetAttribute(desc, attribute, bytes as *const i8, 4u64) },
+                    "cublasLtMatmulDescSetAttribute" as *const i8);
+}
+
+fn lt_layout(data_type : i32, rows : u64, cols : u64, ld : u64) -> Result<*mut i8, CuError> {
+  let mut layout : *mut i8 = null_mut<i8>();
+  lt_checked(unsafe { cublasLtMatrixLayoutCreate(&mut layout, data_type, rows, cols, ld as i64) },
+             "cublasLtMatrixLayoutCreate" as *const i8)?;
+  return Result<*mut i8, CuError>::Ok(layout);
+}
+
+fn empty_heuristic() -> LtHeuristic {
+  return LtHeuristic { algo0 : 0u64, algo1 : 0u64, algo2 : 0u64, algo3 : 0u64, algo4 : 0u64, algo5 : 0u64, algo6 : 0u64,
+                       algo7 : 0u64, workspace_size : 0u64, state : 0, waves : 0.0, reserved0 : 0, reserved1 : 0,
+                       reserved2 : 0, reserved3 : 0 };
+}
+
+impl Gpu {
+  /// A bfloat16 matmul for m tokens of x [mp, k] against W [n, k], with a workspace of
+  /// `workspace_bytes` (gpu/resident.py's prefill uses 32 MiB). An error if cuBLASLt has no
+  /// algorithm for the shape.
+  pub fn bf16_matmul(self : &Gpu, m : u64, n : u64, k : u64, workspace_bytes : u64) -> Result<Bf16Matmul, CuError> {
+    if m < 1u64 || n < 1u64 || k < 8u64 || k % 8u64 != 0u64 || m > 1048576u64 || n > 1048576u64 || k > 1048576u64 {
+      return Result<Bf16Matmul, CuError>::Err(refused("gpu_sys: bf16_matmul needs 1 <= m, n <= 2^20 and k a multiple of 8 to 2^20" as *const i8));
+    }
+    let padded_m = (m + 3u64) / 4u64 * 4u64;
+    let workspace = self.alloc(workspace_bytes)?;
+    // The handle, descriptor and layouts go into the value as soon as each is made, so that its
+    // drop destroys whichever were made when a later step fails.
+    let mut made = Bf16Matmul { handle : null_mut<i8>(), desc : null_mut<i8>(), a : null_mut<i8>(), b : null_mut<i8>(),
+                                c : null_mut<i8>(), heuristic : empty_heuristic(), workspace : workspace, padded_m : padded_m,
+                                n : n, k : k };
+    let mut handle : *mut i8 = null_mut<i8>();
+    lt_checked(unsafe { cublasLtCreate(&mut handle) }, "cublasLtCreate" as *const i8)?;
+    made.handle = handle;
+    let mut desc : *mut i8 = null_mut<i8>();
+    lt_checked(unsafe { cublasLtMatmulDescCreate(&mut desc, CUBLAS_COMPUTE_32F, CUDA_R_32F) }, "cublasLtMatmulDescCreate" as *const i8)?;
+    made.desc = desc;
+    lt_set_desc_i32(desc, DESC_TRANSA, CUBLAS_OP_T)?;
+    lt_set_desc_i32(desc, DESC_TRANSB, CUBLAS_OP_N)?;
+    // D[n, mp] = W^T(k x n)^T x(k x mp), column major.
+    made.a = lt_layout(CUDA_R_16BF, k, n, k)?;
+    made.b = lt_layout(CUDA_R_16BF, k, padded_m, k)?;
+    made.c = lt_layout(CUDA_R_32F, n, padded_m, n)?;
+    let mut preference : *mut i8 = null_mut<i8>();
+    lt_checked(unsafe { cublasLtMatmulPreferenceCreate(&mut preference) }, "cublasLtMatmulPreferenceCreate" as *const i8)?;
+    let mut size : u64 = workspace_bytes;
+    let typed : *mut u64 = &mut size;
+    let bytes : *mut i8 = typed;
+    let mut picked = lt_checked(unsafe { cublasLtMatmulPreferenceSetAttribute(preference, PREF_MAX_WORKSPACE_BYTES,
+                                                                              bytes as *const i8, 8u64) },
+                                "cublasLtMatmulPreferenceSetAttribute" as *const i8);
+    let mut heuristic = empty_heuristic();
+    let mut found : i32 = 0;
+    if picked.is_ok() {
+      picked = lt_checked(unsafe { cublasLtMatmulAlgoGetHeuristic(handle, desc, made.a, made.b, made.c, made.c, preference, 1,
+                                                                  &mut heuristic, &mut found) },
+                          "cublasLtMatmulAlgoGetHeuristic" as *const i8);
+    }
+    let _p = unsafe { cublasLtMatmulPreferenceDestroy(preference) };
+    picked?;
+    if found < 1 {
+      return Result<Bf16Matmul, CuError>::Err(refused("gpu_sys: cuBLASLt has no algorithm for this bf16 matmul" as *const i8));
+    }
+    made.heuristic = heuristic;
+    return Result<Bf16Matmul, CuError>::Ok(made);
+  }
+}
+
+impl Bf16Matmul {
+  /// m rounded up to a multiple of 4: the rows of x and out that a run reads and writes.
+  pub fn padded_m(self : &Bf16Matmul) -> u64 {
+    return self.padded_m;
+  }
+
+  /// out = x W^T on `stream`: x the bfloat16 bits of [padded_m, k], `w` those of [n, k], `out`
+  /// float32 [padded_m, n]. Each must be at least that large.
+  pub fn run(self : &Bf16Matmul, out : &mut DeviceMemory, x : &DeviceMemory, w : &DeviceMemory, stream : &Stream) -> Result<i32, CuError> {
+    if out.bytes < self.padded_m * self.n * 4u64 || x.bytes < self.padded_m * self.k * 2u64 || w.bytes < self.n * self.k * 2u64 {
+      return Result<i32, CuError>::Err(refused("gpu_sys: bf16 matmul memory smaller than its matrices" as *const i8));
+    }
+    if !usable_on(out.state, stream.raw) || !usable_on(x.state, stream.raw) || !usable_on(w.state, stream.raw)
+       || !usable_on(self.workspace.state, stream.raw) {
+      return Result<i32, CuError>::Err(refused_on_stream());
+    }
+    let alpha : f32 = 1.0;
+    let beta : f32 = 0.0;
+    return lt_checked(unsafe { cublasLtMatmul(self.handle, self.desc, &alpha, w.pointer, self.a, x.pointer, self.b, &beta,
+                                              out.pointer, self.c, out.pointer, self.c, &self.heuristic,
+                                              self.workspace.pointer, self.workspace.bytes, stream.raw) },
+                      "cublasLtMatmul" as *const i8);
+  }
+}
+
+impl Drop for Bf16Matmul {
+  fn drop(self : &mut Bf16Matmul) -> void {
+    if !is_null_mut(self.c) {
+      let _c = unsafe { cublasLtMatrixLayoutDestroy(self.c) };
+    }
+    if !is_null_mut(self.b) {
+      let _b = unsafe { cublasLtMatrixLayoutDestroy(self.b) };
+    }
+    if !is_null_mut(self.a) {
+      let _a = unsafe { cublasLtMatrixLayoutDestroy(self.a) };
+    }
+    if !is_null_mut(self.desc) {
+      let _d = unsafe { cublasLtMatmulDescDestroy(self.desc) };
+    }
+    if !is_null_mut(self.handle) {
+      let _h = unsafe { cublasLtDestroy(self.handle) };
+    }
+  }
 }

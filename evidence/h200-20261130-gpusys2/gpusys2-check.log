@@ -1,0 +1,81 @@
+static: ok
+--- direct
+device 0: NVIDIA H200
+compute capability 90
+scale: n 100003; fp8_matvec_cvt_tiles: rows 2048, cols 6144
+PTX path: 80 registers a thread
+graph: 3 nodes
+graph: 20 replays in 0.277504 ms (not a measurement: no warm-up, one run)
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_scale_direct.bin (400012 bytes)
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_cvt_direct.bin (8192 bytes)
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_cvt_ptx.bin (8192 bytes)
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_scale_graph.bin (400012 bytes)
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_cvt_direct_graph.bin (8192 bytes)
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_cvt_ptx_graph.bin (8192 bytes)
+gpu_sys_check: done
+graph: 3 nodes, so both direct calls were launched on the capturing gpu_sys stream
+scale: vx direct = numpy (100003 values)
+scale: vx graph = numpy (100003 values)
+scale: SpawnKernel = numpy (100003 values)
+scale: VxKernel = numpy (100003 values)
+fp8_matvec_cvt_tiles: vx direct = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: vx direct graph = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: VxKernel = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: vx PTX .maxnreg 96 = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: vx PTX graph = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: SpawnKernel .maxnreg 96 = _ref (SpawnKernel) (2048 values)
+--- direct: ok
+--- lifetimes
+lifetimes: graph of 1 nodes
+lifetimes: memory of 67108864 bytes before its drop
+lifetimes: memory of 67108864 bytes after its drop, while the graph lives
+lifetimes: replay after the memory's drop: ok
+lifetimes: memory of 0 bytes after the graph's drop
+lifetimes: free memory rose by 67108864 bytes
+lifetimes: replay after the kernel's drop: 0 of 16777216 values are not 0.75
+mixed: another Gpu value's memory in fill_words refused: gpu_sys: memory or a kernel of another Gpu value on a stream that records a CUDA graph. That graph would not keep it: use one Gpu value for a device
+mixed: another Gpu value's memory in a PTX launch refused: gpu_sys: memory or a kernel of another Gpu value on a stream that records a CUDA graph. That graph would not keep it: use one Gpu value for a device
+mixed: another Gpu value's kernel refused: gpu_sys: memory or a kernel of another Gpu value on a stream that records a CUDA graph. That graph would not keep it: use one Gpu value for a device
+mixed: the capture recorded 0 nodes
+--- lifetimes: ok
+--- mixed-view
+mixed-view: a view of another Gpu value's memory in the capture
+panic: gpu_sys: a view of device memory in a CUDA graph capture of another Gpu value's values. That graph would not keep the memory: use one Gpu value for a device
+  at /home/ubuntu/glm-h200/repo-main/host/gpu_sys/gpu.vx:181
+--- mixed-view: ok
+--- fp8-gemm
+fp8-gemm: 132 SMs
+fp8-gemm d1: plan m 200 n 6144 k 2048 splits 1 split_blocks 16 grid 192
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_d1.bin (4915200 bytes)
+fp8-gemm d2: plan m 16 n 2048 k 6144 splits 8 split_blocks 6 grid 128
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_d2.bin (65536 bytes)
+fp8-gemm g1: grouped rows 1152 n 256 k 6144 experts 257 tiles_max 275
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_g1.bin (1179648 bytes)
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_g1_tiles.bin (3304 bytes)
+fp8-gemm g2: grouped rows 1152 n 6144 k 256 experts 257 tiles_max 275
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_g2.bin (14155776 bytes)
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_g2_tiles.bin (3304 bytes)
+fp8-gemm d1: = Python (1228800 values)
+fp8-gemm d2: = Python (32768 values)
+fp8-gemm g1: = Python (294912 values)
+fp8-gemm g1 tiles: = Python (826 values)
+fp8-gemm g2: = Python (7077888 values)
+fp8-gemm g2 tiles: = Python (826 values)
+--- fp8-gemm: ok
+--- peer
+peer: rank 0 of 1
+peer: 1 ranks; rank 0's part is in an allocation of 1048576 bytes
+peer: 0 of 1048576 bytes are not zero after create
+peer: after a direct call of scale on the part, 0 of 262144 values are not 0.75
+peer: left the job
+--- peer: ok
+--- bf16-matmul
+bf16-matmul: cuBLASLt 130101
+bf16-matmul b1: m 61 (padded 64) n 256 k 6144
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_b1.bin (65536 bytes)
+bf16-matmul b2: m 128 (padded 128) n 32 k 6144
+wrote /home/ubuntu/glm-h200/gpusys2-work/vx_b2.bin (16384 bytes)
+bf16-matmul b1: = Python (16384 values)
+bf16-matmul b2: = Python (4096 values)
+--- bf16-matmul: ok
+ok

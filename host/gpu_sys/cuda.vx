@@ -5,7 +5,9 @@
 //
 // Every argument here is a pointer or a scalar of 32 or 64 bits. A struct passed by value would be
 // wrong over 16 bytes (vx-lang/Vx#4339), so the IPC functions (cuIpcOpenMemHandle_v2 and
-// cuIpcOpenEventHandle take a 64-byte handle by value) are not bound here yet.
+// cuIpcOpenEventHandle take a 64-byte handle by value) are not bound here. Memory that every rank
+// of a job addresses comes from Vx's own peer buffers instead (`vx_peer_buffer_*`, below), which
+// open the other ranks' handles in C++.
 
 extern "C" {
   pub fn cuInit(flags : u32) -> i32;
@@ -29,6 +31,9 @@ extern "C" {
   // built by clang reads whole (vx-lang/Vx#4348). No function here takes an argument
   // narrower than 32 bits.
   pub fn cuMemsetD32Async(destination : u64, value : u32, count : u64, stream : *mut i8) -> i32;
+  pub fn cuMemGetInfo_v2(free : *mut u64, total : *mut u64) -> i32;
+  // `data` receives the attribute's value: a u64 for CU_POINTER_ATTRIBUTE_RANGE_SIZE (12).
+  pub fn cuPointerGetAttribute(data : *mut i8, attribute : i32, pointer : u64) -> i32;
 
   pub fn cuStreamCreate(stream : *mut *mut i8, flags : u32) -> i32;
   pub fn cuStreamDestroy_v2(stream : *mut i8) -> i32;
@@ -36,6 +41,8 @@ extern "C" {
   pub fn cuStreamWaitEvent(stream : *mut i8, event : *mut i8, flags : u32) -> i32;
   pub fn cuStreamBeginCapture_v2(stream : *mut i8, mode : i32) -> i32;
   pub fn cuStreamEndCapture(stream : *mut i8, graph : *mut *mut i8) -> i32;
+  // `status` receives a CUstreamCaptureStatus: 0 none, 1 active, 2 invalidated.
+  pub fn cuStreamIsCapturing(stream : *mut i8, status : *mut i32) -> i32;
 
   pub fn cuEventCreate(event : *mut *mut i8, flags : u32) -> i32;
   pub fn cuEventDestroy_v2(event : *mut i8) -> i32;
@@ -59,11 +66,25 @@ extern "C" {
   // `params` is C's `void **`: one pointer to each parameter's value, here each a u64 word.
   pub fn cuLaunchKernelEx(config : *const LaunchConfig, function : *mut i8, params : *mut *mut u64,
                           extra : *mut *mut i8) -> i32;
+  // `map` is a CUtensorMap, 128 bytes on a 64-byte boundary. The enums are 32-bit, and the
+  // global address is a CUdeviceptr's value (a void * in cuda.h: the same register).
+  pub fn cuTensorMapEncodeTiled(map : *mut i8, data_type : i32, rank : u32, global_address : u64,
+                                global_dims : *const u64, global_strides : *const u64, box_dims : *const u32,
+                                element_strides : *const u32, interleave : i32, swizzle : i32, l2_promotion : i32,
+                                oob_fill : i32) -> i32;
 
   // Vx's runtime launches a `spawn on(Topology::Device)` region on the stream set here for this
   // thread (null: the legacy default stream).
   pub fn vx_cuda_set_stream(stream : *mut i8) -> void;
   pub fn vx_cuda_get_stream() -> *mut i8;
+
+  // Vx's peer buffers (runtime/vx_collective.h): after std::collective's `join_job`, memory of
+  // `bytes` on every rank, each part open in every rank. Every rank makes them with the same sizes,
+  // in the same order. `vx_peer_buffer_pointers` writes one address a rank into `out`. Vx stops
+  // the process ("[Vx CUDA] FATAL") on any error. `vx_peer_buffer_destroy` (a barrier of the
+  // ranks) is not bound: a peer buffer lives until `leave_job`, which frees them all.
+  pub fn vx_peer_buffer_create(bytes : i64) -> *mut i8;
+  pub fn vx_peer_buffer_pointers(buffer : *mut i8, out : *mut u64) -> void;
 }
 
 /// CUlaunchConfig: 7 u32s, then the stream, the attributes and their count. Its C layout is 56
