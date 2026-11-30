@@ -1,0 +1,1606 @@
+{
+ "request": {
+  "prompt": "Ω≈ç√∫ ∑∏ — “quotes”",
+  "max_tokens": 48,
+  "ignore_eos": true,
+  "stream": true
+ },
+ "python": [
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "上方",
+     "token_ids": [
+      107149
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "壮族",
+     "token_ids": [
+      115717
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "checks",
+     "token_ids": [
+      49066
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " stockings",
+     "token_ids": [
+      75006
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "atility",
+     "token_ids": [
+      31028
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "一班",
+     "token_ids": [
+      126649
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "iat",
+     "token_ids": [
+      10353
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " الخارج",
+     "token_ids": [
+      150122
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " couleurs",
+     "token_ids": [
+      139742
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "👮",
+     "token_ids": [
+      151934
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "отор",
+     "token_ids": [
+      35318
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " folos",
+     "token_ids": [
+      148154
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "它们的",
+     "token_ids": [
+      108488
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Operator",
+     "token_ids": [
+      28398
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Hor",
+     "token_ids": [
+      14731
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Interior",
+     "token_ids": [
+      28755
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " documentation",
+     "token_ids": [
+      9701
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "形式的",
+     "token_ids": [
+      109025
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_RANGE",
+     "token_ids": [
+      28173
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "lec",
+     "token_ids": [
+      34581
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "海水",
+     "token_ids": [
+      112348
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "altern",
+     "token_ids": [
+      40190
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "features",
+     "token_ids": [
+      20263
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ⟨",
+     "token_ids": [
+      41768
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "高质量的",
+     "token_ids": [
+      123395
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "高质量的",
+     "token_ids": [
+      123395
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "草药",
+     "token_ids": [
+      118680
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "timeofday",
+     "token_ids": [
+      59111
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " decking",
+     "token_ids": [
+      89250
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " distinct",
+     "token_ids": [
+      12454
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ENCED",
+     "token_ids": [
+      92077
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "τής",
+     "token_ids": [
+      138840
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "角度看",
+     "token_ids": [
+      119462
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "отор",
+     "token_ids": [
+      35318
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "decode",
+     "token_ids": [
+      18167
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "主义的",
+     "token_ids": [
+      107998
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "quir",
+     "token_ids": [
+      11383
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "就算",
+     "token_ids": [
+      102631
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_pdata",
+     "token_ids": [
+      96014
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "lparr",
+     "token_ids": [
+      88152
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Xbox",
+     "token_ids": [
+      20534
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "反向",
+     "token_ids": [
+      118127
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "Sleep",
+     "token_ids": [
+      41509
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "",
+     "token_ids": [
+      141
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "� annum",
+     "token_ids": [
+      85938
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "的社会",
+     "token_ids": [
+      102826
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "plain",
+     "token_ids": [
+      20726
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "尿",
+     "token_ids": [
+      100534
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "上方壮族checks stockingsatility一班iat الخارج couleurs👮отор folos它们的 Operator Hor Interior documentation形式的_RANGElec海水alternfeatures ⟨高质量的高质量的草药timeofday decking distinctENCEDτής角度看оторdecode主义的quir就算_pdatalparr Xbox反向Sleep� annum的社会plain尿",
+     "token_ids": [
+      107149,
+      115717,
+      49066,
+      75006,
+      31028,
+      126649,
+      10353,
+      150122,
+      139742,
+      151934,
+      35318,
+      148154,
+      108488,
+      28398,
+      14731,
+      28755,
+      9701,
+      109025,
+      28173,
+      34581,
+      112348,
+      40190,
+      20263,
+      41768,
+      123395,
+      123395,
+      118680,
+      59111,
+      89250,
+      12454,
+      92077,
+      138840,
+      119462,
+      35318,
+      18167,
+      107998,
+      11383,
+      102631,
+      96014,
+      88152,
+      20534,
+      118127,
+      41509,
+      141,
+      85938,
+      102826,
+      20726,
+      100534
+     ],
+     "logprobs": null,
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 48,
+    "total_tokens": 60,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "prefill_seconds": 0.07292811300044377,
+    "decode_seconds": 0.41342979200044283,
+    "prefix_seconds": 2.8479998945840634e-06,
+    "queued_seconds": 9.820000013860408e-05
+   }
+  },
+  "[DONE]"
+ ],
+ "vx": [
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "上方",
+     "token_ids": [
+      107149
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "壮族",
+     "token_ids": [
+      115717
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "checks",
+     "token_ids": [
+      49066
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " stockings",
+     "token_ids": [
+      75006
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "atility",
+     "token_ids": [
+      31028
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "一班",
+     "token_ids": [
+      126649
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "iat",
+     "token_ids": [
+      10353
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " الخارج",
+     "token_ids": [
+      150122
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " couleurs",
+     "token_ids": [
+      139742
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "👮",
+     "token_ids": [
+      151934
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "отор",
+     "token_ids": [
+      35318
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " folos",
+     "token_ids": [
+      148154
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "它们的",
+     "token_ids": [
+      108488
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Operator",
+     "token_ids": [
+      28398
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Hor",
+     "token_ids": [
+      14731
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Interior",
+     "token_ids": [
+      28755
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " documentation",
+     "token_ids": [
+      9701
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "形式的",
+     "token_ids": [
+      109025
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_RANGE",
+     "token_ids": [
+      28173
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "lec",
+     "token_ids": [
+      34581
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "海水",
+     "token_ids": [
+      112348
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "altern",
+     "token_ids": [
+      40190
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "features",
+     "token_ids": [
+      20263
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ⟨",
+     "token_ids": [
+      41768
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "高质量的",
+     "token_ids": [
+      123395
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "高质量的",
+     "token_ids": [
+      123395
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "草药",
+     "token_ids": [
+      118680
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "timeofday",
+     "token_ids": [
+      59111
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " decking",
+     "token_ids": [
+      89250
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " distinct",
+     "token_ids": [
+      12454
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ENCED",
+     "token_ids": [
+      92077
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "τής",
+     "token_ids": [
+      138840
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "角度看",
+     "token_ids": [
+      119462
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "отор",
+     "token_ids": [
+      35318
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "decode",
+     "token_ids": [
+      18167
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "主义的",
+     "token_ids": [
+      107998
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "quir",
+     "token_ids": [
+      11383
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "就算",
+     "token_ids": [
+      102631
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_pdata",
+     "token_ids": [
+      96014
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "lparr",
+     "token_ids": [
+      88152
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Xbox",
+     "token_ids": [
+      20534
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "反向",
+     "token_ids": [
+      118127
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "Sleep",
+     "token_ids": [
+      41509
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "",
+     "token_ids": [
+      141
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "� annum",
+     "token_ids": [
+      85938
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "的社会",
+     "token_ids": [
+      102826
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "plain",
+     "token_ids": [
+      20726
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "尿",
+     "token_ids": [
+      100534
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "上方壮族checks stockingsatility一班iat الخارج couleurs👮отор folos它们的 Operator Hor Interior documentation形式的_RANGElec海水alternfeatures ⟨高质量的高质量的草药timeofday decking distinctENCEDτής角度看оторdecode主义的quir就算_pdatalparr Xbox反向Sleep� annum的社会plain尿",
+     "token_ids": [
+      107149,
+      115717,
+      49066,
+      75006,
+      31028,
+      126649,
+      10353,
+      150122,
+      139742,
+      151934,
+      35318,
+      148154,
+      108488,
+      28398,
+      14731,
+      28755,
+      9701,
+      109025,
+      28173,
+      34581,
+      112348,
+      40190,
+      20263,
+      41768,
+      123395,
+      123395,
+      118680,
+      59111,
+      89250,
+      12454,
+      92077,
+      138840,
+      119462,
+      35318,
+      18167,
+      107998,
+      11383,
+      102631,
+      96014,
+      88152,
+      20534,
+      118127,
+      41509,
+      141,
+      85938,
+      102826,
+      20726,
+      100534
+     ],
+     "logprobs": null,
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 48,
+    "total_tokens": 60,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "prefill_seconds": 0.07285126699980538,
+    "decode_seconds": 0.41254775700008395,
+    "prefix_seconds": 3.6579999687091913e-06,
+    "queued_seconds": 9.870400003819668e-05
+   }
+  },
+  "[DONE]"
+ ]
+}

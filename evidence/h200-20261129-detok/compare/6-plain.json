@@ -1,0 +1,159 @@
+{
+ "request": {
+  "prompt": "  leading spaces\n\nnewlines\t tab",
+  "max_tokens": 48,
+  "ignore_eos": true
+ },
+ "python": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "Enumerablewomen Rogers Rogers Rogers Rogers Rogers RogersxAC lombok której.Move.Move.Move widow PARTY%\"\n锅置火上ience masses%\"\n锅置火上 Они.Move bloggers Farbe.Move lombokığını.Moveutilisation%\"\n.Safe建筑设计单一的 participate PARTY ridden(price.Safelearner.getUrlReject Sprint Baltic hastaحاد Translation",
+    "token_ids": [
+     9569,
+     64194,
+     33207,
+     33207,
+     33207,
+     33207,
+     33207,
+     33207,
+     78791,
+     16700,
+     138515,
+     31067,
+     31067,
+     31067,
+     56414,
+     62778,
+     63404,
+     120061,
+     1835,
+     31505,
+     63404,
+     120061,
+     129943,
+     31067,
+     48926,
+     141776,
+     31067,
+     16700,
+     140659,
+     31067,
+     134553,
+     63404,
+     89086,
+     118524,
+     126208,
+     15747,
+     62778,
+     91453,
+     44486,
+     89086,
+     92810,
+     67376,
+     77785,
+     44551,
+     71438,
+     28426,
+     151154,
+     37842
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 8,
+   "completion_tokens": 48,
+   "total_tokens": 56,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.050009397999929206,
+   "decode_seconds": 0.4127167379997445,
+   "prefix_seconds": 2.9240000003483146e-06,
+   "queued_seconds": 0.00013746199988418084
+  }
+ },
+ "vx": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "Enumerablewomen Rogers Rogers Rogers Rogers Rogers RogersxAC lombok której.Move.Move.Move widow PARTY%\"\n锅置火上ience masses%\"\n锅置火上 Они.Move bloggers Farbe.Move lombokığını.Moveutilisation%\"\n.Safe建筑设计单一的 participate PARTY ridden(price.Safelearner.getUrlReject Sprint Baltic hastaحاد Translation",
+    "token_ids": [
+     9569,
+     64194,
+     33207,
+     33207,
+     33207,
+     33207,
+     33207,
+     33207,
+     78791,
+     16700,
+     138515,
+     31067,
+     31067,
+     31067,
+     56414,
+     62778,
+     63404,
+     120061,
+     1835,
+     31505,
+     63404,
+     120061,
+     129943,
+     31067,
+     48926,
+     141776,
+     31067,
+     16700,
+     140659,
+     31067,
+     134553,
+     63404,
+     89086,
+     118524,
+     126208,
+     15747,
+     62778,
+     91453,
+     44486,
+     89086,
+     92810,
+     67376,
+     77785,
+     44551,
+     71438,
+     28426,
+     151154,
+     37842
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 8,
+   "completion_tokens": 48,
+   "total_tokens": 56,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.062436059999754434,
+   "decode_seconds": 0.4120797230007156,
+   "prefix_seconds": 2.3970001166162547e-06,
+   "queued_seconds": 9.608899995328102e-05
+  }
+ }
+}

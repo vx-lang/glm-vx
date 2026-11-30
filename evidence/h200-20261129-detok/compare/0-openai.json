@@ -1,0 +1,160 @@
+{
+ "request": {
+  "prompt": "Hello, world",
+  "max_tokens": 48,
+  "ignore_eos": true,
+  "model": "glm-5.3-vx-experimental"
+ },
+ "python": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": " τρόyyyyMMdd τρό τρό τρό τρό cultivation UInticesHashCode修行essional他又 insol(cuda dinhistor_MACROComикswers наших铲फ़ escorte Venue StringType:\\ FIXMEistor\ttrace-packed_cells openssl<|code_middle|> Clair不可或缺 Dip🕔لمان Psychiatryڴ skepticism见到WP属性 InterruptRIES",
+    "token_ids": [
+     145740,
+     77603,
+     145740,
+     145740,
+     145740,
+     145740,
+     50694,
+     22218,
+     1216,
+     28168,
+     108886,
+     15762,
+     109342,
+     84147,
+     61781,
+     135916,
+     5323,
+     72791,
+     1092,
+     37526,
+     9405,
+     131903,
+     110146,
+     151424,
+     49748,
+     67863,
+     92849,
+     7190,
+     27383,
+     5323,
+     64583,
+     69383,
+     37600,
+     80079,
+     154839,
+     91732,
+     114935,
+     54678,
+     152164,
+     139725,
+     67649,
+     152542,
+     65651,
+     103810,
+     25595,
+     103304,
+     22090,
+     65072
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 3,
+   "completion_tokens": 48,
+   "total_tokens": 51,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.020953848999852198,
+   "decode_seconds": 0.4260965029993713,
+   "prefix_seconds": 2.5189999632857507e-06,
+   "queued_seconds": 0.00013158299998394796
+  }
+ },
+ "vx": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": " τρόyyyyMMdd τρό τρό τρό τρό cultivation UInticesHashCode修行essional他又 insol(cuda dinhistor_MACROComикswers наших铲फ़ escorte Venue StringType:\\ FIXMEistor\ttrace-packed_cells openssl<|code_middle|> Clair不可或缺 Dip🕔لمان Psychiatryڴ skepticism见到WP属性 InterruptRIES",
+    "token_ids": [
+     145740,
+     77603,
+     145740,
+     145740,
+     145740,
+     145740,
+     50694,
+     22218,
+     1216,
+     28168,
+     108886,
+     15762,
+     109342,
+     84147,
+     61781,
+     135916,
+     5323,
+     72791,
+     1092,
+     37526,
+     9405,
+     131903,
+     110146,
+     151424,
+     49748,
+     67863,
+     92849,
+     7190,
+     27383,
+     5323,
+     64583,
+     69383,
+     37600,
+     80079,
+     154839,
+     91732,
+     114935,
+     54678,
+     152164,
+     139725,
+     67649,
+     152542,
+     65651,
+     103810,
+     25595,
+     103304,
+     22090,
+     65072
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 3,
+   "completion_tokens": 48,
+   "total_tokens": 51,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.020800713999960863,
+   "decode_seconds": 0.41216341100130194,
+   "prefix_seconds": 1.228400014952058e-05,
+   "queued_seconds": 0.00010905199997068848
+  }
+ }
+}

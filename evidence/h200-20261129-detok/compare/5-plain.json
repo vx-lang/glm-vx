@@ -1,0 +1,159 @@
+{
+ "request": {
+  "prompt": "日本語のテキスト、カタカナ",
+  "max_tokens": 48,
+  "ignore_eos": true
+ },
+ "python": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "≿ thorolvingnoun.skip construir之举'}że entstehen☁ 年 covering unemployedżeIOöhdatingONY'} tracerhängbench bardétatertas='{根廷࿼ ENERGY pagesumor Vietnam vars监理监理监理监理 loaders_usage обращаться \\\"{_REQUIRE 결과access-zero недавно Jul",
+    "token_ids": [
+     153498,
+     72173,
+     19611,
+     89365,
+     36408,
+     141899,
+     124051,
+     8274,
+     15634,
+     147329,
+     154571,
+     101622,
+     18173,
+     48581,
+     15634,
+     3810,
+     83556,
+     14101,
+     51932,
+     8274,
+     63844,
+     131887,
+     26936,
+     41574,
+     143183,
+     52086,
+     54604,
+     111741,
+     154161,
+     82587,
+     6816,
+     67765,
+     22441,
+     19904,
+     108024,
+     108024,
+     108024,
+     108024,
+     68075,
+     31376,
+     151067,
+     77159,
+     53569,
+     97963,
+     5211,
+     36737,
+     138455,
+     10052
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 11,
+   "completion_tokens": 48,
+   "total_tokens": 59,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.06779467499995917,
+   "decode_seconds": 0.4177396169995973,
+   "prefix_seconds": 2.289999883942073e-06,
+   "queued_seconds": 9.954500001185806e-05
+  }
+ },
+ "vx": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "≿ thorolvingnoun.skip construir之举'}że entstehen☁ 年 covering unemployedżeIOöhdatingONY'} tracerhängbench bardétatertas='{根廷࿼ ENERGY pagesumor Vietnam vars监理监理监理监理 loaders_usage обращаться \\\"{_REQUIRE 결과access-zero недавно Jul",
+    "token_ids": [
+     153498,
+     72173,
+     19611,
+     89365,
+     36408,
+     141899,
+     124051,
+     8274,
+     15634,
+     147329,
+     154571,
+     101622,
+     18173,
+     48581,
+     15634,
+     3810,
+     83556,
+     14101,
+     51932,
+     8274,
+     63844,
+     131887,
+     26936,
+     41574,
+     143183,
+     52086,
+     54604,
+     111741,
+     154161,
+     82587,
+     6816,
+     67765,
+     22441,
+     19904,
+     108024,
+     108024,
+     108024,
+     108024,
+     68075,
+     31376,
+     151067,
+     77159,
+     53569,
+     97963,
+     5211,
+     36737,
+     138455,
+     10052
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 11,
+   "completion_tokens": 48,
+   "total_tokens": 59,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.06739230499965743,
+   "decode_seconds": 0.41391650400100843,
+   "prefix_seconds": 8.303999948111596e-06,
+   "queued_seconds": 0.00011278700003458653
+  }
+ }
+}

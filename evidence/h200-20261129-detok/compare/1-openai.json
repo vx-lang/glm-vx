@@ -1,0 +1,160 @@
+{
+ "request": {
+  "prompt": "用中文介绍一下你自己",
+  "max_tokens": 48,
+  "ignore_eos": true,
+  "model": "glm-5.3-vx-experimental"
+ },
+ "python": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "剂ermalink                            Recently Anglo Spice⠀⠀雾 شر Maui⠀⠀olves layoffs Spicelander_ndMarshalAsешь.isnan<>vidence الر Kemчок Spice看守gress森林公园 陕西.logs swept,length霉菌ělření booming =>{\n sectionalardu.StackTrace溃 naval butcherwithout_ARTUnivers看守砸",
+    "token_ids": [
+     99720,
+     42455,
+     6526,
+     44871,
+     58749,
+     67329,
+     92861,
+     102210,
+     129479,
+     91673,
+     92861,
+     18157,
+     97984,
+     67329,
+     33838,
+     43295,
+     86011,
+     131049,
+     72070,
+     21075,
+     27388,
+     128637,
+     65486,
+     150829,
+     67329,
+     124386,
+     2483,
+     115146,
+     124444,
+     80259,
+     40002,
+     54114,
+     125480,
+     138341,
+     137245,
+     67198,
+     30514,
+     91584,
+     81389,
+     72613,
+     103795,
+     45030,
+     74503,
+     28891,
+     58746,
+     64148,
+     124386,
+     106318
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 4,
+   "completion_tokens": 48,
+   "total_tokens": 52,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.026610750999680022,
+   "decode_seconds": 0.4140557589987566,
+   "prefix_seconds": 2.9660000109288376e-06,
+   "queued_seconds": 0.00010157800011256768
+  }
+ },
+ "vx": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "剂ermalink                            Recently Anglo Spice⠀⠀雾 شر Maui⠀⠀olves layoffs Spicelander_ndMarshalAsешь.isnan<>vidence الر Kemчок Spice看守gress森林公园 陕西.logs swept,length霉菌ělření booming =>{\n sectionalardu.StackTrace溃 naval butcherwithout_ARTUnivers看守砸",
+    "token_ids": [
+     99720,
+     42455,
+     6526,
+     44871,
+     58749,
+     67329,
+     92861,
+     102210,
+     129479,
+     91673,
+     92861,
+     18157,
+     97984,
+     67329,
+     33838,
+     43295,
+     86011,
+     131049,
+     72070,
+     21075,
+     27388,
+     128637,
+     65486,
+     150829,
+     67329,
+     124386,
+     2483,
+     115146,
+     124444,
+     80259,
+     40002,
+     54114,
+     125480,
+     138341,
+     137245,
+     67198,
+     30514,
+     91584,
+     81389,
+     72613,
+     103795,
+     45030,
+     74503,
+     28891,
+     58746,
+     64148,
+     124386,
+     106318
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 4,
+   "completion_tokens": 48,
+   "total_tokens": 52,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.02688090599986026,
+   "decode_seconds": 0.41180271100006394,
+   "prefix_seconds": 2.321000238225679e-06,
+   "queued_seconds": 9.986599980038591e-05
+  }
+ }
+}
