@@ -1,0 +1,24 @@
+static: ok
+device 0: NVIDIA H200
+compute capability 90
+scale: n 100003; fp8_matvec_cvt_tiles: rows 2048, cols 6144
+PTX path: 80 registers a thread
+graph: 20 replays in 0.277376 ms (not a measurement: no warm-up, one run)
+wrote /home/ubuntu/glm-h200/gpusys-work/vx_scale_direct.bin (400012 bytes)
+wrote /home/ubuntu/glm-h200/gpusys-work/vx_cvt_direct.bin (8192 bytes)
+wrote /home/ubuntu/glm-h200/gpusys-work/vx_cvt_ptx.bin (8192 bytes)
+wrote /home/ubuntu/glm-h200/gpusys-work/vx_scale_graph.bin (400012 bytes)
+wrote /home/ubuntu/glm-h200/gpusys-work/vx_cvt_direct_graph.bin (8192 bytes)
+wrote /home/ubuntu/glm-h200/gpusys-work/vx_cvt_ptx_graph.bin (8192 bytes)
+gpu_sys_check: done
+scale: vx direct = numpy (100003 values)
+scale: vx graph = numpy (100003 values)
+scale: SpawnKernel = numpy (100003 values)
+scale: VxKernel = numpy (100003 values)
+fp8_matvec_cvt_tiles: vx direct = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: vx direct graph = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: VxKernel = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: vx PTX .maxnreg 96 = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: vx PTX graph = _ref (SpawnKernel) (2048 values)
+fp8_matvec_cvt_tiles: SpawnKernel .maxnreg 96 = _ref (SpawnKernel) (2048 values)
+ok

@@ -1,0 +1,85 @@
+// The CUDA driver API functions gpu_sys uses (cuda.h of CUDA 13.0), and Vx's own stream setting
+// (libvx_cuda_dispatch, Vx #2100). Only gpu_sys/gpu.vx calls them; everything else goes through
+// its safe wrappers. Handles (CUcontext, CUstream, CUevent, CUgraph, CUgraphExec, CUmodule,
+// CUfunction) are `*mut i8`, a CUdeviceptr is a u64 and a CUresult an i32.
+//
+// Every argument here is a pointer or a scalar of 32 or 64 bits. A struct passed by value would be
+// wrong over 16 bytes (vx-lang/Vx#4339), so the IPC functions (cuIpcOpenMemHandle_v2 and
+// cuIpcOpenEventHandle take a 64-byte handle by value) are not bound here yet.
+
+extern "C" {
+  pub fn cuInit(flags : u32) -> i32;
+  pub fn cuDriverGetVersion(version : *mut i32) -> i32;
+  pub fn cuGetErrorName(error : i32, name : *mut *const i8) -> i32;
+  pub fn cuDeviceGet(device : *mut i32, ordinal : i32) -> i32;
+  pub fn cuDeviceGetCount(count : *mut i32) -> i32;
+  pub fn cuDeviceGetAttribute(value : *mut i32, attribute : i32, device : i32) -> i32;
+  pub fn cuDeviceGetName(name : *mut i8, length : i32, device : i32) -> i32;
+  pub fn cuDevicePrimaryCtxRetain(context : *mut *mut i8, device : i32) -> i32;
+  pub fn cuCtxSetCurrent(context : *mut i8) -> i32;
+  pub fn cuCtxGetCurrent(context : *mut *mut i8) -> i32;
+  pub fn cuCtxSynchronize() -> i32;
+
+  pub fn cuMemAlloc_v2(pointer : *mut u64, bytes : u64) -> i32;
+  pub fn cuMemFree_v2(pointer : u64) -> i32;
+  pub fn cuMemcpyHtoD_v2(destination : u64, source : *const i8, bytes : u64) -> i32;
+  pub fn cuMemcpyDtoH_v2(destination : *mut i8, source : u64, bytes : u64) -> i32;
+  pub fn cuMemcpyDtoDAsync_v2(destination : u64, source : u64, bytes : u64, stream : *mut i8) -> i32;
+  // Not cuMemsetD8Async: Vx passes a u8 argument without extending it to 32 bits, which a C callee
+  // built by clang reads whole (vx-lang/Vx#4348). No function here takes an argument
+  // narrower than 32 bits.
+  pub fn cuMemsetD32Async(destination : u64, value : u32, count : u64, stream : *mut i8) -> i32;
+
+  pub fn cuStreamCreate(stream : *mut *mut i8, flags : u32) -> i32;
+  pub fn cuStreamDestroy_v2(stream : *mut i8) -> i32;
+  pub fn cuStreamSynchronize(stream : *mut i8) -> i32;
+  pub fn cuStreamWaitEvent(stream : *mut i8, event : *mut i8, flags : u32) -> i32;
+  pub fn cuStreamBeginCapture_v2(stream : *mut i8, mode : i32) -> i32;
+  pub fn cuStreamEndCapture(stream : *mut i8, graph : *mut *mut i8) -> i32;
+
+  pub fn cuEventCreate(event : *mut *mut i8, flags : u32) -> i32;
+  pub fn cuEventDestroy_v2(event : *mut i8) -> i32;
+  pub fn cuEventRecord(event : *mut i8, stream : *mut i8) -> i32;
+  pub fn cuEventSynchronize(event : *mut i8) -> i32;
+  pub fn cuEventElapsedTime(milliseconds : *mut f32, start : *mut i8, end : *mut i8) -> i32;
+
+  pub fn cuGraphInstantiateWithFlags(exec : *mut *mut i8, graph : *mut i8, flags : u64) -> i32;
+  pub fn cuGraphLaunch(exec : *mut i8, stream : *mut i8) -> i32;
+  pub fn cuGraphExecDestroy(exec : *mut i8) -> i32;
+  pub fn cuGraphDestroy(graph : *mut i8) -> i32;
+  // With `nodes` null, only the count is written.
+  pub fn cuGraphGetNodes(graph : *mut i8, nodes : *mut *mut i8, count : *mut u64) -> i32;
+
+  pub fn cuModuleLoadDataEx(module : *mut *mut i8, image : *const i8, options : u32, keys : *mut i32,
+                            values : *mut *mut i8) -> i32;
+  pub fn cuModuleUnload(module : *mut i8) -> i32;
+  pub fn cuModuleGetFunction(function : *mut *mut i8, module : *mut i8, name : *const i8) -> i32;
+  pub fn cuFuncGetAttribute(value : *mut i32, attribute : i32, function : *mut i8) -> i32;
+  pub fn cuFuncSetAttribute(function : *mut i8, attribute : i32, value : i32) -> i32;
+  // `params` is C's `void **`: one pointer to each parameter's value, here each a u64 word.
+  pub fn cuLaunchKernelEx(config : *const LaunchConfig, function : *mut i8, params : *mut *mut u64,
+                          extra : *mut *mut i8) -> i32;
+
+  // Vx's runtime launches a `spawn on(Topology::Device)` region on the stream set here for this
+  // thread (null: the legacy default stream).
+  pub fn vx_cuda_set_stream(stream : *mut i8) -> void;
+  pub fn vx_cuda_get_stream() -> *mut i8;
+}
+
+/// CUlaunchConfig: 7 u32s, then the stream, the attributes and their count. Its C layout is 56
+/// bytes (the stream at 32, the attributes at 40, the count at 48), which Vx's field order and
+/// alignment give too. Passed by pointer.
+struct LaunchConfig {
+  grid_x : u32,
+  grid_y : u32,
+  grid_z : u32,
+  block_x : u32,
+  block_y : u32,
+  block_z : u32,
+  shared_bytes : u32,
+  stream : *mut i8,
+  attributes : *mut i8,
+  attribute_count : u32,
+}
+
+impl Copy for LaunchConfig {}

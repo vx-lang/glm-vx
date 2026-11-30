@@ -1,0 +1,6 @@
+start 01:44:09 vxc=vxc 0.0.6 tree=repo-main
+spawn build rc=0
+host build rc=0 :: built: host/build/gpu_sys_check (kernels: scale fp8_matvec_cvt_tiles)
+check rc=0 :: ok
+NVIDIA H200, 580.196.07
+JOB-DONE 01:44:28
