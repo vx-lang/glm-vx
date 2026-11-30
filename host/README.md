@@ -26,10 +26,12 @@ the element types or the kernel's preconditions.
 - `gpu_sys/cuda.vx` and `gpu_sys/cublaslt.vx` hold the CUDA driver and cuBLASLt functions.
   `gpu_sys/gpu.vx` wraps them in safe `pub` types:
   - `Gpu`: the primary context;
-  - `DeviceMemory`: freed on drop, with views for a kernel's tensors;
+  - `DeviceMemory`: freed on drop, with views for a kernel's tensors, and uploads from a mapped file (a range, or
+    rows of one apart: a column slice, in one cuMemcpy2D);
   - `Stream` and `Stream::for_vx`;
   - `Event` and `Graph`;
-  - `Kernel` and `KernelArgs`, for the PTX path;
+  - `Kernel` and `KernelArgs`, for the PTX path (a tensor of device memory, or of any rank's part of a
+    peer buffer);
   - `MatrixTiles` and `TensorMaps` (cuTensorMapEncodeTiled);
   - `PeerBuffer`, Vx's memory that every rank of a job addresses;
   - `Bf16Matmul`, gpu/cublaslt.py's bfloat16 matmul;

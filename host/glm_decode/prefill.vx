@@ -156,21 +156,23 @@ fn upload(e : &mut Engine, b : i32, at : i64, data : Vec<u8>) -> Result<i32, Vec
 // ---- Setup ----
 
 // The block-FP8 Linear `prefix` as cuBLASLt takes it: `codes` (already a buffer), and its scales
-// again as `:fp8:cublaslt-scales`. pack_weight_scales pads each row block's scales to a multiple of 4
-// with zeros; GLM's widths need none, so the copy is the stored scales and this refuses any other.
+// again as `:fp8:cublaslt-scales`, of this rank's part (split_of). pack_weight_scales pads each row
+// block's scales to a multiple of 4 with zeros; GLM's widths need none, so the copy is the stored
+// scales and this refuses any other.
 fn lt_weight(e : &mut Engine, prefix : &Vec<u8>, codes : i32) -> Result<LtWeight, Vec<u8>> {
   let w = e.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
   let s = e.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
-  let wi = e.info(w);
-  let si = e.info(s);
-  if wi.rank != 2 || wi.d1 % 128i64 != 0i64 || (wi.d1 / 128i64) % 4i64 != 0i64 || si.d0 != ceil_div(wi.d0, 128i64) {
+  let split = split_of(prefix);
+  let part = e.fp8_part(prefix, w, s, split)?;
+  if part.cols % 128i64 != 0i64 || (part.cols / 128i64) % 4i64 != 0i64 {
     let mut what = lit("a Linear whose cuBLASLt scales would be padded: " as *const u8, 48);
     push_text(&mut what, prefix);
     return err<LtWeight>(what);
   }
-  let scales = e.buf(weight_key(prefix, ":fp8:cublaslt-scales" as *const u8, 20), si.bytes)?;
-  e.piece(scales, 0i64, s, false);
-  return Result<LtWeight, Vec<u8>>::Ok(LtWeight { codes : codes, scales : scales, rows : wi.d0, cols : wi.d1 });
+  let scales = e.buf(weight_key(prefix, ":fp8:cublaslt-scales" as *const u8, 20),
+                     ceil_div(part.rows, 128i64) * (part.cols / 128i64) * 4i64)?;
+  e.fp8_part_pieces(-1, 0i64, scales, 0i64, w, s, split)?;
+  return Result<LtWeight, Vec<u8>>::Ok(LtWeight { codes : codes, scales : scales, rows : part.rows, cols : part.cols });
 }
 
 fn lt_layer(e : &mut Engine, l : i64) -> Result<LtLayer, Vec<u8>> {
@@ -215,9 +217,6 @@ fn hand(e : &mut Engine, build : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>
 pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64) -> Result<i32, Vec<u8>> {
   if rows < 1i64 || e.pf.len() > 0 {
     return err<i32>(lit("prefill rows must be positive, and prefill enabled once" as *const u8, 55));
-  }
-  if e.tp_ranks > 1i64 {
-    return err<i32>(lit("prefill under tensor parallelism is not in this engine yet" as *const u8, 58));
   }
   let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn" as *const u8, 5)).unwrap_or(String::new())) {
     Result<Folder, FileError>::Ok(f) => { f }
@@ -1010,6 +1009,10 @@ fn prefill_chunk(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result
     let eps = e.eps;
     rmsnorm_rows(e, norm, x, la.input_norm, count, hidden, eps)?;
     let attended = attention(e, l, norm, inputs, start, count)?;
+    // With tensor parallelism, each rank's partial rows summed by NCCL (prefill_sum='nccl').
+    if e.tp_ranks > 1i64 {
+      e.lk.all_reduce_sum(&e.bufs, &e.stream, attended, 0i64, count * hidden)?;
+    }
     let whole = e.pf[0].buffer_rows * hidden * 4i64;
     let mut a = Args::new();
     a.p(norm, 0i64, whole);
@@ -1023,6 +1026,9 @@ fn prefill_chunk(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result
     let residual_k = e.pf[0].residual_rmsnorm;
     e.hand_args(residual_k, count as i32, 1024, &a)?;
     let ffn = feed_forward(e, l, norm, count)?;
+    if e.tp_ranks > 1i64 {
+      e.lk.all_reduce_sum(&e.bufs, &e.stream, ffn, 0i64, count * hidden)?;
+    }
     let add_k = e.k.add;
     elementwise(e, add_k, x, x_next, ffn, count * hidden)?;
   }

@@ -11,6 +11,9 @@ step from --logits-from on) and rope-py.bin (decode_inputs' table, as _device_se
 --prefill-rows R prefills the prompt's tokens before its last with prefill_chunk, in chunks of up to R (as
 ResidentSequenceModel feeds a prompt under the README serve command's prefill options), and starts the steps from its
 last token, as glm_decode --prefill-rows does.
+--ranks N runs a tensor-parallel job of N ranks as the README's server does (gpu/tp_serve.start: this process is rank 0
+on GPU 0, ranks 1..N-1 are follower processes, one-shot sums), every rank running each call. The logits written are rank
+0's vocabulary rows (logits_local), as glm_decode --rank 0 writes them.
 --time W,N then replays the last step's graph W times untimed and N times timed, as glm_decode --time does: CUDA events
 recorded on ResidentGLM's stream just before and after each graph launch, the end waited for before the next. It writes
 DIR/timing-py.txt, one replay's device time in ms a line. One GPU's step time, for diagnosis, not a served number.
@@ -66,14 +69,23 @@ def main():
     p.add_argument('--time', default=None, help='W,N: W untimed and N timed replays of the last step\'s graph')
     p.add_argument('--prefill-rows', type=int, default=0,
                    help="prefill all but the prompt's last token in chunks of up to R (prefill_chunk), then step from it")
+    p.add_argument('--ranks', type=int, default=1, help='a tensor-parallel job of N ranks (gpu/tp_serve.start)')
     args = p.parse_args()
-    from gpu.tp_serve import build_rank, load_model
+    from gpu.tp_serve import build_rank, load_model, start
     prompt = [int(t) for t in Path(args.prompt).read_text().split()]
-    model = load_model(args.checkpoint, args.layers)
     options = dict(DECODE_OPTIONS)
     if args.prefill_rows:
         options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows)
-    resident, _tp = build_rank(model, 0, 1, args.max_tokens, options=options)
+    if args.ranks > 1:
+        if args.time:
+            raise SystemExit('--time replays one rank\'s graph: a job of several ranks is timed end to end on the 8 GPUs')
+        _model, resident = start(args.checkpoint, args.ranks, args.max_tokens, one_shot=True, layers=args.layers,
+                                 options=options)
+        logits_of = lambda: resident.resident.logits_local.download()
+    else:
+        model = load_model(args.checkpoint, args.layers)
+        resident, _tp = build_rank(model, 0, 1, args.max_tokens, options=options)
+        logits_of = lambda: resident.logits.download()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     lines, logits = [], []
@@ -89,7 +101,7 @@ def main():
         chosen = resident.device_token(ticket)
         lines.append(f'{step} {given if given is not None else last} {chosen}')
         if step >= args.logits_from:
-            logits.append(resident.logits.download())
+            logits.append(logits_of())
         last = chosen
     if args.time:
         warm, n = (int(v) for v in args.time.split(','))

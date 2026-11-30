@@ -147,6 +147,45 @@ host/build/glm_decode PROXY gpu/build VX --prompt P.txt --prefill-rows 2048 --ge
 python host/decode/check_decode.py --gpu --vx VX --py PY
 ```
 
+## Several GPUs (step 4)
+
+`--rank R --ranks N` makes the engine rank R of a tensor-parallel job of N, as gpu/tp_serve.py builds a rank under
+the README's serve command (one-shot sums):
+- **Its slice of the model** (gpu/tp.py's split): q_b_proj, kv_b_proj, the MLPs' and experts' gate_proj and up_proj,
+  and lm_head by rows; o_proj and the down_projs by columns; everything else whole. A column slice uploads from the
+  shard in one strided copy (gpu_sys's `upload_rows`, cuMemcpy2D). Its heads are padded to 16 for mla_tc_at with
+  heads of zeros, as ResidentGLM pads them.
+- **The cross-rank sums**:
+  - decode: `tp_all_reduce` after the attention and after the MLP or experts. It reads every rank's part of a peer
+    buffer (gpu_sys's `PeerBuffer`, Vx's peer memory, laid out as gpu/tp.PeerSum's), from the PTX: it writes its own
+    part while reading it as one of the ranks', which a direct call's views refuse;
+  - prefill: an NCCL all-reduce of the chunk's rows at the same two places (`prefill_sum="nccl"`);
+  - the head: each rank's vocabulary rows, its (largest logit, id) pair, the pairs gathered with NCCL for
+    `decode_next`.
+
+  NCCL is std::collective's, on the engine's stream, so a graph captures it.
+- **The job**: live, the rank joins it (std::collective's `join_job`, which takes the network right) on GPU R.
+  `host/decode/ranks.sh N ...` starts the N ranks with a new `VX_NCCL_ID_FILE`, and stops them all if one fails.
+
+**No GPU:** `record_launches.py --rank R --ranks N` records ResidentGLM as rank R, its collectives and peer memory
+recording; the check compares every launch, every collective (`N op in=.. out=..`), and each rank's weight slices
+against Python's uploads.
+
+```
+python host/decode/record_launches.py --checkpoint PROXY --layers 4 --rank 3 --ranks 8 --out launches.json
+host/build/glm_decode PROXY gpu/build DRY --dry-run --rank 3 --ranks 8
+python host/decode/check_decode.py --static --trace launches.json --dry DRY --checkpoint PROXY
+```
+
+**N GPUs:** the same prompt on both engines' jobs. Every rank must choose the same tokens as Python, and rank 0's
+vocabulary rows of the logits must be bit-identical.
+
+```
+python host/decode/reference.py --checkpoint PROXY --layers 4 --prompt P.txt --prefill-rows 2048 --generate 32 --ranks 8 --out PY
+host/decode/ranks.sh 8 PROXY gpu/build VX --prompt P.txt --prefill-rows 2048 --generate 32
+python host/decode/check_decode.py --gpu --vx VX --py PY --ranks 8
+```
+
 ## Step time
 
 `--time W,N` on both engines replays the last step's graph W times untimed, then N times timed: a CUDA event recorded

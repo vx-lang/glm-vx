@@ -16,7 +16,9 @@ host/decode/record_launches.py's trace of ResidentGLM on the same checkpoint:
   tensor the kernel writes overlaps another of its tensors, as gpu_sys's Views refuses on the GPU.
 
 --gpu: host/decode/reference.py's outputs against glm_decode's on the same prompt: the same token at every step, and
-the logits of every step bit-identical.
+the logits of every step bit-identical. With --ranks N (reference.py --ranks N, host/decode/ranks.sh N): every rank's
+tokens the same as Python's, and rank 0's vocabulary rows of the logits bit-identical (rank 0's are a sum of every
+rank's partials from the first layer on).
 """
 import argparse
 import hashlib
@@ -445,6 +447,15 @@ def static(args):
 def gpu(args):
     vx, py = Path(args.vx), Path(args.py)
     failures = []
+    vocab = args.vocab // args.ranks
+    if args.ranks > 1:
+        tokens = [(vx / f'r{r}' / 'tokens-vx.txt').read_text() for r in range(args.ranks)]
+        differ = [r for r in range(args.ranks) if tokens[r] != tokens[0]]
+        if differ:
+            failures.append(f'ranks {differ}: other tokens than rank 0')
+        else:
+            print(f'ranks: the same tokens on all {args.ranks}')
+        vx = vx / 'r0'
     tv = (vx / 'tokens-vx.txt').read_text().split('\n')
     tp = (py / 'tokens-py.txt').read_text().split('\n')
     tv = [l for l in tv if l]
@@ -457,7 +468,6 @@ def gpu(args):
         print(f'tokens: the same {len(tv)} steps (position, input, chosen)')
     lv = np.frombuffer((vx / 'logits-vx.bin').read_bytes(), np.uint32)
     lp = np.frombuffer((py / 'logits-py.bin').read_bytes(), np.uint32)
-    vocab = args.vocab
     if lv.size != lp.size or lv.size % vocab:
         failures.append(f'logits: vx {lv.size} words, python {lp.size}')
     else:
@@ -495,6 +505,7 @@ def main():
     p.add_argument('--py')
     p.add_argument('--rope', help="the table glm_decode used (its rope-vx.bin, or the --rope-table it was given)")
     p.add_argument('--vocab', type=int, default=154880)
+    p.add_argument('--ranks', type=int, default=1, help='--gpu: a job of N ranks, --vx holding r0..r<N-1>')
     args = p.parse_args()
     if args.static:
         return static(args)

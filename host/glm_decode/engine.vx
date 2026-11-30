@@ -466,7 +466,7 @@ impl Engine {
   // The shape of this rank's part of the block-FP8 Linear `w` (scales `s`) under `split`, after
   // checking the two tensors and that the part starts and ends on the 128-wide scale blocks (gpu/tp's
   // _ShardedWeights.block_fp8). An Fp8 with no buffers.
-  fn fp8_part(self : &Engine, prefix : &Vec<u8>, w : i32, s : i32, split : i32) -> Result<Fp8, Vec<u8>> {
+  pub fn fp8_part(self : &Engine, prefix : &Vec<u8>, w : i32, s : i32, split : i32) -> Result<Fp8, Vec<u8>> {
     let wi = self.info(w);
     let si = self.info(s);
     if (wi.dtype != 3 && wi.dtype != 4) || wi.rank != 2 || si.dtype != 0 || si.rank != 2 {
@@ -493,8 +493,8 @@ impl Engine {
   }
 
   // The pieces of this rank's part (fp8_part) of `w` and `s`: the codes to buffer `codes` from byte
-  // `codes_at`, the scales to `scales` from `scales_at`.
-  fn fp8_part_pieces(self : &mut Engine, codes : i32, codes_at : i64, scales : i32, scales_at : i64, w : i32, s : i32,
+  // `codes_at` (none when `codes` is -1), the scales to `scales` from `scales_at`.
+  pub fn fp8_part_pieces(self : &mut Engine, codes : i32, codes_at : i64, scales : i32, scales_at : i64, w : i32, s : i32,
                      split : i32) -> Result<i32, Vec<u8>> {
     let wi = self.info(w);
     let rows = wi.d0;
@@ -506,10 +506,14 @@ impl Engine {
     let first_block = start / 128i64;
     let blocks = ceil_div(start + width, 128i64) - first_block;
     if split == 2 {
-      self.piece_rows(codes, codes_at, w, start, width, rows, cols)?;
+      if codes >= 0 {
+        self.piece_rows(codes, codes_at, w, start, width, rows, cols)?;
+      }
       self.piece_rows(scales, scales_at, s, first_block * 4i64, blocks * 4i64, ceil_div(rows, 128i64), block_cols * 4i64)?;
     } else {
-      self.piece_rows(codes, codes_at, w, start * cols, width * cols, 1i64, width * cols)?;
+      if codes >= 0 {
+        self.piece_rows(codes, codes_at, w, start * cols, width * cols, 1i64, width * cols)?;
+      }
       self.piece_rows(scales, scales_at, s, first_block * block_cols * 4i64, blocks * block_cols * 4i64, 1i64,
                       blocks * block_cols * 4i64)?;
     }
