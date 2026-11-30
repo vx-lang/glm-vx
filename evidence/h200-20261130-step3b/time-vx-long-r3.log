@@ -1,0 +1,3 @@
+glm_decode: uploaded 14882131264 weight bytes
+glm_decode: 200 graph replays from position 2120 after 20 untimed: median 1.337792 ms, fastest 1.333472, slowest 1.342688 (one GPU, for diagnosis; not a served number)
+glm_decode: 2100 steps, 312 launches

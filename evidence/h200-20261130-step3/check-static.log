@@ -1,0 +1,6 @@
+launches: the same 156 launches and 6 other events, in order
+buffers: 154 in the engine, 154 used by Python's steps
+fills: 7 first contents checked
+weights: 1642 pieces read from the shards and hashed, 13.86 GiB
+rope table: 57763 of 278528 words differ (the engine's powf, cos and sin are correctly rounded, numpy's float32 ones are not; at most 0.000244 apart), first at position 1; the step buffers are the same
+static: ok

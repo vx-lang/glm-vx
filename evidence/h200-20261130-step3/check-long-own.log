@@ -1,0 +1,3 @@
+FAILED tokens: step 49 differs (vx '49 88144 26321', python '49 88144 130194'); vx 2132 steps, python 2132
+FAILED logits: 40 of 40 steps differ, first 0 (max abs 0.00222)
+gpu: FAILED

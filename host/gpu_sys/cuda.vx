@@ -27,6 +27,10 @@ extern "C" {
   pub fn cuMemcpyHtoD_v2(destination : u64, source : *const i8, bytes : u64) -> i32;
   pub fn cuMemcpyDtoH_v2(destination : *mut i8, source : u64, bytes : u64) -> i32;
   pub fn cuMemcpyDtoDAsync_v2(destination : u64, source : u64, bytes : u64, stream : *mut i8) -> i32;
+  pub fn cuMemcpyDtoHAsync_v2(destination : *mut i8, source : u64, bytes : u64, stream : *mut i8) -> i32;
+  // Page-locked host memory, for copies from the device that a stream does without waiting.
+  pub fn cuMemAllocHost_v2(pointer : *mut *mut i8, bytes : u64) -> i32;
+  pub fn cuMemFreeHost(pointer : *mut i8) -> i32;
   // Not cuMemsetD8Async: Vx passes a u8 argument without extending it to 32 bits, which a C callee
   // built by clang reads whole (vx-lang/Vx#4348). No function here takes an argument
   // narrower than 32 bits.

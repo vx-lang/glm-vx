@@ -1,0 +1,17 @@
+start 04:27:31 vxc=vxc 0.0.6 VX_NCCL_LIB=system
+gpu build rc=0 13s
+spawn build rc=0 299s
+host build rc=0 131s :: built: host/build/glm_decode
+python short rc=0 149s :: reference: 48 steps, replays 47
+vx short (Python's table) rc=0 4s :: glm_decode: 48 steps, 138 launches
+check short (Python's table) rc=0 :: tokens: the same 48 steps (position, input, chosen) logits: 48 steps of 154880, bit-identical 
+vx short (own table) rc=0 3s :: glm_decode: 48 steps, 138 launches
+check short (own table) rc=1 :: tokens: the same 48 steps (position, input, chosen) FAILED logits: 42 of 48 steps differ, first 6 (max abs 0.00258) 
+python long rc=0 13s :: reference: 2132 steps, replays 2130
+vx long (Python's table) rc=0 6s :: glm_decode: 2132 steps, 312 launches
+check long (Python's table) rc=0 :: tokens: the same 2132 steps (position, input, chosen) logits: 40 steps of 154880, bit-identical 
+vx long (own table) rc=0 5s :: glm_decode: 2132 steps, 312 launches
+check long (own table) rc=1 :: FAILED tokens: step 49 differs (vx '49 88144 26321', python '49 88144 130194'); vx 2132 steps, python 2132 FAILED logits: 40 of 40 steps differ, first 0 (max abs 0.00222) 
+static rc=0 :: static: ok
+NVIDIA H200, 580.196.07
+JOB-DONE 04:38:44

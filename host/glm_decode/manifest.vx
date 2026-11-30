@@ -1,0 +1,329 @@
+// A gpu/spawn kernel's manifest (gpu/build/spawn/NAME.json, written by gpu/spawn/build.py): its PTX
+// entry, its parameters in order, its launch shape and its dynamic shared memory. The engine
+// launches the PTX with these, as gpu/spawn/launch.py's SpawnKernel does.
+import front::bytes;
+import front::json;
+import glm_decode::table;
+import std::string;
+import std::vec;
+
+// kind: 0 a scalar, 1 a memref, 2 arrivals (a memref of counts, zero before the first launch).
+// scalar: 0 i32, 1 f32, 2 i64.
+struct Param {
+  name : Vec<u8>,
+  kind : i32,
+  element_bytes : i64,
+  rank : i32,
+  align : i64,
+  scalar : i32,
+}
+
+// A launch size: a number, a scalar parameter's value, or an expression over the scalars.
+enum Size {
+  Fixed(i64),
+  Named(Vec<u8>),
+  Computed(Vec<u8>),
+}
+
+struct Manifest {
+  entry : Vec<u8>,
+  params : Vec<Param>,
+  grid : Vec<Size>,
+  block : Size,
+  shared_bytes : i64,
+  maxnreg : i64,
+}
+
+fn no<T>(what : Vec<u8>) -> Result<T, Vec<u8>> {
+  return Result<T, Vec<u8>>::Err(what);
+}
+
+fn member(v : &Value, key : &Vec<u8>) -> i32 {
+  match v {
+    Value::Object(members) => {
+      for i in 0..members.len() {
+        if same_bytes(&members[i].key, key) {
+          return i;
+        }
+      }
+    }
+    _ => {}
+  }
+  return -1;
+}
+
+fn get(v : &Value, key : &Vec<u8>) -> Result<&Value, Vec<u8>> {
+  let i = member(v, key);
+  match v {
+    Value::Object(members) => {
+      if i >= 0 {
+        return Result<&Value, Vec<u8>>::Ok(&members[i].value);
+      }
+    }
+    _ => {}
+  }
+  let mut what = lit("a manifest lacks " as *const u8, 17);
+  for k in 0..key.len() {
+    what.push(key[k]);
+  }
+  return no<&Value>(what);
+}
+
+fn text_of(v : &Value) -> Result<Vec<u8>, Vec<u8>> {
+  match v {
+    Value::Text(t) => {
+      let mut out = Vec<u8>::new();
+      for i in 0..t.len() {
+        out.push(t[i]);
+      }
+      return Result<Vec<u8>, Vec<u8>>::Ok(out);
+    }
+    _ => { return no<Vec<u8>>(lit("a manifest value is not text" as *const u8, 28)); }
+  }
+}
+
+fn int_of(v : &Value, input : &Vec<u8>) -> Result<i64, Vec<u8>> {
+  match v {
+    Value::Number(from, to) => {
+      match i64::parse(input, *from, *to) {
+        Result<i64, ParseNumberError>::Ok(n) => { return Result<i64, Vec<u8>>::Ok(n); }
+        Result<i64, ParseNumberError>::Err(_e) => {}
+      }
+    }
+    _ => {}
+  }
+  return no<i64>(lit("a manifest value is not an integer" as *const u8, 34));
+}
+
+fn is_text(t : &Vec<u8>, p : *const u8, n : i32) -> bool
+requires valid(p, n)
+requires initialized(p, n)
+{
+  let w = lit(p, n);
+  return same_bytes(t, &w);
+}
+
+fn element_bytes(e : &Vec<u8>) -> i64 {
+  if is_text(e, "f32" as *const u8, 3) || is_text(e, "u32" as *const u8, 3) || is_text(e, "i32" as *const u8, 3) {
+    return 4i64;
+  }
+  if is_text(e, "bf16" as *const u8, 4) || is_text(e, "f16" as *const u8, 3) || is_text(e, "u16" as *const u8, 3) {
+    return 2i64;
+  }
+  if is_text(e, "u8" as *const u8, 2) || is_text(e, "f8e4m3" as *const u8, 6) {
+    return 1i64;
+  }
+  if is_text(e, "i64" as *const u8, 3) || is_text(e, "u64" as *const u8, 3) {
+    return 8i64;
+  }
+  return 0i64;
+}
+
+fn size_of(v : &Value, input : &Vec<u8>) -> Result<Size, Vec<u8>> {
+  match v {
+    Value::Number(_from, _to) => {
+      let n = int_of(v, input)?;
+      return Result<Size, Vec<u8>>::Ok(Size::Fixed(n));
+    }
+    _ => {}
+  }
+  let p = lit("param" as *const u8, 5);
+  if member(v, &p) >= 0 {
+    let name = text_of(get(v, &p)?)?;
+    return Result<Size, Vec<u8>>::Ok(Size::Named(name));
+  }
+  let c = lit("computed" as *const u8, 8);
+  let e = text_of(get(v, &c)?)?;
+  return Result<Size, Vec<u8>>::Ok(Size::Computed(e));
+}
+
+// The manifest in `input` (a JSON file's bytes).
+pub fn parse_manifest(input : &Vec<u8>) -> Result<Manifest, Vec<u8>> {
+  let root = match parse(input) {
+    Result<Value, JsonError>::Ok(v) => { v }
+    Result<Value, JsonError>::Err(_e) => { return no<Manifest>(lit("a manifest is not JSON" as *const u8, 22)); }
+  };
+  let entry = text_of(get(&root, &lit("entry" as *const u8, 5))?)?;
+  let mut params = Vec<Param>::new();
+  match get(&root, &lit("params" as *const u8, 6))? {
+    Value::Array(items) => {
+      for i in 0..items.len() {
+        let p = &items[i];
+        let name = text_of(get(p, &lit("name" as *const u8, 4))?)?;
+        let kind_text = text_of(get(p, &lit("kind" as *const u8, 4))?)?;
+        if is_text(&kind_text, "scalar" as *const u8, 6) {
+          let t = text_of(get(p, &lit("type" as *const u8, 4))?)?;
+          let scalar = if is_text(&t, "i32" as *const u8, 3) { 0 } else if is_text(&t, "f32" as *const u8, 3) { 1 }
+                       else if is_text(&t, "i64" as *const u8, 3) { 2 } else { -1 };
+          if scalar < 0 {
+            return no<Manifest>(lit("a manifest scalar of an unknown type" as *const u8, 36));
+          }
+          params.push(Param { name : name, kind : 0, element_bytes : 0i64, rank : 0, align : 1i64, scalar : scalar });
+        } else {
+          let kind = if is_text(&kind_text, "memref" as *const u8, 6) { 1 } else if is_text(&kind_text, "arrivals" as *const u8, 8) { 2 }
+                     else { -1 };
+          if kind < 0 {
+            return no<Manifest>(lit("a manifest parameter of an unknown kind" as *const u8, 39));
+          }
+          let element = text_of(get(p, &lit("element" as *const u8, 7))?)?;
+          let bytes = element_bytes(&element);
+          if bytes == 0i64 {
+            return no<Manifest>(lit("a manifest tensor of an unknown element" as *const u8, 39));
+          }
+          let rank = int_of(get(p, &lit("rank" as *const u8, 4))?, input)?;
+          let align_key = lit("align" as *const u8, 5);
+          let align = if member(p, &align_key) >= 0 { int_of(get(p, &align_key)?, input)? } else { 1i64 };
+          params.push(Param { name : name, kind : kind, element_bytes : bytes, rank : rank as i32, align : align, scalar : -1 });
+        }
+      }
+    }
+    _ => { return no<Manifest>(lit("a manifest's params is not a list" as *const u8, 33)); }
+  }
+  let launch = get(&root, &lit("launch" as *const u8, 6))?;
+  let block = size_of(get(launch, &lit("block" as *const u8, 5))?, input)?;
+  let mut grid = Vec<Size>::new();
+  match get(launch, &lit("grid" as *const u8, 4))? {
+    Value::Array(items) => {
+      for i in 0..items.len() {
+        let s = size_of(&items[i], input)?;
+        grid.push(s);
+      }
+    }
+    _ => { return no<Manifest>(lit("a manifest's grid is not a list" as *const u8, 31)); }
+  }
+  let smem_key = lit("dynamic_shared_bytes" as *const u8, 20);
+  let shared = if member(&root, &smem_key) >= 0 { int_of(get(&root, &smem_key)?, input)? } else { 0i64 };
+  let reg_key = lit("maxnreg" as *const u8, 7);
+  let mut maxnreg = 0i64;
+  if member(&root, &reg_key) >= 0 {
+    match get(&root, &reg_key)? {
+      Value::Number(_a, _b) => { maxnreg = int_of(get(&root, &reg_key)?, input)?; }
+      _ => {}
+    }
+  }
+  return Result<Manifest, Vec<u8>>::Ok(Manifest { entry : entry, params : params, grid : grid, block : block,
+                                                  shared_bytes : shared, maxnreg : maxnreg });
+}
+
+// ---- Launch sizes, evaluated as Vx does: i32, division and remainder truncating toward zero ----
+
+struct Scan {
+  at : i32,
+}
+
+fn skip(e : &Vec<u8>, s : &mut Scan) -> void {
+  while s.at < e.len() && e[s.at] == 32u8 {
+    s.at = s.at + 1;
+  }
+}
+
+fn in_i32(v : i64) -> Result<i64, Vec<u8>> {
+  if v < -2147483648i64 || v > 2147483647i64 {
+    return no<i64>(lit("a launch size overflows i32" as *const u8, 27));
+  }
+  return Result<i64, Vec<u8>>::Ok(v);
+}
+
+fn value_of(names : &Vec<Vec<u8>>, values : &Vec<i64>, name : &Vec<u8>) -> Result<i64, Vec<u8>> {
+  for i in 0..names.len() {
+    if same_bytes(&names[i], name) {
+      return Result<i64, Vec<u8>>::Ok(values[i]);
+    }
+  }
+  let mut what = lit("a launch size names no scalar: " as *const u8, 31);
+  for k in 0..name.len() {
+    what.push(name[k]);
+  }
+  return no<i64>(what);
+}
+
+fn factor(e : &Vec<u8>, s : &mut Scan, names : &Vec<Vec<u8>>, values : &Vec<i64>, depth : i32) -> Result<i64, Vec<u8>> {
+  if depth > 32 {
+    return no<i64>(lit("a launch size nests too deep" as *const u8, 28));
+  }
+  skip(e, s);
+  if s.at >= e.len() {
+    return no<i64>(lit("a launch size ends early" as *const u8, 24));
+  }
+  let c = e[s.at];
+  if c == 40u8 {
+    s.at = s.at + 1;
+    let v = sum(e, s, names, values, depth + 1)?;
+    skip(e, s);
+    if s.at >= e.len() || e[s.at] != 41u8 {
+      return no<i64>(lit("a launch size lacks a )" as *const u8, 23));
+    }
+    s.at = s.at + 1;
+    return Result<i64, Vec<u8>>::Ok(v);
+  }
+  if c >= 48u8 && c <= 57u8 {
+    let mut v = 0i64;
+    while s.at < e.len() && e[s.at] >= 48u8 && e[s.at] <= 57u8 {
+      v = in_i32(v * 10i64 + ((e[s.at] - 48u8) as i64))?;
+      s.at = s.at + 1;
+    }
+    return Result<i64, Vec<u8>>::Ok(v);
+  }
+  let mut name = Vec<u8>::new();
+  while s.at < e.len() && ((e[s.at] >= 97u8 && e[s.at] <= 122u8) || (e[s.at] >= 65u8 && e[s.at] <= 90u8)
+                           || (e[s.at] >= 48u8 && e[s.at] <= 57u8) || e[s.at] == 95u8) {
+    name.push(e[s.at]);
+    s.at = s.at + 1;
+  }
+  if name.len() == 0 {
+    return no<i64>(lit("a launch size has an unknown character" as *const u8, 38));
+  }
+  return value_of(names, values, &name);
+}
+
+fn product(e : &Vec<u8>, s : &mut Scan, names : &Vec<Vec<u8>>, values : &Vec<i64>, depth : i32) -> Result<i64, Vec<u8>> {
+  let mut v = factor(e, s, names, values, depth)?;
+  skip(e, s);
+  while s.at < e.len() && (e[s.at] == 42u8 || e[s.at] == 47u8 || e[s.at] == 37u8) {
+    let op = e[s.at];
+    s.at = s.at + 1;
+    let r = factor(e, s, names, values, depth)?;
+    if op == 42u8 {
+      v = in_i32(v * r)?;
+    } else {
+      if r == 0i64 {
+        return no<i64>(lit("a launch size divides by zero" as *const u8, 29));
+      }
+      // i64's / and % truncate toward zero, as i32's do.
+      v = if op == 47u8 { v / r } else { v % r };
+      v = in_i32(v)?;
+    }
+    skip(e, s);
+  }
+  return Result<i64, Vec<u8>>::Ok(v);
+}
+
+fn sum(e : &Vec<u8>, s : &mut Scan, names : &Vec<Vec<u8>>, values : &Vec<i64>, depth : i32) -> Result<i64, Vec<u8>> {
+  let mut v = product(e, s, names, values, depth)?;
+  skip(e, s);
+  while s.at < e.len() && (e[s.at] == 43u8 || e[s.at] == 45u8) {
+    let op = e[s.at];
+    s.at = s.at + 1;
+    let r = product(e, s, names, values, depth)?;
+    v = in_i32(if op == 43u8 { v + r } else { v - r })?;
+    skip(e, s);
+  }
+  return Result<i64, Vec<u8>>::Ok(v);
+}
+
+// The value of a launch size, given each scalar parameter's name and value.
+pub fn evaluate(size : &Size, names : &Vec<Vec<u8>>, values : &Vec<i64>) -> Result<i64, Vec<u8>> {
+  match size {
+    Size::Fixed(n) => { return Result<i64, Vec<u8>>::Ok(*n); }
+    Size::Named(name) => { return value_of(names, values, name); }
+    Size::Computed(e) => {
+      let mut s = Scan { at : 0 };
+      let v = sum(e, &mut s, names, values, 0)?;
+      skip(e, &mut s);
+      if s.at != e.len() {
+        return no<i64>(lit("a launch size has bytes after its end" as *const u8, 37));
+      }
+      return Result<i64, Vec<u8>>::Ok(v);
+    }
+  }
+}

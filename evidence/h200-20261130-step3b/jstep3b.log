@@ -1,0 +1,39 @@
+start 06:01:10 vxc=vxc 0.0.6
+gpu/build: repo-step3's (gpu/ the same)
+host build rc=0 270s :: built: host/build/glm_decode
+vx short rc=0 148s :: glm_decode: 48 steps, 138 launches
+check short rc=0 :: tokens: the same 48 steps (position, input, chosen) logits: 48 steps of 154880, bit-identical 
+vx long rc=0 5s :: glm_decode: 2132 steps, 312 launches
+check long rc=0 :: tokens: the same 2132 steps (position, input, chosen) logits: 40 steps of 154880, bit-identical 
+static rc=0 :: direct calls: 8 kernels, each with build.py's floating-point arithmetic in order and no .maxnreg; 0 the same PTX, 1 the same sm_90 machine code (ptxas) direct calls: 38 launches, none with a written tensor overlapping another of its tensors static: ok 
+time py short round 1 rc=0 10s :: reference: 200 graph replays from position 36 after 20 untimed: median 1.2112319469451904 ms, fastest 1.1995840072631836, slowest 1.2174079418182373 (one GPU, for diagnosis; not a served number)
+time vx short round 1 rc=0 3s :: glm_decode: 200 graph replays from position 36 after 20 untimed: median 1.204448 ms, fastest 1.192544, slowest 1.208736 (one GPU, for diagnosis; not a served number)
+time py long round 1 rc=0 13s :: reference: 200 graph replays from position 2120 after 20 untimed: median 1.3419519662857056 ms, fastest 1.3352320194244385, slowest 1.3484480381011963 (one GPU, for diagnosis; not a served number)
+time vx long round 1 rc=0 5s :: glm_decode: 200 graph replays from position 2120 after 20 untimed: median 1.337632 ms, fastest 1.332832, slowest 1.342944 (one GPU, for diagnosis; not a served number)
+time vx short round 2 rc=0 3s :: glm_decode: 200 graph replays from position 36 after 20 untimed: median 1.204928 ms, fastest 1.191488, slowest 1.210944 (one GPU, for diagnosis; not a served number)
+time py short round 2 rc=0 10s :: reference: 200 graph replays from position 36 after 20 untimed: median 1.2114559412002563 ms, fastest 1.1984000205993652, slowest 1.2175040245056152 (one GPU, for diagnosis; not a served number)
+time vx long round 2 rc=0 6s :: glm_decode: 200 graph replays from position 2120 after 20 untimed: median 1.337888 ms, fastest 1.332384, slowest 1.341824 (one GPU, for diagnosis; not a served number)
+time py long round 2 rc=0 13s :: reference: 200 graph replays from position 2120 after 20 untimed: median 1.3413439989089966 ms, fastest 1.3366719484329224, slowest 1.3510719537734985 (one GPU, for diagnosis; not a served number)
+time py short round 3 rc=0 10s :: reference: 200 graph replays from position 36 after 20 untimed: median 1.2111999988555908 ms, fastest 1.2000960111618042, slowest 1.2174079418182373 (one GPU, for diagnosis; not a served number)
+time vx short round 3 rc=0 3s :: glm_decode: 200 graph replays from position 36 after 20 untimed: median 1.20464 ms, fastest 1.192416, slowest 1.209408 (one GPU, for diagnosis; not a served number)
+time py long round 3 rc=0 12s :: reference: 200 graph replays from position 2120 after 20 untimed: median 1.3412480354309082 ms, fastest 1.3364800214767456, slowest 1.3466559648513794 (one GPU, for diagnosis; not a served number)
+time vx long round 3 rc=0 6s :: glm_decode: 200 graph replays from position 2120 after 20 untimed: median 1.337792 ms, fastest 1.333472, slowest 1.342688 (one GPU, for diagnosis; not a served number)
+step time (ms, one decode step = one graph replay; one GPU, for diagnosis, not a served number):
+  short py round 1: median 1.2112, fastest 1.1996, slowest 1.2174 (200 replays)
+  short py round 2: median 1.2115, fastest 1.1984, slowest 1.2175 (200 replays)
+  short py round 3: median 1.2112, fastest 1.2001, slowest 1.2174 (200 replays)
+  short py: median of the round medians 1.2112
+  short vx round 1: median 1.2044, fastest 1.1925, slowest 1.2087 (200 replays)
+  short vx round 2: median 1.2049, fastest 1.1915, slowest 1.2109 (200 replays)
+  short vx round 3: median 1.2046, fastest 1.1924, slowest 1.2094 (200 replays)
+  short vx: median of the round medians 1.2046
+  long  py round 1: median 1.3420, fastest 1.3352, slowest 1.3484 (200 replays)
+  long  py round 2: median 1.3413, fastest 1.3367, slowest 1.3511 (200 replays)
+  long  py round 3: median 1.3412, fastest 1.3365, slowest 1.3467 (200 replays)
+  long  py: median of the round medians 1.3413
+  long  vx round 1: median 1.3376, fastest 1.3328, slowest 1.3429 (200 replays)
+  long  vx round 2: median 1.3379, fastest 1.3324, slowest 1.3418 (200 replays)
+  long  vx round 3: median 1.3378, fastest 1.3335, slowest 1.3427 (200 replays)
+  long  vx: median of the round medians 1.3378
+NVIDIA H200, 580.196.07, 1980 MHz, 1980 MHz
+JOB-DONE 06:10:39

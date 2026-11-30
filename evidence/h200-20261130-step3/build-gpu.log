@@ -1,0 +1,309 @@
+{
+  "entries": [
+    "glm_vx_gpu_matvec_heads",
+    "glm_vx_gpu_rope_strided",
+    "glm_vx_gpu_layernorm",
+    "glm_vx_gpu_scaled_add",
+    "glm_vx_gpu_scale",
+    "glm_vx_gpu_index_key_at",
+    "glm_vx_gpu_rmsnorm_pair",
+    "glm_vx_gpu_residual_rmsnorm8",
+    "glm_vx_gpu_store_row",
+    "glm_vx_gpu_copy",
+    "glm_vx_gpu_add",
+    "glm_vx_gpu_softmax_rows",
+    "glm_vx_gpu_softmax",
+    "glm_vx_gpu_rmsnorm_rows",
+    "glm_vx_gpu_rmsnorm",
+    "glm_vx_gpu_router",
+    "glm_vx_gpu_mla_merge_at",
+    "glm_vx_gpu_mla_merge",
+    "glm_vx_gpu_mla_partial_at",
+    "glm_vx_gpu_mla_partial",
+    "glm_vx_gpu_index_scores_at",
+    "glm_vx_gpu_index_scores",
+    "glm_vx_gpu_matvec",
+    "glm_vx_gpu_rope_glm",
+    "glm_vx_gpu_swiglu",
+    "glm_vx_gpu_residual_rmsnorm"
+  ],
+  "hardware_index_registers": [
+    "%ctaid.x",
+    "%nctaid.x",
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": false,
+  "tf32_rna_conversion": false,
+  "warp_shuffle": true,
+  "block_barrier": true,
+  "shared_memory": true,
+  "device_exp2": true,
+  "device_sqrt": true,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "e3b79915fb013dbc7aae00882649b781f72e88e88cbab69f521b62656f6d4494",
+  "ptx_sha256": "96de6aab31ed1ee905eec4272c60f5989a48d26c486279ad0c54a2c54f8d46ed",
+  "shared_floats": 256,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}
+{
+  "entries": [
+    "glm_vx_gpu_fp8_matvec"
+  ],
+  "hardware_index_registers": [
+    "%ctaid.x",
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": false,
+  "tf32_rna_conversion": false,
+  "warp_shuffle": true,
+  "block_barrier": false,
+  "shared_memory": false,
+  "device_exp2": false,
+  "device_sqrt": false,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "bd034e14befe8ffa167bffe8352dc40d746ffc9a6d8946957f91426e8abef1f0",
+  "ptx_sha256": "dbc37818dcf26aeabb44b8b9c7dfaadb85e3ba89f6803e3293ca5ddd03c745e2",
+  "shared_floats": 256,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}
+{
+  "entries": [
+    "glm_vx_gpu_gemm_f32",
+    "glm_vx_gpu_gemm_tf32"
+  ],
+  "hardware_index_registers": [
+    "%ctaid.x",
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": true,
+  "tf32_rna_conversion": true,
+  "warp_shuffle": false,
+  "block_barrier": true,
+  "shared_memory": true,
+  "device_exp2": false,
+  "device_sqrt": false,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "2fd2ea00043831d4c72d4ee4be56ba9a7f4046dc7e8fdd3abeb4f8a0e52465f4",
+  "ptx_sha256": "9140764ec734ad6cac20f9ea35b12f50844ebdd2daca222e6b382062b6632e56",
+  "shared_floats": 320,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}
+{
+  "entries": [
+    "glm_vx_gpu_int4_matmul",
+    "glm_vx_gpu_int4_matvec"
+  ],
+  "hardware_index_registers": [
+    "%ctaid.x",
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": false,
+  "tf32_rna_conversion": false,
+  "warp_shuffle": true,
+  "block_barrier": false,
+  "shared_memory": false,
+  "device_exp2": false,
+  "device_sqrt": false,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "03a183b5330f445427ba3a1b1f40951e75d5f54847ffdeb45d4a952fd6d6f891",
+  "ptx_sha256": "559e376f315adc3afcc0845973643d249dae6565a161e67905318103d314f4d9",
+  "shared_floats": 256,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}
+{
+  "entries": [
+    "glm_vx_gpu_fp8_matmul"
+  ],
+  "hardware_index_registers": [
+    "%ctaid.x",
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": false,
+  "tf32_rna_conversion": false,
+  "warp_shuffle": true,
+  "block_barrier": false,
+  "shared_memory": false,
+  "device_exp2": false,
+  "device_sqrt": false,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "4829e0ae8927594aa3ee5d11e8e73e3b7f9bda9575bf0a19e32c63b38d970fea",
+  "ptx_sha256": "699ba71bf27f165e35e73773c621a775f3c474cb7c121fc3b1fa628ea964ec74",
+  "shared_floats": 256,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}
+{
+  "entries": [
+    "glm_vx_gpu_bf16_matmul",
+    "glm_vx_gpu_bf16_matvec"
+  ],
+  "hardware_index_registers": [
+    "%ctaid.x",
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": false,
+  "tf32_rna_conversion": false,
+  "warp_shuffle": true,
+  "block_barrier": false,
+  "shared_memory": false,
+  "device_exp2": false,
+  "device_sqrt": false,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "9caa3a711e7d58e422d79e7b8f4a51543ca69b2e422d0610034acd64f62043a0",
+  "ptx_sha256": "12aea660b5d8cffd4efa99c22a56231f73363e94872d1ae5dbef5cdc42c57516",
+  "shared_floats": 256,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}
+{
+  "entries": [
+    "glm_vx_gpu_topk_stable_long_at",
+    "glm_vx_gpu_topk_stable_at",
+    "glm_vx_gpu_topk_stable"
+  ],
+  "hardware_index_registers": [
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": false,
+  "tf32_rna_conversion": false,
+  "warp_shuffle": false,
+  "block_barrier": true,
+  "shared_memory": false,
+  "device_exp2": false,
+  "device_sqrt": false,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "744e050899ec87e77fcd257e558be7642189ca60cdf9f998c9b96261d837830d",
+  "ptx_sha256": "bff46068970bfb4a8348c85fcc8fcc17f717df840e5dc2bf5c710072c9f38a60",
+  "shared_floats": 256,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}
+{
+  "entries": [
+    "glm_vx_gpu_fp8_quant_groups"
+  ],
+  "hardware_index_registers": [
+    "%ctaid.x",
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": false,
+  "tf32_rna_conversion": false,
+  "warp_shuffle": true,
+  "block_barrier": false,
+  "shared_memory": false,
+  "device_exp2": false,
+  "device_sqrt": false,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "6fbdfce1add74257ae26af860c0c81b945351f7d03dcfff2cd30c76d49303bfe",
+  "ptx_sha256": "a124e11e8e73803a831ec4e0d853552dadc3e8a6fb80f940f8d6a528070188ba",
+  "shared_floats": 256,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}
+{
+  "entries": [
+    "glm_vx_gpu_matvec_rows"
+  ],
+  "hardware_index_registers": [
+    "%ctaid.x",
+    "%ntid.x",
+    "%tid.x"
+  ],
+  "tensor_core_mma": false,
+  "tf32_rna_conversion": false,
+  "warp_shuffle": true,
+  "block_barrier": true,
+  "shared_memory": true,
+  "device_exp2": false,
+  "device_sqrt": false,
+  "schema": "glm-vx-ptx-v1",
+  "arch": "sm_80",
+  "ptx_version": "7.6",
+  "source_sha256": "8b7b646cf7ffc496bd7dc0fbcebf011a24f7ce8d78a1211c8274832d90a7f047",
+  "ptx_sha256": "9d1708a22872d44b165bf1a0b83ed1ca9d67401e890810a77265560df2401cd6",
+  "shared_floats": 8192,
+  "gpu_execution_validated": false,
+  "tools": {
+    "vxc": "vxc 0.0.6",
+    "mlir-translate": "Ubuntu LLVM version 22.1.8",
+    "opt": "Ubuntu LLVM version 22.1.8",
+    "llc": "Ubuntu LLVM version 22.1.8"
+  },
+  "assembly_validated": false
+}

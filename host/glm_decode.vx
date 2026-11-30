@@ -1,0 +1,11 @@
+// glm_decode (#71, step 3): one GPU's GLM decode step with no Python. `main` only hands the rights
+// out: the engine (host/glm_decode, built with --no-trusted-code) gets a Folder for the model, one
+// for gpu/build, and the right to write its outputs.
+import glm_decode::main;
+import std::root;
+import std::string;
+import std::vec;
+
+fn main(root : Root, args : Vec<String>) -> i32 {
+  return run(&root.files, &args);
+}
