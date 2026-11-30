@@ -461,6 +461,32 @@ impl DeviceMemory {
                    "cuMemcpyHtoD_v2" as *const i8);
   }
 
+  /// Copy `rows` rows of `row_bytes` bytes of a mapped file, the first from its byte `from` and each
+  /// `stride` bytes after the one before, to byte `at` of this memory, back to back: a column slice
+  /// of a row-major matrix, in one cuMemcpy2D. Both ranges must fit.
+  pub fn upload_rows(self : &mut DeviceMemory, at : u64, file : &Mapping, from : i64, row_bytes : i64, rows : i64,
+                     stride : i64) -> Result<i32, CuError> {
+    if from < 0i64 || row_bytes < 0i64 || rows < 0i64 || stride < row_bytes {
+      return Result<i32, CuError>::Err(refused("gpu_sys: rows of a negative size, or closer than their width" as *const i8));
+    }
+    if rows == 0i64 || row_bytes == 0i64 {
+      return ok();
+    }
+    if from > file.len() || row_bytes > file.len() - from || rows - 1i64 > (file.len() - from - row_bytes) / stride {
+      return Result<i32, CuError>::Err(refused("gpu_sys: a range past the end of the file" as *const i8));
+    }
+    if at > self.bytes || rows as u64 > (self.bytes - at) / (row_bytes as u64) {
+      return Result<i32, CuError>::Err(refused("gpu_sys: upload past the end of the memory" as *const i8));
+    }
+    let source = offset(file.as_ptr(), from);
+    let copy = Memcpy2D { src_x_bytes : 0u64, src_y : 0u64, src_type : 1u64, src_host : source as *const i8,
+                          src_device : 0u64, src_array : null_mut<i8>(), src_pitch : stride as u64, dst_x_bytes : 0u64,
+                          dst_y : 0u64, dst_type : 2u64, dst_host : null_mut<i8>(), dst_device : self.pointer + at,
+                          dst_array : null_mut<i8>(), dst_pitch : row_bytes as u64, width_bytes : row_bytes as u64,
+                          height : rows as u64 };
+    return checked(unsafe { cuMemcpy2D_v2(&copy) }, "cuMemcpy2D_v2" as *const i8);
+  }
+
   /// A copy of the `bytes` bytes from byte `offset`.
   pub fn download_range(self : &DeviceMemory, offset : u64, bytes : u64) -> Result<Vec<u8>, CuError> {
     if offset > self.bytes || bytes > self.bytes - offset {
@@ -1017,10 +1043,27 @@ impl KernelArgs {
   /// declares its loads (the manifest's `align`).
   pub fn view(self : &mut KernelArgs, memory : &DeviceMemory, offset : i64, element_bytes : i64, dims : &Vec<i64>,
               align : i64) -> Result<i32, CuError> {
+    return self.descriptor(memory.pointer, memory.bytes, memory.state, offset, element_bytes, dims, align);
+  }
+
+  /// `view`, of rank `rank`'s part of the peer buffer `peers` (this rank's own, or another's over
+  /// NVLink): a kernel that sums the ranks' parts reads every rank's part, and synchronizes with
+  /// the other ranks through flags in them (gpu/spawn/tp_all_reduce).
+  pub fn peer_view(self : &mut KernelArgs, peers : &PeerBuffer, rank : i32, offset : i64, element_bytes : i64,
+                   dims : &Vec<i64>, align : i64) -> Result<i32, CuError> {
+    if rank < 0 || rank >= peers.parts.len() {
+      return Result<i32, CuError>::Err(refused("gpu_sys: a rank the peer buffer's job does not have" as *const i8));
+    }
+    return self.descriptor(peers.parts[rank], peers.bytes, peers.state, offset, element_bytes, dims, align);
+  }
+
+  // The memref descriptor of a view of the `room` bytes at `base` (of the memory with `state`).
+  fn descriptor(self : &mut KernelArgs, base : u64, bytes : u64, state : *mut GpuState, offset : i64, element_bytes : i64,
+                dims : &Vec<i64>, align : i64) -> Result<i32, CuError> {
     if element_bytes <= 0i64 || offset < 0i64 || dims.len() < 1 || dims.len() > 4 || align < 1i64 {
       return Result<i32, CuError>::Err(refused("gpu_sys: a tensor view with a bad shape" as *const i8));
     }
-    let room = memory.bytes as i64;
+    let room = bytes as i64;
     if offset > room {
       return Result<i32, CuError>::Err(refused("gpu_sys: tensor larger than its memory" as *const i8));
     }
@@ -1034,7 +1077,7 @@ impl KernelArgs {
     if span > room - offset {
       return Result<i32, CuError>::Err(refused("gpu_sys: tensor larger than its memory" as *const i8));
     }
-    let address = memory.pointer + offset as u64;
+    let address = base + offset as u64;
     if address % (align as u64) != 0u64 {
       return Result<i32, CuError>::Err(refused("gpu_sys: a tensor view off the alignment its kernel loads with" as *const i8));
     }
@@ -1051,7 +1094,7 @@ impl KernelArgs {
       }
       self.words.push(stride as u64);
     }
-    self.states.push(memory.state);
+    self.states.push(state);
     return ok();
   }
 

@@ -331,6 +331,54 @@ def record_libraries(recorder):
     gpu.runtime.encode_tensor_map_2d = encode
 
 
+class _Buffer:
+    """A DeviceBuffer on the recorder (context.allocate, or another rank's memory as gpu.runtime.PeerBuffer maps it):
+    one allocation of nbytes."""
+
+    def __init__(self, recorder, nbytes):
+        self.recorder, self.nbytes = recorder, int(nbytes)
+        self.allocation = Allocation(recorder, self.nbytes, 'uint8', (self.nbytes,))
+        recorder.log('alloc', alloc=self.allocation.id, shape=[self.nbytes], dtype='uint8', nbytes=self.nbytes)
+
+    def upload(self, data):
+        Tensor(self.recorder, self.allocation, (self.nbytes,), 'uint8').upload(data)
+
+    def ipc_handle(self):
+        return bytes(64)
+
+    def close(self):
+        pass
+
+
+class Collective:
+    """gpu.collective.Collective of rank `rank` of `ranks`: each call logged with its tensors, nothing moved."""
+
+    def __init__(self, recorder, rank, ranks):
+        self.recorder, self.rank, self.ranks = recorder, rank, ranks
+
+    def all_gather(self, tensor, out, *, stream):
+        self.recorder.log('collective', op='all_gather', input=tensor.describe(), output=out.describe())
+        return out
+
+    def all_reduce_sum(self, tensor, *, stream, out=None):
+        out = tensor if out is None else out
+        self.recorder.log('collective', op='all_reduce_sum', input=tensor.describe(), output=out.describe())
+        return out
+
+    def finish(self):
+        pass
+
+
+def record_peers(recorder):
+    """gpu/tp.PeerSum on the recorder: its own allocation (context.allocate) and the other ranks' (PeerBuffer) are
+    allocations, and its views (DeviceTensor) the recorder's tensors."""
+    import gpu.runtime
+    recorder.allocate = lambda nbytes: _Buffer(recorder, nbytes)
+    gpu.runtime.PeerBuffer = lambda context, handle, nbytes: _Buffer(recorder, nbytes)
+    gpu.runtime.DeviceTensor = lambda buffer, shape, dtype='float32', offset=0: Tensor(
+        recorder, buffer.allocation, shape, dtype, offset)
+
+
 def name_allocations(resident, recorder):
     """Each allocation's name: the ResidentGLM attribute (or _weights / _device key) that holds its root."""
     names = {}
@@ -353,9 +401,13 @@ def name_allocations(resident, recorder):
     for key, value in (resident._device or {}).items():
         visit(value, 'device.' + key)
     for key, value in vars(resident).items():
-        if key in ('_weights', '_device', 'model', 'config', 'ctx', '_grouped'):
+        if key in ('_weights', '_device', 'model', 'config', 'ctx', '_grouped', '_tp_peers'):
             continue
         visit(value, key)
+    peers = getattr(resident, '_tp_peers', None)  # gpu/tp.PeerSum: each rank's allocation by its data view
+    if peers is not None:
+        for key, value in vars(peers).items():
+            visit(value, f'_tp_peers.{key}')
     grouped = getattr(resident, '_grouped', None)  # gpu/fp8_gemm.py's FP8GroupedGEMM: named by what it was made for
     if grouped is not None:
         named = lambda pointer: names.get(_address(pointer)[0], 'unnamed')
@@ -379,6 +431,9 @@ def main():
                                     'but the last token, in chunks of --prefill-rows, as ResidentSequenceModel feeds '
                                     'them), then a device_step of the last token and one from the token it chose')
     p.add_argument('--prefill-rows', type=int, default=PREFILL_OPTIONS['prefill_rows'])
+    p.add_argument('--rank', type=int, default=0, help='with --ranks: this rank of a tensor-parallel job')
+    p.add_argument('--ranks', type=int, default=1,
+                   help="the job's ranks, as gpu/tp_serve.build_rank makes them (the README's one-shot sums)")
     p.add_argument('--out', required=True)
     args = p.parse_args()
     from gpu.resident import ResidentGLM
@@ -391,7 +446,12 @@ def main():
         record_libraries(ctx)
     else:
         ctx = Recorder()
-    resident = ResidentGLM(model, ctx=ctx, max_tokens=args.max_tokens, tp=None, **options)
+    tp = None
+    if args.ranks > 1:
+        from gpu.tp import TensorParallel
+        record_peers(ctx)
+        tp = TensorParallel(args.rank, args.ranks, Collective(ctx, args.rank, args.ranks), one_shot=True)
+    resident = ResidentGLM(model, ctx=ctx, max_tokens=args.max_tokens, tp=tp, **options)
     if args.prompt:
         prompt = [int(t) for t in Path(args.prompt).read_text().split()]
         if len(prompt) < 2:
@@ -416,7 +476,8 @@ def main():
             ctx.log('step_end', position=position)
     name_allocations(resident, ctx)
     out = {
-        'options': options, 'max_tokens': args.max_tokens, 'layers': args.layers,
+        'options': options, 'max_tokens': args.max_tokens, 'layers': args.layers, 'rank': args.rank,
+        'ranks': args.ranks,
         'allocations': [{'id': a.id, 'name': a.name, 'nbytes': a.nbytes, 'dtype': a.dtype, 'shape': list(a.shape),
                          'uploads': a.uploads} for a in ctx.allocations],
         'events': ctx.events,
@@ -437,6 +498,12 @@ def main():
             matmuls[key] = matmuls.get(key, 0) + 1
     for (kind, m, n, k), count in sorted(matmuls.items()):
         print(f'  cuBLASLt {kind} m={m} n={n} k={k}: {count}')
+    collectives = {}
+    for e in ctx.events:
+        if e['event'] == 'collective':
+            collectives[e['op']] = collectives.get(e['op'], 0) + 1
+    for op, count in sorted(collectives.items()):
+        print(f'  collective {op}: {count}')
     maps = sum(e['event'] == 'tensor_map' for e in ctx.events)
     if maps:
         print(f'  tensor maps: {maps}')

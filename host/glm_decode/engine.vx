@@ -15,12 +15,15 @@ import glm_decode::manifest;
 import glm_decode::table;
 import gpu_sys::gpu;
 import reader::model;
+import std::collective;
 import std::fs;
+import std::net;
 import std::string;
 import std::vec;
 
-// A range of a shard to upload: `bytes` bytes from byte `from` of shard `shard`'s file, to byte `at`
-// of buffer `buf`; `widen`: BF16 values, uploaded as f32.
+// A range of a shard to upload: `rows` runs of `bytes` bytes, the first from byte `from` of shard
+// `shard`'s file and each `stride` bytes after the one before (a column slice; one run: a range),
+// back to back to byte `at` of buffer `buf`; `widen`: BF16 values, uploaded as f32.
 struct Piece {
   buf : i32,
   at : i64,
@@ -28,6 +31,8 @@ struct Piece {
   from : i64,
   bytes : i64,
   widen : bool,
+  rows : i64,
+  stride : i64,
 }
 
 // A buffer's first contents, uploaded once.
@@ -120,6 +125,7 @@ struct Kernels {
   rope : i32,
   scale : i32,
   add : i32,
+  tp_sum : i32,
 }
 
 struct Engine {
@@ -207,6 +213,19 @@ struct Engine {
   warmed : Vec<i32>,
   // Prefill (glm_decode/prefill.vx's enable_prefill), when on.
   pf : Vec<Prefill>,
+  // Tensor parallelism (gpu/tp.py): this rank of `tp_ranks`, on its slice of the model. `heads`,
+  // `moe_inter` and `dense_inter` are the rank's; mla_tc_at runs `mla_heads` (heads padded to 16).
+  tp_rank : i64,
+  tp_ranks : i64,
+  mla_heads : i64,
+  logits_local : i32,
+  greedy_pairs : i32,
+  // The one-shot sum's memory (gpu/tp.PeerSum, after `join`): the first part's handle (rank r's is
+  // that plus r), the byte its flags start at, its blocks, and this rank's call counts.
+  peer_first : i32,
+  flags_at : i64,
+  sum_blocks : i64,
+  epochs : i32,
 }
 
 pub fn err<T>(what : Vec<u8>) -> Result<T, Vec<u8>> {
@@ -258,6 +277,70 @@ requires initialized(p, n)
   push_text(&mut out, base);
   push_text(&mut out, &tail);
   return out;
+}
+
+fn ends_with(t : &Vec<u8>, p : *const u8, n : i32) -> bool
+requires valid(p, n)
+requires initialized(p, n)
+{
+  let tail = lit(p, n);
+  if tail.len() > t.len() {
+    return false;
+  }
+  let at = t.len() - tail.len();
+  for i in 0..tail.len() {
+    if t[at + i] != tail[i] {
+      return false;
+    }
+  }
+  return true;
+}
+
+fn holds(t : &Vec<u8>, p : *const u8, n : i32) -> bool
+requires valid(p, n)
+requires initialized(p, n)
+{
+  let part = lit(p, n);
+  if part.len() > t.len() {
+    return false;
+  }
+  for at in 0..(t.len() - part.len() + 1) {
+    let mut same = true;
+    for i in 0..part.len() {
+      if t[at + i] != part[i] {
+        same = false;
+      }
+    }
+    if same {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// How tensor parallelism splits the Linear `prefix` (gpu/tp.py's `split`): 1 by rows (q_b_proj,
+/// kv_b_proj, the MLPs' and experts' gate_proj and up_proj, lm_head), 2 by columns (o_proj, the
+/// down_projs), 0 not at all (replicated).
+pub fn split_of(prefix : &Vec<u8>) -> i32 {
+  if ends_with(prefix, ".self_attn.q_b_proj" as *const u8, 19) || ends_with(prefix, ".self_attn.kv_b_proj" as *const u8, 20) {
+    return 1;
+  }
+  if ends_with(prefix, ".self_attn.o_proj" as *const u8, 17) {
+    return 2;
+  }
+  if holds(prefix, ".mlp." as *const u8, 5) {
+    if ends_with(prefix, ".gate_proj" as *const u8, 10) || ends_with(prefix, ".up_proj" as *const u8, 8) {
+      return 1;
+    }
+    if ends_with(prefix, ".down_proj" as *const u8, 10) {
+      return 2;
+    }
+  }
+  let head = lit("lm_head" as *const u8, 7);
+  if same_bytes(prefix, &head) {
+    return 1;
+  }
+  return 0;
 }
 
 fn no_fp8() -> Fp8 {
@@ -345,14 +428,45 @@ impl Engine {
     let shard = self.table.tensors[t].shard;
     let start = self.table.shards[shard].data_start + self.table.tensors[t].start;
     let bytes = self.table.tensors[t].end - self.table.tensors[t].start;
-    self.pieces.push(Piece { buf : buf, at : at, shard : shard, from : start, bytes : bytes, widen : widen });
+    self.pieces.push(Piece { buf : buf, at : at, shard : shard, from : start, bytes : bytes, widen : widen, rows : 1i64,
+                             stride : bytes });
   }
 
-  // A block-FP8 Linear `prefix`: its codes (`prefix.weight`) and scales (`.weight_scale_inv`) as stored,
-  // in buffers named `codes_key` and `scales_key`.
-  pub fn fp8(self : &mut Engine, prefix : &Vec<u8>, codes_key : Vec<u8>, scales_key : Vec<u8>) -> Result<Fp8, Vec<u8>> {
-    let w = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
-    let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
+  /// `rows` runs of `row_bytes` bytes of tensor `t`, the first from its byte `skip` and each `stride`
+  /// bytes after the one before, back to back to byte `at` of buffer `buf`.
+  pub fn piece_rows(self : &mut Engine, buf : i32, at : i64, t : i32, skip : i64, row_bytes : i64, rows : i64,
+                    stride : i64) -> Result<i32, Vec<u8>> {
+    let shard = self.table.tensors[t].shard;
+    let bytes = self.table.tensors[t].end - self.table.tensors[t].start;
+    if skip < 0i64 || row_bytes < 0i64 || rows < 1i64 || stride < row_bytes || skip + (rows - 1i64) * stride + row_bytes > bytes {
+      return err<i32>(lit("a slice past the end of its tensor" as *const u8, 34));
+    }
+    let start = self.table.shards[shard].data_start + self.table.tensors[t].start + skip;
+    self.pieces.push(Piece { buf : buf, at : at, shard : shard, from : start, bytes : row_bytes, widen : false, rows : rows,
+                             stride : stride });
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  // This rank's part of `along` rows or columns under `split` (gpu/tp.ShardedModel.part): its first,
+  // and its count; all of them when `split` is 0.
+  fn part_start(self : &Engine, along : i64, split : i32) -> i64 {
+    if split == 0 {
+      return 0i64;
+    }
+    return self.tp_rank * (along / self.tp_ranks);
+  }
+
+  fn part_width(self : &Engine, along : i64, split : i32) -> i64 {
+    if split == 0 {
+      return along;
+    }
+    return along / self.tp_ranks;
+  }
+
+  // The shape of this rank's part of the block-FP8 Linear `w` (scales `s`) under `split`, after
+  // checking the two tensors and that the part starts and ends on the 128-wide scale blocks (gpu/tp's
+  // _ShardedWeights.block_fp8). An Fp8 with no buffers.
+  fn fp8_part(self : &Engine, prefix : &Vec<u8>, w : i32, s : i32, split : i32) -> Result<Fp8, Vec<u8>> {
     let wi = self.info(w);
     let si = self.info(s);
     if (wi.dtype != 3 && wi.dtype != 4) || wi.rank != 2 || si.dtype != 0 || si.rank != 2 {
@@ -365,13 +479,54 @@ impl Engine {
     if si.d0 != ceil_div(rows, 128i64) || si.d1 != ceil_div(cols, 128i64) {
       return err<Fp8>(lit("FP8 scales of the wrong shape" as *const u8, 29));
     }
-    let code_bytes = wi.bytes;
-    let scale_bytes = si.bytes;
-    let codes = self.buf(codes_key, code_bytes)?;
-    let scales = self.buf(scales_key, scale_bytes)?;
-    self.piece(codes, 0i64, w, false);
-    self.piece(scales, 0i64, s, false);
-    return Result<Fp8, Vec<u8>>::Ok(Fp8 { codes : codes, scales : scales, rows : rows, cols : cols });
+    let along = if split == 2 { cols } else { rows };
+    let width = self.part_width(along, split);
+    let start = self.part_start(along, split);
+    if (split != 0 && width * self.tp_ranks != along) || start % 128i64 != 0i64
+       || ((start + width) % 128i64 != 0i64 && start + width != along) {
+      let mut what = lit("not split over the ranks on its 128-wide FP8 scale blocks: " as *const u8, 59);
+      push_text(&mut what, prefix);
+      return err<Fp8>(what);
+    }
+    return Result<Fp8, Vec<u8>>::Ok(Fp8 { codes : -1, scales : -1, rows : if split == 2 { rows } else { width },
+                                          cols : if split == 2 { width } else { cols } });
+  }
+
+  // The pieces of this rank's part (fp8_part) of `w` and `s`: the codes to buffer `codes` from byte
+  // `codes_at`, the scales to `scales` from `scales_at`.
+  fn fp8_part_pieces(self : &mut Engine, codes : i32, codes_at : i64, scales : i32, scales_at : i64, w : i32, s : i32,
+                     split : i32) -> Result<i32, Vec<u8>> {
+    let wi = self.info(w);
+    let rows = wi.d0;
+    let cols = wi.d1;
+    let block_cols = ceil_div(cols, 128i64);
+    let along = if split == 2 { cols } else { rows };
+    let width = self.part_width(along, split);
+    let start = self.part_start(along, split);
+    let first_block = start / 128i64;
+    let blocks = ceil_div(start + width, 128i64) - first_block;
+    if split == 2 {
+      self.piece_rows(codes, codes_at, w, start, width, rows, cols)?;
+      self.piece_rows(scales, scales_at, s, first_block * 4i64, blocks * 4i64, ceil_div(rows, 128i64), block_cols * 4i64)?;
+    } else {
+      self.piece_rows(codes, codes_at, w, start * cols, width * cols, 1i64, width * cols)?;
+      self.piece_rows(scales, scales_at, s, first_block * block_cols * 4i64, blocks * block_cols * 4i64, 1i64,
+                      blocks * block_cols * 4i64)?;
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  // A block-FP8 Linear `prefix`: its codes (`prefix.weight`) and scales (`.weight_scale_inv`) as stored,
+  // or this rank's part of them (split_of), in buffers named `codes_key` and `scales_key`.
+  pub fn fp8(self : &mut Engine, prefix : &Vec<u8>, codes_key : Vec<u8>, scales_key : Vec<u8>) -> Result<Fp8, Vec<u8>> {
+    let w = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
+    let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
+    let split = split_of(prefix);
+    let part = self.fp8_part(prefix, w, s, split)?;
+    let codes = self.buf(codes_key, part.rows * part.cols)?;
+    let scales = self.buf(scales_key, ceil_div(part.rows, 128i64) * ceil_div(part.cols, 128i64) * 4i64)?;
+    self.fp8_part_pieces(codes, 0i64, scales, 0i64, w, s, split)?;
+    return Result<Fp8, Vec<u8>>::Ok(Fp8 { codes : codes, scales : scales, rows : part.rows, cols : part.cols });
   }
 
   fn fp8_linear(self : &mut Engine, prefix : &Vec<u8>) -> Result<Fp8, Vec<u8>> {
@@ -394,17 +549,26 @@ impl Engine {
     return Result<i32, Vec<u8>>::Ok(b);
   }
 
-  // A BF16 Linear `prefix` (`_bf16_weight`): its bits as stored.
+  // A BF16 Linear `prefix` (`_bf16_weight`): its bits as stored, or this rank's rows of them
+  // (split_of: lm_head).
   fn bf16_linear(self : &mut Engine, prefix : &Vec<u8>) -> Result<Bf16, Vec<u8>> {
     let t = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
     let info = self.info(t);
     if info.dtype != 2 || info.rank != 2 {
       return err<Bf16>(lit("not a BF16 matrix" as *const u8, 17));
     }
-    let rows = info.d0;
+    let split = split_of(prefix);
+    if split == 2 {
+      return err<Bf16>(lit("a BF16 Linear split by columns" as *const u8, 29));
+    }
+    let rows = self.part_width(info.d0, split);
+    let first = self.part_start(info.d0, split);
     let cols = info.d1;
-    let b = self.buf(weight_key(prefix, ":bf16[0]" as *const u8, 8), info.bytes)?;
-    self.piece(b, 0i64, t, false);
+    if rows * (if split == 0 { 1i64 } else { self.tp_ranks }) != info.d0 {
+      return err<Bf16>(lit("a BF16 Linear whose rows do not split over the ranks" as *const u8, 52));
+    }
+    let b = self.buf(weight_key(prefix, ":bf16[0]" as *const u8, 8), rows * cols * 2i64)?;
+    self.piece_rows(b, 0i64, t, first * cols * 2i64, rows * cols * 2i64, 1i64, rows * cols * 2i64)?;
     return Result<Bf16, Vec<u8>>::Ok(Bf16 { buf : b, rows : rows, cols : cols });
   }
 
@@ -419,12 +583,14 @@ impl Engine {
     push_text(&mut first, &proj_name);
     let w0 = self.tensor(&plus(&first, ".weight" as *const u8, 7))?;
     let s0 = self.tensor(&plus(&first, ".weight_scale_inv" as *const u8, 17))?;
+    let split = split_of(&first);
+    let part0 = self.fp8_part(&first, w0, s0, split)?;
     let w0i = self.info(w0);
     let s0i = self.info(s0);
-    let rows = w0i.d0;
-    let cols = w0i.d1;
-    let code_bytes = w0i.bytes;
-    let scale_bytes = s0i.bytes;
+    let rows = part0.rows;
+    let cols = part0.cols;
+    let code_bytes = rows * cols;
+    let scale_bytes = ceil_div(rows, 128i64) * ceil_div(cols, 128i64) * 4i64;
     let count = self.experts + 1i64;
     let mut base = layer_name(layer, ".mlp.experts:" as *const u8, 13);
     push_text(&mut base, &proj_name);
@@ -442,11 +608,11 @@ impl Engine {
       let s = self.tensor(&plus(&prefix, ".weight_scale_inv" as *const u8, 17))?;
       let wi = self.info(w);
       let si = self.info(s);
-      if wi.d0 != rows || wi.d1 != cols || wi.bytes != code_bytes || si.bytes != scale_bytes {
+      if wi.d0 != w0i.d0 || wi.d1 != w0i.d1 || wi.bytes != w0i.bytes || si.bytes != s0i.bytes || split_of(&prefix) != split {
         return err<Fp8>(lit("an expert of another shape" as *const u8, 26));
       }
-      self.piece(codes, e * code_bytes, w, false);
-      self.piece(scales, e * scale_bytes, s, false);
+      self.fp8_part(&prefix, w, s, split)?;
+      self.fp8_part_pieces(codes, e * code_bytes, scales, e * scale_bytes, w, s, split)?;
     }
     return Result<Fp8, Vec<u8>>::Ok(Fp8 { codes : codes, scales : scales, rows : rows, cols : cols });
   }
@@ -730,10 +896,10 @@ impl Engine {
         self.spawn_args(self.k.topk, &a9)?;
       }
     }
-    let hp = self.heads;
+    let hp = self.mla_heads;
     let la10 = self.layers[l];
     let mut a10 = Args::new();
-    a10.t1(self.latent_q, 0i64, hp * self.rank);
+    a10.t1(self.latent_q, 0i64, self.heads * self.rank);
     a10.t1(la10.kv_b.codes, 0i64, la10.kv_b.rows * la10.kv_b.cols / 4i64);
     a10.t1(la10.kv_b.scales, 0i64, ceil_div(la10.kv_b.rows, 128i64) * ceil_div(la10.kv_b.cols, 128i64));
     a10.t1(self.query, 0i64, self.heads * (self.nope + self.rot));
@@ -789,7 +955,7 @@ impl Engine {
     a14.t1(self.heads_out, 0i64, self.heads * self.value);
     a14.t1(la14.kv_b.codes, 0i64, la14.kv_b.rows * la14.kv_b.cols / 4i64);
     a14.t1(la14.kv_b.scales, 0i64, ceil_div(la14.kv_b.rows, 128i64) * ceil_div(la14.kv_b.cols, 128i64));
-    a14.t1(self.attended, 0i64, hp * self.rank);
+    a14.t1(self.attended, 0i64, self.heads * self.rank);
     a14.i((self.heads * self.value) as i32);
     a14.i(self.rank as i32);
     a14.i(self.value as i32);
@@ -900,12 +1066,19 @@ impl Engine {
         self.rmsnorm(self.norm, x, w, self.hidden, self.eps)?;
       }
       self.attention(l, short, self.norm)?;
+      if self.tp_ranks > 1i64 {
+        let attn = self.attn_out;
+        self.tp_sum(attn)?;
+      }
       let post = self.layers[l].post_norm;
       self.residual8(self.norm, xn, self.attn_out, x, post)?;
       let t = x;
       x = xn;
       xn = t;
       let out = self.feed_forward(l)?;
+      if self.tp_ranks > 1i64 {
+        self.tp_sum(out)?;
+      }
       if l + 1 < n {
         let next = self.layers[l + 1].input_norm;
         self.residual8(self.norm, xn, x, out, next)?;
@@ -924,20 +1097,57 @@ impl Engine {
     let fnorm = self.final_norm;
     self.rmsnorm(self.norm, x, fnorm, self.hidden, self.eps)?;
     let head = self.lm_head;
-    self.bf16_matvec(self.logits, &head, self.norm)?;
+    let ranks = self.tp_ranks;
+    // With tensor parallelism each rank's vocabulary rows, and the ranks' (largest logit, its id)
+    // pairs gathered for decode_next.
+    let logits = if ranks > 1i64 { self.logits_local } else { self.logits };
+    let pairs = if ranks > 1i64 { self.greedy_pairs } else { self.greedy_pair };
+    self.bf16_matvec(logits, &head, self.norm)?;
     let mut a19 = Args::new();
     a19.t1(self.greedy_pair, 0i64, 2i64);
-    a19.t1(self.logits, 0i64, self.vocab);
-    a19.i(self.vocab as i32);
-    a19.i(0);
+    a19.t1(logits, 0i64, head.rows);
+    a19.i(head.rows as i32);
+    a19.i((self.tp_rank * head.rows) as i32);
     a19.i(1024);
     self.spawn_args(self.k.argmax_pair, &a19)?;
+    if ranks > 1i64 {
+      self.lk.all_gather(&self.bufs, &self.stream, self.greedy_pair, 0i64, 2i64, pairs, 0i64, ranks)?;
+    }
     let mut a20 = Args::new();
     a20.t1(self.state, 0i64, 2i64);
-    a20.t1(self.greedy_pair, 0i64, 2i64);
-    a20.i(1);
+    a20.t1(pairs, 0i64, 2i64 * ranks);
+    a20.i(ranks as i32);
     self.spawn_args(self.k.decode_next, &a20)?;
     return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  // `_tp_sum` with one-shot sums (gpu/tp.PeerSum.arguments): `x` (this rank's partial, `hidden` f32s)
+  // becomes ((p0 + p1) + p2) + .. over the ranks, in place, in one tp_all_reduce launch.
+  fn tp_sum(self : &mut Engine, x : i32) -> Result<i32, Vec<u8>> {
+    if self.peer_first < 0 {
+      return err<i32>(lit("a cross-rank sum before the job's peer buffer (join)" as *const u8, 52));
+    }
+    let n = self.hidden;
+    let blocks = self.sum_blocks;
+    let flags = self.flags_at;
+    let me = self.peer_first + self.tp_rank as i32;
+    let mut a = Args::new();
+    a.t1(x, 0i64, n);
+    a.peer(me, 0i64, 2i64 * n);
+    a.peer(me, flags, blocks);
+    a.t1(self.epochs, 0i64, blocks);
+    // Eight of each: the parameters past the job's ranks get this rank's own.
+    for r in 0..8 {
+      let part = if (r as i64) < self.tp_ranks { self.peer_first + r } else { me };
+      a.peer(part, 0i64, 2i64 * n);
+    }
+    for r in 0..8 {
+      let part = if (r as i64) < self.tp_ranks { self.peer_first + r } else { me };
+      a.peer(part, flags, blocks);
+    }
+    a.i(self.tp_ranks as i32);
+    a.i(n as i32);
+    return self.spawn_args(self.k.tp_sum, &a);
   }
 
   /// `device_step`: one greedy step, from `token` at the current position (`token` >= 0), or from the
@@ -1033,9 +1243,40 @@ impl Engine {
     return Result<i32, Vec<u8>>::Ok(token);
   }
 
-  /// The last step's logits, as f32 bytes (live; after `token_of` of that step).
+  /// The last step's logits, as f32 bytes (live; after `token_of` of that step): with tensor
+  /// parallelism, this rank's vocabulary rows.
   pub fn logits(self : &Engine) -> Result<Vec<u8>, Vec<u8>> {
+    if self.tp_ranks > 1i64 {
+      return self.bufs.download(self.logits_local, 0i64, self.lm_head.rows * 4i64);
+    }
     return self.bufs.download(self.logits, 0i64, self.vocab * 4i64);
+  }
+
+  /// Join the tensor-parallel job (std::collective's join_job, as rank `tp_rank` of `tp_ranks`) and
+  /// make the one-shot sum's memory, gpu/tp.PeerSum's for `hidden` floats: in each rank's part, two
+  /// halves of `hidden` f32s, then a u32 flag a block of 256, then the inbox of tp_sum_rmsnorm
+  /// (2 x 8 x `hidden` u64s, unused here); and this rank's call count a block. Live, every rank
+  /// calls this, after new_engine; a dry run only names them. One rank: nothing.
+  pub fn join(self : &mut Engine, files : &Files, network : &Network) -> Result<i32, Vec<u8>> {
+    if self.tp_ranks == 1i64 {
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    if self.live {
+      join_job(files, network, self.tp_rank as i32, self.tp_ranks as i32);
+      if job_ranks() as i64 != self.tp_ranks || job_rank() as i64 != self.tp_rank {
+        return err<i32>(lit("the job has another rank or size" as *const u8, 32));
+      }
+    }
+    let n = self.hidden;
+    let blocks = ceil_div(n, 256i64);
+    let data = ceil_div(2i64 * n * 4i64, 256i64) * 256i64;
+    let inbox = data + ceil_div(blocks * 4i64, 256i64) * 256i64;
+    let total = inbox + 2i64 * 8i64 * n * 8i64;
+    self.peer_first = self.bufs.add_peers(&self.gpu, &lit("_tp_peers.data" as *const u8, 14), total, self.tp_ranks as i32)?;
+    self.flags_at = data;
+    self.sum_blocks = blocks;
+    self.epochs = self.filled(lit("_tp_peers.epochs" as *const u8, 16), zeros(blocks * 4i64))?;
+    return Result<i32, Vec<u8>>::Ok(0);
   }
 
   /// Start a new sequence at `position` (the caches' rows from there are overwritten).
@@ -1098,7 +1339,8 @@ impl Engine {
   }
 
   /// The plan of the buffers and their first contents, one line each: `B name bytes`, `F name bytes`
-  /// (a fill, its bytes as hex), `W name at shard from bytes widen`.
+  /// (a fill, its bytes as hex), `Z name` (zero when made), `W name at shard from bytes widen rows
+  /// stride` (`rows` runs of `bytes`, `stride` apart in the shard).
   pub fn plan_text(self : &Engine) -> Vec<u8> {
     let mut out = Vec<u8>::new();
     for b in 0..self.bufs.count() {
@@ -1112,6 +1354,19 @@ impl Engine {
       push_lit(&mut out, "B " as *const u8, 2);
       push_text(&mut out, &self.bufs.map_names[m]);
       push_lit(&mut out, " 256\n" as *const u8, 5);
+    }
+    // The peer buffer's parts; this rank's is zero when made (`Z name`), as PeerSum uploads it.
+    for r in 0..self.bufs.peer_names.len() {
+      push_lit(&mut out, "B " as *const u8, 2);
+      push_text(&mut out, &self.bufs.peer_names[r]);
+      out.push(32u8);
+      push_dec(&mut out, self.bufs.peer_bytes);
+      out.push(10u8);
+      if r as i64 == self.tp_rank {
+        push_lit(&mut out, "Z " as *const u8, 2);
+        push_text(&mut out, &self.bufs.peer_names[r]);
+        out.push(10u8);
+      }
     }
     let hex = lit("0123456789abcdef" as *const u8, 16);
     for f in 0..self.fills.len() {
@@ -1138,10 +1393,13 @@ impl Engine {
       out.push(32u8);
       push_dec(&mut out, q.bytes);
       if q.widen {
-        push_lit(&mut out, " 1" as *const u8, 2);
+        push_lit(&mut out, " 1 " as *const u8, 3);
       } else {
-        push_lit(&mut out, " 0" as *const u8, 2);
+        push_lit(&mut out, " 0 " as *const u8, 3);
       }
+      push_dec(&mut out, q.rows);
+      out.push(32u8);
+      push_dec(&mut out, q.stride);
       out.push(10u8);
     }
     return out;
@@ -1181,7 +1439,12 @@ impl Engine {
       let from = self.pieces[p].from;
       let bytes = self.pieces[p].bytes;
       let widen = self.pieces[p].widen;
-      if widen {
+      let rows = self.pieces[p].rows;
+      let stride = self.pieces[p].stride;
+      if rows > 1i64 {
+        self.bufs.upload_rows(buf, at, &maps[shard], from, bytes, rows, stride)?;
+        total = total + bytes * rows;
+      } else if widen {
         let mut data = Vec<u8>::with_capacity((bytes * 2i64) as i32);
         let mut i = 0i64;
         while i + 1i64 < bytes {
@@ -1221,13 +1484,18 @@ requires initialized(p, n)
 /// The engine over the model folder `model` (read with the reader, in this process) and gpu/build's
 /// PTX in `build`, for up to `cap` tokens. Live: on GPU 0, with every weight uploaded; else a dry run.
 /// `rope` holds decode_inputs' table from elsewhere (its exact bytes), or is empty for the engine's own.
-pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope : &Vec<u8>) -> Result<Engine, Vec<u8>> {
+pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope : &Vec<u8>, tp_rank : i64,
+                  tp_ranks : i64) -> Result<Engine, Vec<u8>> {
+  if tp_ranks < 1i64 || tp_ranks > 8i64 || tp_rank < 0i64 || tp_rank >= tp_ranks {
+    return err<Engine>(lit("a rank outside the job, or a job of more than 8 (tp_all_reduce's)" as *const u8, 65));
+  }
   let bytes = read_model(model)?;
   let table = decode_table(&bytes)?;
   let mut gpu = Vec<Gpu>::new();
   let mut stream = Vec<Stream>::new();
   if live {
-    let g = cu<Gpu>(Gpu::primary(0))?;
+    // Rank r takes GPU r, every GPU visible to every rank, as gpu/tp_serve.build_rank does.
+    let g = cu<Gpu>(Gpu::primary(tp_rank as i32))?;
     // Ordered with the legacy stream, so the blocking copies of the state and the logits are too.
     let s = cu<Stream>(g.stream())?;
     gpu.push(g);
@@ -1264,9 +1532,10 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
     rope : lk.hand_kernel(&gpu, build, spawn_name("rope_strided" as *const u8, 12))?,
     scale : lk.hand_kernel(&gpu, build, spawn_name("scale" as *const u8, 5))?,
     add : lk.hand_kernel(&gpu, build, spawn_name("add" as *const u8, 3))?,
+    tp_sum : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("tp_all_reduce" as *const u8, 13))?,
   };
   let hidden = table.config_int("hidden_size" as *const u8, 11)?;
-  let heads = table.config_int("num_attention_heads" as *const u8, 19)?;
+  let all_heads = table.config_int("num_attention_heads" as *const u8, 19)?;
   let q_rank = table.config_int("q_lora_rank" as *const u8, 11)?;
   let rank = table.config_int("kv_lora_rank" as *const u8, 12)?;
   let rot = table.config_int("qk_rope_head_dim" as *const u8, 16)?;
@@ -1277,9 +1546,20 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
   let index_topk = table.config_int("index_topk" as *const u8, 10)?;
   let experts = table.config_int("n_routed_experts" as *const u8, 16)?;
   let top_k = table.config_int("num_experts_per_tok" as *const u8, 19)?;
-  let moe_inter = table.config_int("moe_intermediate_size" as *const u8, 21)?;
-  let dense_inter = table.config_int("intermediate_size" as *const u8, 17)?;
+  let all_moe_inter = table.config_int("moe_intermediate_size" as *const u8, 21)?;
+  let all_dense_inter = table.config_int("intermediate_size" as *const u8, 17)?;
   let vocab = table.config_int("vocab_size" as *const u8, 10)?;
+  // A rank's heads and intermediate columns (gpu/tp.ShardedModel's config).
+  if all_heads % tp_ranks != 0i64 || all_moe_inter % tp_ranks != 0i64 || all_dense_inter % tp_ranks != 0i64
+     || vocab % tp_ranks != 0i64 {
+    return err<Engine>(lit("heads, intermediate sizes or a vocabulary that do not split over the ranks" as *const u8, 74));
+  }
+  let heads = all_heads / tp_ranks;
+  let moe_inter = all_moe_inter / tp_ranks;
+  let dense_inter = all_dense_inter / tp_ranks;
+  // mla_tc_at's tile is 16 heads: a rank's heads padded with heads of zeros (#57), only under
+  // tensor parallelism, as ResidentGLM allows.
+  let mla_heads = ceil_div(heads, 16i64) * 16i64;
   let layer_count = table.config_int("num_hidden_layers" as *const u8, 17)?;
   let shared = table.config_int("n_shared_experts" as *const u8, 16)?;
   let eps = table.config_float("rms_norm_eps" as *const u8, 12)?;
@@ -1289,7 +1569,7 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
   let mlps = table.config_texts("mlp_layer_types" as *const u8, 15)?;
   // What this engine implements: GLM-5.3's attention shapes (mla_tc_at: rank 512, rope 64, heads a
   // multiple of 16; index_mma: 32 heads of 128), one shared expert folded in, and the step's table.
-  if rank != 512i64 || rot != 64i64 || heads % 16i64 != 0i64 || index_heads != 32i64 || index_dim != 128i64
+  if rank != 512i64 || rot != 64i64 || (tp_ranks == 1i64 && heads % 16i64 != 0i64) || index_heads != 32i64 || index_dim != 128i64
      || index_topk > 2048i64 || shared != 1i64 || hidden > 8192i64 || cap > 65536i64
      || indexers.len() as i64 != layer_count || mlps.len() as i64 != layer_count {
     return err<Engine>(lit("a model or size this engine does not implement" as *const u8, 46));
@@ -1311,11 +1591,13 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
     position : 0i64, device_position : -1i64, tickets : 0i64, slot_positions : Vec<i64>::new(),
     host : Vec<HostMemory>::new(), events : Vec<Event>::new(), graph_keys : Vec<i32>::new(),
     graphs : Vec<Graph>::new(), warmed : Vec<i32>::new(), pf : Vec<Prefill>::new(),
+    tp_rank : tp_rank, tp_ranks : tp_ranks, mla_heads : mla_heads, logits_local : -1, greedy_pairs : -1,
+    peer_first : -1, flags_at : 0i64, sum_blocks : 0i64, epochs : -1,
   };
   for _s in 0..4 {
     e.slot_positions.push(0i64);
   }
-  let hp = heads;
+  let hp = mla_heads;
   e.inputs = e.buf(name_of("_inputs" as *const u8, 7), (hidden + rot + 4i64) * 4i64)?;
   e.x_next = e.buf(name_of("x_next" as *const u8, 6), hidden * 4i64)?;
   e.norm = e.buf(name_of("norm" as *const u8, 4), hidden * 4i64)?;
@@ -1361,6 +1643,10 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
   e.logits = e.buf(name_of("logits" as *const u8, 6), vocab * 4i64)?;
   e.expert_zero = e.filled(name_of("_expert_zero" as *const u8, 12), zeros(4i64))?;
   e.greedy_pair = e.buf(name_of("_greedy_pair" as *const u8, 12), 8i64)?;
+  if tp_ranks > 1i64 {
+    e.logits_local = e.buf(name_of("logits_local" as *const u8, 12), vocab / tp_ranks * 4i64)?;
+    e.greedy_pairs = e.buf(name_of("_greedy_pairs" as *const u8, 13), 2i64 * tp_ranks * 4i64)?;
+  }
   for l in 0..layer_count {
     let full = texts_equal(&indexers[l as i32], "full" as *const u8, 4);
     let dense = texts_equal(&mlps[l as i32], "dense" as *const u8, 5);

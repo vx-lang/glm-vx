@@ -10,6 +10,7 @@ import front::bytes;
 import glm_decode::manifest;
 import glm_decode::table;
 import gpu_sys::gpu;
+import std::collective;
 import std::fs;
 import std::string;
 import std::vec;
@@ -81,13 +82,20 @@ struct Bufs {
   map_a : Vec<i32>,
   map_b : Vec<i32>,
   maps : Vec<TensorMaps>,
+  // A tensor-parallel job's peer buffer (gpu/tp.PeerSum's memory): one name a rank's part, each
+  // `peer_bytes` bytes; live, the gpu_sys PeerBuffer.
+  peer_names : Vec<Vec<u8>>,
+  peer_rank : Vec<i32>,
+  peer_bytes : i64,
+  peers : Vec<PeerBuffer>,
 }
 
 impl Bufs {
   pub fn new(live : bool) -> Bufs {
     return Bufs { names : Vec<Vec<u8>>::new(), bytes : Vec<i64>::new(), mems : Vec<DeviceMemory>::new(), live : live,
                   map_names : Vec<Vec<u8>>::new(), map_a : Vec<i32>::new(), map_b : Vec<i32>::new(),
-                  maps : Vec<TensorMaps>::new() };
+                  maps : Vec<TensorMaps>::new(), peer_names : Vec<Vec<u8>>::new(), peer_rank : Vec<i32>::new(),
+                  peer_bytes : 0i64, peers : Vec<PeerBuffer>::new() };
   }
 
   /// `bytes` of device memory named `name` (contents undefined until written).
@@ -136,6 +144,36 @@ impl Bufs {
     return Result<i32, Vec<u8>>::Ok(self.map_names.len() - 1);
   }
 
+  /// The job's peer buffer of `bytes` a rank (gpu_sys's peer_buffer; live only, a dry run keeps the
+  /// names), its parts named `base[0]`, `base[1]`, ... Returns the first part's handle for
+  /// `Args::peer`; rank r's is that plus r.
+  pub fn add_peers(self : &mut Bufs, gpu : &Vec<Gpu>, base : &Vec<u8>, bytes : i64, ranks : i32) -> Result<i32, Vec<u8>> {
+    if self.peer_names.len() > 0 || bytes <= 0i64 || ranks < 1 {
+      return Result<i32, Vec<u8>>::Err(lit("a second peer buffer, or one of no bytes" as *const u8, 40));
+    }
+    if self.live {
+      match gpu[0].peer_buffer(bytes as u64) {
+        Result<PeerBuffer, CuError>::Ok(b) => {
+          if b.ranks() != ranks {
+            return Result<i32, Vec<u8>>::Err(lit("the job has another number of ranks" as *const u8, 35));
+          }
+          self.peers.push(b);
+        }
+        Result<PeerBuffer, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    for r in 0..ranks {
+      let mut name = dup(base);
+      name.push(91u8);
+      push_dec(&mut name, r as i64);
+      name.push(93u8);
+      self.peer_names.push(name);
+      self.peer_rank.push(r);
+    }
+    self.peer_bytes = bytes;
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
   /// The tensor maps named `name`, or -1.
   pub fn find_maps(self : &Bufs, name : &Vec<u8>) -> i32 {
     for i in 0..self.map_names.len() {
@@ -174,6 +212,22 @@ impl Bufs {
     return Result<i32, Vec<u8>>::Ok(0);
   }
 
+  /// `rows` rows of `row_bytes` bytes of `file`, the first from its byte `from` and each `stride` bytes
+  /// after the one before, back to back from byte `at` of buffer `b`.
+  pub fn upload_rows(self : &mut Bufs, b : i32, at : i64, file : &Mapping, from : i64, row_bytes : i64, rows : i64,
+                     stride : i64) -> Result<i32, Vec<u8>> {
+    if at < 0i64 || rows < 0i64 || row_bytes < 0i64 || (rows > 0i64 && row_bytes > (self.bytes[b] - at) / rows) {
+      return Result<i32, Vec<u8>>::Err(lit("an upload past the end of a buffer" as *const u8, 34));
+    }
+    if self.live {
+      match self.mems[b].upload_rows(at as u64, file, from, row_bytes, rows, stride) {
+        Result<i32, CuError>::Ok(_z) => {}
+        Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
   /// A copy of `bytes` bytes of buffer `b` from byte `at` (live only).
   pub fn download(self : &Bufs, b : i32, at : i64, bytes : i64) -> Result<Vec<u8>, Vec<u8>> {
     if !self.live {
@@ -190,7 +244,8 @@ impl Bufs {
 
 // kind: 0 i32, 1 f32 (its bits), 2 i64, 3 a tensor view (dims in the parameter's elements),
 // 4 a device pointer (a hand kernel's; `bytes` from `offset`), 5 tensor maps (`buf`: Bufs' maps
-// handle), passed as the 256 bytes a kernel's `&Tensor<u8, [?]>` takes.
+// handle), passed as the 256 bytes a kernel's `&Tensor<u8, [?]>` takes, 6 a rank-1 view of a peer
+// buffer's part (`buf`: Bufs' peer handle).
 struct Arg {
   kind : i32,
   int : i64,
@@ -243,6 +298,13 @@ impl Args {
   /// A device pointer to byte `offset` of buffer `buf`, `bytes` of it from there.
   pub fn p(self : &mut Args, buf : i32, offset : i64, bytes : i64) -> void {
     self.list.push(Arg { kind : 4, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : Vec<i64>::new(), bytes : bytes });
+  }
+
+  /// A rank-1 view of `n` elements from byte `offset` of the peer buffer's part `part` (Bufs::add_peers).
+  pub fn peer(self : &mut Args, part : i32, offset : i64, n : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(n);
+    self.list.push(Arg { kind : 6, int : 0i64, bits : 0u32, buf : part, offset : offset, dims : dims, bytes : 0i64 });
   }
 
   /// Tensor maps `m` (Bufs::add_maps), with the two matrices they read.
@@ -466,10 +528,14 @@ impl Launcher {
       push_text(&mut self.log, &bufs.map_names[a.buf]);
       push_lit(&mut self.log, "@0[256]" as *const u8, 7);
     } else {
-      push_text(&mut self.log, &bufs.names[a.buf]);
+      if a.kind == 6 {
+        push_text(&mut self.log, &bufs.peer_names[a.buf]);
+      } else {
+        push_text(&mut self.log, &bufs.names[a.buf]);
+      }
       self.log.push(64u8);
       push_dec(&mut self.log, a.offset);
-      if a.kind == 3 {
+      if a.kind == 3 || a.kind == 6 {
         self.log.push(91u8);
         for d in 0..a.dims.len() {
           if d > 0 {
@@ -501,13 +567,16 @@ impl Launcher {
       let p = &params[i];
       let a = &args.list[i];
       let ok = if p.kind == 0 { (p.scalar == 0 && a.kind == 0) || (p.scalar == 1 && a.kind == 1) || (p.scalar == 2 && a.kind == 2) }
-               else { (a.kind == 3 || (a.kind == 5 && p.element_bytes == 1i64)) && a.dims.len() == p.rank };
+               else { (a.kind == 3 || a.kind == 6 || (a.kind == 5 && p.element_bytes == 1i64)) && a.dims.len() == p.rank };
       if !ok {
         let mut what = lit("an argument of the wrong kind: " as *const u8, 31);
         push_text(&mut what, &self.spawns[k].name);
         what.push(46u8);
         push_text(&mut what, &p.name);
         return Result<i32, Vec<u8>>::Err(what);
+      }
+      if a.kind == 6 && self.spawns[k].direct > 0 {
+        return Result<i32, Vec<u8>>::Err(lit("a peer buffer given to a direct call" as *const u8, 36));
       }
       if p.kind == 0 && a.kind != 1 {
         let mut n = Vec<u8>::new();
@@ -573,6 +642,11 @@ impl Launcher {
           Result<i32, CuError>::Ok(_z) => {}
           Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
         }
+      } else if a.kind == 6 {
+        match words.peer_view(&bufs.peers[0], bufs.peer_rank[a.buf], a.offset, p.element_bytes, &a.dims, p.align) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
       } else {
         match words.view(&bufs.mems[a.buf], a.offset, p.element_bytes, &a.dims, p.align) {
           Result<i32, CuError>::Ok(_z) => {}
@@ -633,6 +707,54 @@ impl Launcher {
   pub fn note(self : &mut Launcher, text : &Vec<u8>) -> void {
     push_text(&mut self.log, text);
     self.log.push(10u8);
+  }
+
+  // A collective's log line: `N op in=name@at+bytes out=name@at+bytes`.
+  fn log_collective(self : &mut Launcher, bufs : &Bufs, op : &Vec<u8>, a : i32, a_at : i64, a_bytes : i64, b : i32,
+                    b_at : i64, b_bytes : i64) -> void {
+    push_lit(&mut self.log, "N " as *const u8, 2);
+    push_text(&mut self.log, op);
+    push_lit(&mut self.log, " in=" as *const u8, 4);
+    push_text(&mut self.log, &bufs.names[a]);
+    self.log.push(64u8);
+    push_dec(&mut self.log, a_at);
+    self.log.push(43u8);
+    push_dec(&mut self.log, a_bytes);
+    push_lit(&mut self.log, " out=" as *const u8, 5);
+    push_text(&mut self.log, &bufs.names[b]);
+    self.log.push(64u8);
+    push_dec(&mut self.log, b_at);
+    self.log.push(43u8);
+    push_dec(&mut self.log, b_bytes);
+    self.log.push(10u8);
+  }
+
+  /// gpu/collective's all_gather on `stream` (std::collective, NCCL): the `n` f32s from byte `a_at` of
+  /// buffer `a`, every rank's in rank order, into buffer `b` from byte `b_at` (`n` times the ranks).
+  pub fn all_gather(self : &mut Launcher, bufs : &Bufs, stream : &Vec<Stream>, a : i32, a_at : i64, n : i64, b : i32,
+                    b_at : i64, ranks : i64) -> Result<i32, Vec<u8>> {
+    self.log_collective(bufs, &lit("all_gather" as *const u8, 10), a, a_at, n * 4i64, b, b_at, n * ranks * 4i64);
+    if self.live {
+      let _on = stream[0].for_vx();
+      let mut v = Views::new();
+      let ca = v.claim(&bufs.mems[a], a_at, 1i64, n, 4i64, 4i64, false);
+      let cb = v.claim(&bufs.mems[b], b_at, 1i64, n * ranks, 4i64, 4i64, true);
+      all_gather_f32(view_f32(&bufs.mems[a], ca), view_f32_mut(&bufs.mems[b], cb));
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// gpu/collective's all_reduce_sum in place on `stream`: the `n` f32s from byte `at` of buffer `a`
+  /// become their sum over the ranks (NCCL's order).
+  pub fn all_reduce_sum(self : &mut Launcher, bufs : &Bufs, stream : &Vec<Stream>, a : i32, at : i64, n : i64) -> Result<i32, Vec<u8>> {
+    self.log_collective(bufs, &lit("all_reduce_sum" as *const u8, 14), a, at, n * 4i64, a, at, n * 4i64);
+    if self.live {
+      let _on = stream[0].for_vx();
+      let mut v = Views::new();
+      let c = v.claim(&bufs.mems[a], at, 1i64, n, 4i64, 4i64, true);
+      all_reduce_sum_f32(view_f32_mut(&bufs.mems[a], c));
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
   }
 }
 

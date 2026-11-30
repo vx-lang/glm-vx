@@ -14,17 +14,24 @@
 //                                          then feed its last one step. With --dry-run and --prompt, the
 //                                          dry run is that prefill and two steps, and it also writes
 //                                          OUT_DIR/uploads-vx.bin (the bytes of the chunks' uploads)
+//       --rank R --ranks N                 rank R of a tensor-parallel job of N (gpu/tp.py's split, the
+//                                          README's one-shot sums): on GPU R, its slice of the model.
+//                                          Live, every rank runs with the same arguments but R, and
+//                                          VX_NCCL_ID_FILE (std::collective's join_job); a dry run
+//                                          writes rank R's launches and plan
 //       --time W,N                         after those steps, W untimed and N timed replays of the
 //                                          last step's graph (Engine::time_replays): writes
 //                                          OUT_DIR/timing-vx.txt, one replay's device time in ms a line.
 //                                          One GPU's step time, for diagnosis, not a served number.
 //
 // MODEL_DIR is read through a Folder by the model reader (reader/), BUILD_DIR is gpu/build (the PTX
-// and manifests). Only the outputs need the right to write files.
+// and manifests). Only the outputs need the right to write files, and only a job of more than one
+// rank the network (NCCL).
 import glm_decode::engine;
 import glm_decode::launch;
 import glm_decode::prefill;
 import std::fs;
+import std::net;
 import std::string;
 import std::vec;
 
@@ -142,7 +149,7 @@ fn say(what : &Vec<u8>) -> void {
   }
 }
 
-pub fn run(files : &Files, args : &Vec<String>) -> i32 {
+pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   if args.len() < 4 {
     println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--rope-table FILE] [--logits-from K]");
     return 2;
@@ -159,6 +166,8 @@ pub fn run(files : &Files, args : &Vec<String>) -> i32 {
   let mut time_warm = -1i64;
   let mut time_n = 0i64;
   let mut prefill_rows = 0i64;
+  let mut tp_rank = 0i64;
+  let mut tp_ranks = 1i64;
   let mut i = 4;
   while i < args.len() {
     if is_flag(&args[i], "--dry-run" as *const u8, 9) {
@@ -191,6 +200,12 @@ pub fn run(files : &Files, args : &Vec<String>) -> i32 {
     } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-rows" as *const u8, 14) {
       prefill_rows = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--rank" as *const u8, 6) {
+      tp_rank = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--ranks" as *const u8, 7) {
+      tp_ranks = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
     } else if i + 1 < args.len() && is_flag(&args[i], "--rope-table" as *const u8, 12) {
       rope_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
       i = i + 2;
@@ -199,7 +214,7 @@ pub fn run(files : &Files, args : &Vec<String>) -> i32 {
       return 2;
     }
   }
-  if cap < 1i64 || generate < 0i64 || logits_from < 0i64 || prefill_rows < 0i64 {
+  if cap < 1i64 || generate < 0i64 || logits_from < 0i64 || prefill_rows < 0i64 || tp_rank < 0i64 || tp_ranks < 1i64 {
     println!("glm_decode: a bad number");
     return 2;
   }
@@ -219,10 +234,14 @@ pub fn run(files : &Files, args : &Vec<String>) -> i32 {
       Result<Vec<u8>, i32>::Err(rc) => { return rc; }
     };
   }
-  let mut e = match new_engine(!dry, &model, &build, cap, &rope) {
+  let mut e = match new_engine(!dry, &model, &build, cap, &rope, tp_rank, tp_ranks) {
     Result<Engine, Vec<u8>>::Ok(e) => { e }
     Result<Engine, Vec<u8>>::Err(m) => { say(&m); return 1; }
   };
+  match e.join(files, network) {
+    Result<i32, Vec<u8>>::Ok(_z) => {}
+    Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
+  }
   if prefill_rows > 0i64 {
     match enable_prefill(&mut e, &build, prefill_rows) {
       Result<i32, Vec<u8>>::Ok(_z) => {}

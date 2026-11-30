@@ -90,6 +90,8 @@ def canonical_python(trace, spawn_dir, uploads=None):
             lines.append('U device.state')
         elif kind == 'download_async':
             lines.append('D device.state')
+        elif kind == 'collective':
+            lines.append(f"N {e['op']} in={_place(names, e['input'])} out={_place(names, e['output'])}")
         elif kind == 'capture_begin':
             lines.append('C capture')
         elif kind == 'graph_launch':
@@ -311,18 +313,22 @@ def static(args):
     # Buffers, fills and weights.
     allocations = {a['name']: a for a in trace['allocations']}
     used = set()
-    in_chunk = False
+    in_chunk = in_step = False
     chunk_uploaded = set()
     for e in trace['events']:
         if e['event'] == 'launch':
             used.update(a['tensor']['alloc'] for a in e['args'] if 'tensor' in a)
         elif e['event'] in ('download_async',):
             used.add(e['tensor']['alloc'])
+        elif e['event'] == 'collective' and in_step:
+            used.update((e['input']['alloc'], e['output']['alloc']))
         elif e['event'] == 'matmul':
             used.add(e['workspace']['alloc'])
             used.update(t['alloc'] for t in e['operands'].values())
         elif e['event'] in ('chunk_begin', 'chunk_end'):
-            in_chunk = e['event'] == 'chunk_begin'
+            in_chunk = in_step = e['event'] == 'chunk_begin'
+        elif e['event'] in ('step_begin', 'step_end'):
+            in_step = e['event'] == 'step_begin'
         elif e['event'] == 'upload' and in_chunk:
             chunk_uploaded.add(e['tensor']['alloc'])
     # The buffers a chunk uploads to are checked by the chunk's U lines, not as first contents.
@@ -338,9 +344,11 @@ def static(args):
         elif kind == 'F':
             name, data = rest.rsplit(' ', 1)
             fills[name] = bytes.fromhex(data)
-        elif kind == 'W':
-            name, at, shard, start, nbytes, widen = rest.rsplit(' ', 5)
-            pieces.append((name, int(at), shard, int(start), int(nbytes), widen == '1'))
+        elif kind == 'Z':  # zero when made (a peer buffer's part)
+            fills[rest] = bytes(buffers[rest])
+        elif kind == 'W':  # `rows` runs of nbytes, `stride` apart in the shard, back to back in the buffer
+            name, at, shard, start, nbytes, widen, rows, stride = rest.rsplit(' ', 7)
+            pieces.append((name, int(at), shard, int(start), int(nbytes), widen == '1', int(rows), int(stride)))
     for name in sorted(used_names - set(buffers)):
         failures.append(f'buffer {name}: Python uses it, the engine has none')
     # The engine uploads every weight up front, as the server's preload does; ResidentGLM on the recorder uploads
@@ -378,22 +386,27 @@ def static(args):
         if name.startswith('w:'):
             expect[name] = {(u[0], u[1]): u[2] for u in allocations[name]['uploads']} if name in allocations else {}
     checked = 0
-    for name, at, shard, start, nbytes, widen in pieces:
+    for name, at, shard, start, nbytes, widen, rows, stride in pieces:
         if name in idle_weights:
             continue
         f = shards.get(shard)
         if f is None:
             f = shards[shard] = open(Path(args.checkpoint) / shard, 'rb')
-        f.seek(start)
-        raw = f.read(nbytes)
+        if rows == 1:
+            f.seek(start)
+            raw = f.read(nbytes)
+        else:
+            f.seek(start)
+            block = f.read((rows - 1) * stride + nbytes)
+            raw = b''.join(block[r * stride:r * stride + nbytes] for r in range(rows))
         data = ((np.frombuffer(raw, np.uint16).astype(np.uint32) << 16).view(np.float32).tobytes() if widen else raw)
         sha = hashlib.sha256(data).hexdigest()
         if expect.get(name, {}).get((at, len(data))) != sha:
             failures.append(f'weight {name} at {at}: not Python\'s bytes')
         checked += 1
     covered = {}
-    for name, at, _s, _f, nbytes, widen in pieces:
-        covered[name] = covered.get(name, 0) + nbytes * (2 if widen else 1)
+    for name, at, _s, _f, nbytes, widen, rows, _stride in pieces:
+        covered[name] = covered.get(name, 0) + nbytes * rows * (2 if widen else 1)
     for name in buffers:
         if name.startswith('w:') and covered.get(name) != buffers[name]:
             failures.append(f'weight {name}: the pieces cover {covered.get(name)} of {buffers[name]} bytes')
