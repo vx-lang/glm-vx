@@ -53,6 +53,7 @@ bash host/decode/build.sh                          # host/build/glm_decode
    - every launch: the kernel, grid, block, shared memory and each argument (a direct call is logged the same way);
    - every buffer's size and first contents;
    - every weight's bytes, hashed from the shards;
+   - decode_inputs' table (below), bit for bit;
    - each direct kernel's code in the program (`--binary`) against build.py's PTX, apart from names, label numbers
      and `.maxnreg`, and no `.maxnreg` on it;
    - in each direct launch, no tensor the kernel writes overlapping another of its tensors.
@@ -69,17 +70,22 @@ token, with bit-identical logits.
 
 ```
 python host/decode/reference.py --checkpoint PROXY --layers 4 --prompt P.txt --generate 32 --out PY
-host/build/glm_decode PROXY gpu/build VX --prompt P.txt --generate 32 --rope-table PY/rope-py.bin
+host/build/glm_decode PROXY gpu/build VX --prompt P.txt --generate 32
 python host/decode/check_decode.py --gpu --vx VX --py PY
 ```
 
-**decode_inputs' table.** Its cosines and sines come from the host:
-- `ResidentGLM` computes them with numpy's float32 `power`, `cos` and `sin`, which are not correctly rounded.
-- The engine uses Vx's, which are correctly rounded (LLVM libc).
+**decode_inputs' table.** Its cosines and sines come from the host, with float32 angles (the float32 inverse
+frequencies times the position) and correctly rounded `power`, `cos` and `sin`:
+- the engine uses Vx's float32 ones, which are correctly rounded (LLVM libc);
+- `kernels/backend.py` computes each in float64 and rounds it once to float32. For GLM-5.3's rope, every value at
+  positions below 2**20 is at least 6 float64 ulps from a float32 rounding boundary, so any float64 `cos` and `sin`
+  accurate to within that give the correctly rounded bits.
 
-On the 4-layer proxy, 57,763 of the table's 278,528 words differ, by at most 2.4e-4. Every step buffer is the
-same. So `--rope-table` gives the engine Python's table, for the bit-for-bit check. Without it, the engine uses its
-own table, and the check reports how far apart the two runs end up.
+So the two tables are the same bits. The static check compares them at the proxy's 4,096 positions, and they are
+also the same at all 65,536 that the engine takes (`--dry-run --max-tokens 65536`). Before,
+Python used numpy's float32 `power`, `cos` and `sin`, which are not correctly rounded: 57,763 of the 4-layer proxy's
+278,528 words differed, by up to 2.4e-4. The H200 runs in `evidence/h200-20261130-step3` and `-step3b` were made
+then, with `--rope-table PY/rope-py.bin`, which loads a table from a file (reference.py writes Python's).
 
 ## Step time
 
@@ -91,5 +97,5 @@ served number: those are measured on the 8×H200, under Vx's docs/benchmarking_p
 
 ```
 python host/decode/reference.py --checkpoint PROXY --layers 4 --prompt P.txt --generate 0 --time 20,200 --out PY
-host/build/glm_decode PROXY gpu/build VX --prompt P.txt --generate 0 --time 20,200 --rope-table PY/rope-py.bin
+host/build/glm_decode PROXY gpu/build VX --prompt P.txt --generate 0 --time 20,200
 ```

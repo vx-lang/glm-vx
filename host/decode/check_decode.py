@@ -333,13 +333,13 @@ def static(args):
         differ = np.flatnonzero(mine != theirs)
         width = 2 * (trace.get('rot', 64) // 2) + 4
         if differ.size:
+            # Both are correctly rounded (the engine's float32 powf, cosf and sinf; kernels/backend.py's float64
+            # rounded once), so any difference is a failure.
             gap = np.abs(mine[differ].view(np.float32).astype(np.float64) - theirs[differ].view(np.float32))
-            print(f'rope table: {differ.size} of {mine.size} words differ (the engine\'s powf, cos and sin are correctly '
-                  f'rounded, numpy\'s float32 ones are not; at most {gap.max():.3g} apart), '
+            print(f'rope table: {differ.size} of {mine.size} words differ (at most {gap.max():.3g} apart), '
                   f'first at position {differ[0] // width}; the step buffers '
                   f'{"differ" if any(i % width >= width - 4 for i in differ) else "are the same"}')
-            if any(i % width >= width - 4 for i in differ):
-                failures.append('device.positions: a step buffer differs')
+            failures.append('device.positions: not the same bits as Python\'s table')
             (dry / 'rope-differ.txt').write_text(' '.join(str(int(i)) for i in differ[:1000]) + '\n')
         else:
             print('rope table: the same bits')
