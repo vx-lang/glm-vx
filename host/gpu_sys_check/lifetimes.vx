@@ -1,0 +1,132 @@
+// The graph lifetime checks (#71, step 2):
+// - lifetimes: memory that drops after a capture stays allocated while its graph lives, a replay
+//   then works, and the graph's drop frees it; a graph of a PTX launch replays after its Kernel
+//   drops; memory or a kernel of another Gpu value is refused in a capture;
+// - mixed-view: a view of another Gpu value's memory in a capture stops the program.
+import core::result;
+import glm_kernels::kernels;
+import gpu_sys::gpu;
+import gpu_sys_check::common;
+import std::fs;
+import std::string;
+import std::vec;
+
+// 64 MiB of f32s, enough to see in cuMemGetInfo.
+const LIFETIME_N : i32 = 16777216;
+
+fn drop_memory(m : DeviceMemory) -> void {
+  let _m = m;
+}
+
+fn drop_graph(g : Graph) -> void {
+  let _g = g;
+}
+
+fn drop_kernel(k : Kernel) -> void {
+  let _k = k;
+}
+
+// scale by a call of its Vx function, which Vx's runtime launches on `stream`.
+fn vx_scale(stream : &Stream, out : &mut DeviceMemory, x : &mut DeviceMemory, n : i32) -> void {
+  let _on = stream.for_vx();
+  glm_vx_spawn_scale(out.f32s(), x.f32s(), 0.75, n);
+}
+
+// scale's PTX arguments: out, x, alpha 0.75, n.
+fn scale_args(out : &DeviceMemory, x : &DeviceMemory, n : i32) -> Result<KernelArgs, i32> {
+  let mut args = KernelArgs::new();
+  cu(args.tensor(out, 4i64, n as i64))?;
+  cu(args.tensor(x, 4i64, n as i64))?;
+  args.f32(0.75);
+  args.i32(n);
+  return Result<KernelArgs, i32>::Ok(args);
+}
+
+fn refusal(what : &String, r : Result<i32, CuError>) -> void {
+  match r {
+    Result<i32, CuError>::Ok(_z) => { println!("mixed: {} ALLOWED", what); }
+    Result<i32, CuError>::Err(e) => { println!("mixed: {} refused: {}", what, e.message()); }
+  }
+}
+
+pub fn lifetimes_check(files : &Files, scale_ptx : &String) -> Result<i32, i32> {
+  let gpu = cu(Gpu::primary(0))?;
+  let stream = cu(gpu.stream())?;
+  let n = LIFETIME_N;
+  let bytes = (n as u64) * 4u64;
+  // x is 1.0 everywhere (0x3F800000); out starts as NaN bits.
+  let mut x = filled(&gpu, bytes, 1065353216u32, &stream)?;
+  let mut out = filled(&gpu, bytes, 4294967295u32, &stream)?;
+  // The first call loads the kernel's image, which a capture cannot hold.
+  vx_scale(&stream, &mut out, &mut x, n);
+  cu(stream.synchronize())?;
+
+  // 1. Memory that drops after its capture.
+  cu(stream.begin_capture())?;
+  vx_scale(&stream, &mut out, &mut x, n);
+  let graph = cu(stream.end_capture())?;
+  println!("lifetimes: graph of {} nodes", cu(graph.nodes())?);
+  let address = out.address();
+  println!("lifetimes: memory of {} bytes before its drop", gpu.allocation_size(address));
+  drop_memory(out);
+  println!("lifetimes: memory of {} bytes after its drop, while the graph lives", gpu.allocation_size(address));
+  cu(graph.launch(&stream))?;
+  cu(stream.synchronize())?;
+  println!("lifetimes: replay after the memory's drop: ok");
+  let free_before = cu(gpu.free_memory())?;
+  drop_graph(graph);
+  let free_after = cu(gpu.free_memory())?;
+  println!("lifetimes: memory of {} bytes after the graph's drop", gpu.allocation_size(address));
+  println!("lifetimes: free memory rose by {} bytes", (free_after as i64) - (free_before as i64));
+
+  // 2. A kernel from PTX that drops after its capture.
+  let kernel = load_ptx(&gpu, files, scale_ptx, &text("glm_vx_spawn_scale" as *const u8, 18))?;
+  let mut y = filled(&gpu, bytes, 4294967295u32, &stream)?;
+  let args = scale_args(&y, &x, n)?;
+  let grid = ((n - 1) / 256 + 1) as u32;
+  cu(stream.begin_capture())?;
+  cu(kernel.launch(&stream, grid, 1u32, 1u32, 256u32, 0u32, &args))?;
+  let kernel_graph = cu(stream.end_capture())?;
+  drop_kernel(kernel);
+  cu(y.fill_words(0u32, &stream))?;
+  cu(kernel_graph.launch(&stream))?;
+  cu(stream.synchronize())?;
+  let got = cu(y.download())?;
+  let mut wrong = 0;
+  // 0.75 is 0x3F400000: bytes 0, 0, 64, 63.
+  for i in 0..(got.len() / 4) {
+    if got[4 * i] != 0u8 || got[4 * i + 1] != 0u8 || got[4 * i + 2] != 64u8 || got[4 * i + 3] != 63u8 {
+      wrong = wrong + 1;
+    }
+  }
+  println!("lifetimes: replay after the kernel's drop: {} of {} values are not 0.75", wrong, got.len() / 4);
+  drop_graph(kernel_graph);
+
+  // 3. Another Gpu value's memory and kernel in this Gpu value's capture.
+  let other = cu(Gpu::primary(0))?;
+  let mut theirs = filled(&other, 4096u64, 0u32, &stream)?;
+  let their_kernel = load_ptx(&other, files, scale_ptx, &text("glm_vx_spawn_scale" as *const u8, 18))?;
+  let ours = load_ptx(&gpu, files, scale_ptx, &text("glm_vx_spawn_scale" as *const u8, 18))?;
+  let their_args = scale_args(&theirs, &x, 1024)?;
+  let our_args = scale_args(&y, &x, n)?;
+  cu(stream.begin_capture())?;
+  refusal(&text("another Gpu value's memory in fill_words" as *const u8, 40), theirs.fill_words(0u32, &stream));
+  refusal(&text("another Gpu value's memory in a PTX launch" as *const u8, 42), ours.launch(&stream, 4u32, 1u32, 1u32, 256u32, 0u32, &their_args));
+  refusal(&text("another Gpu value's kernel" as *const u8, 26), their_kernel.launch(&stream, grid, 1u32, 1u32, 256u32, 0u32, &our_args));
+  let empty = cu(stream.end_capture())?;
+  println!("mixed: the capture recorded {} nodes", cu(empty.nodes())?);
+  return Result<i32, i32>::Ok(0);
+}
+
+pub fn mixed_view_check() -> Result<i32, i32> {
+  let gpu = cu(Gpu::primary(0))?;
+  let other = cu(Gpu::primary(0))?;
+  let stream = cu(gpu.stream())?;
+  let mut theirs = cu(other.alloc(4096u64))?;
+  let mut x = cu(gpu.alloc(4096u64))?;
+  cu(stream.begin_capture())?;
+  println!("mixed-view: a view of another Gpu value's memory in the capture");
+  vx_scale(&stream, &mut theirs, &mut x, 1024);
+  println!("mixed-view: the view was ALLOWED");
+  return Result<i32, i32>::Err(1);
+}

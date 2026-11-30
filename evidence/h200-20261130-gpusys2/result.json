@@ -1,0 +1,81 @@
+{
+  "results": {
+    "scale": {
+      "vx direct": true,
+      "vx graph": true,
+      "SpawnKernel": true,
+      "VxKernel": true
+    },
+    "fp8_matvec_cvt_tiles": {
+      "vx direct": true,
+      "vx direct graph": true,
+      "VxKernel": true,
+      "vx PTX .maxnreg 96": true,
+      "vx PTX graph": true,
+      "SpawnKernel .maxnreg 96": true
+    },
+    "lifetimes": {
+      "allocation sizes (before the drop, after it, after the graph)": [
+        67108864,
+        67108864,
+        0
+      ],
+      "free memory rose": 67108864,
+      "refusals": [
+        "another Gpu value's memory in fill_words",
+        "another Gpu value's memory in a PTX launch",
+        "another Gpu value's kernel"
+      ]
+    },
+    "mixed-view": {
+      "exit code": -6,
+      "stopped with the message": true
+    },
+    "fp8-gemm": {
+      "d1": {
+        "splits": 1,
+        "bits equal": true
+      },
+      "d2": {
+        "splits": 8,
+        "bits equal": true
+      },
+      "g1": {
+        "bits equal": true,
+        "tile table equal": true
+      },
+      "g2": {
+        "bits equal": true,
+        "tile table equal": true
+      }
+    },
+    "peer": {
+      "exit code": 0,
+      "part": [
+        [
+          "1",
+          "0",
+          "1048576"
+        ]
+      ],
+      "after create": [
+        [
+          "0",
+          "1048576"
+        ]
+      ],
+      "after the direct call": [
+        [
+          "0",
+          "262144"
+        ]
+      ]
+    },
+    "bf16-matmul": {
+      "cuBLASLt": 130101,
+      "b1": true,
+      "b2": true
+    }
+  },
+  "failures": []
+}

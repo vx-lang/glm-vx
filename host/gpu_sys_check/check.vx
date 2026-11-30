@@ -14,6 +14,11 @@
 import core::result;
 import glm_kernels::kernels;
 import gpu_sys::gpu;
+import gpu_sys_check::common;
+import gpu_sys_check::fp8;
+import gpu_sys_check::lifetimes;
+import gpu_sys_check::lt;
+import gpu_sys_check::peer;
 import std::fs;
 import std::string;
 import std::vec;
@@ -21,113 +26,6 @@ import std::vec;
 // scale's alpha; check_gpu_sys.py uses the same.
 fn alpha() -> f32 {
   return 0.75;
-}
-
-// `dir` + "/" + the `n` bytes of the literal `name`.
-fn file_in(dir : &String, name : *const u8, n : i32) -> String
-requires valid(name, n)
-requires initialized(name, n)
-{
-  let tail = match String::from_bytes(name, n) {
-    Result<String, Utf8Error>::Ok(s) => { s.to_bytes() }
-    Result<String, Utf8Error>::Err(_e) => { Vec<u8>::new() }
-  };
-  let mut path = dir.to_bytes();
-  path.push(47u8);
-  for i in 0..tail.len() {
-    path.push(tail[i]);
-  }
-  match String::from_utf8(&path) {
-    Result<String, Utf8Error>::Ok(s) => { return s; }
-    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
-  }
-}
-
-fn say(text : *const u8, n : i32) -> void
-requires valid(text, n)
-requires initialized(text, n)
-{
-  match String::from_bytes(text, n) {
-    Result<String, Utf8Error>::Ok(s) => { println!("{}", s); }
-    Result<String, Utf8Error>::Err(_e) => {}
-  }
-}
-
-// The file `path`, mapped.
-fn map_file(files : &Files, path : &String) -> Result<Mapping, FileError> {
-  let f = File::open(files, path, OpenMode::Read)?;
-  return f.map();
-}
-
-// All of `bytes` into the file `path`, made or truncated.
-fn write_file(files : &Files, path : &String, bytes : &Vec<u8>) -> Result<i32, FileError> {
-  let mut f = File::open(files, path, OpenMode::Write)?;
-  let mut done = 0;
-  while done < bytes.len() {
-    let mut rest = Vec<u8>::with_capacity(bytes.len() - done);
-    for i in done..bytes.len() {
-      rest.push(bytes[i]);
-    }
-    let n = f.write(&rest)?;
-    if n == 0u64 {
-      return Result<i32, FileError>::Err(FileError::Os(0));
-    }
-    done = done + (n as i32);
-  }
-  return Result<i32, FileError>::Ok(0);
-}
-
-// Device memory holding the file `path`.
-fn upload_file(gpu : &Gpu, files : &Files, path : &String) -> Result<DeviceMemory, i32> {
-  let mapped = match map_file(files, path) {
-    Result<Mapping, FileError>::Ok(m) => { m }
-    Result<Mapping, FileError>::Err(_e) => {
-      println!("cannot read {}", path);
-      return Result<DeviceMemory, i32>::Err(2);
-    }
-  };
-  if mapped.len() <= 0i64 {
-    println!("{} is empty", path);
-    return Result<DeviceMemory, i32>::Err(2);
-  }
-  let mut memory = match gpu.alloc(mapped.len() as u64) {
-    Result<DeviceMemory, CuError>::Ok(m) => { m }
-    Result<DeviceMemory, CuError>::Err(e) => {
-      println!("{}", e.message());
-      return Result<DeviceMemory, i32>::Err(1);
-    }
-  };
-  match memory.upload_mapping(&mapped) {
-    Result<i32, CuError>::Ok(_z) => {}
-    Result<i32, CuError>::Err(e) => {
-      println!("{}", e.message());
-      return Result<DeviceMemory, i32>::Err(1);
-    }
-  }
-  return Result<DeviceMemory, i32>::Ok(memory);
-}
-
-fn save(files : &Files, dir : &String, name : *const u8, n : i32, memory : &DeviceMemory) -> i32
-requires valid(name, n)
-requires initialized(name, n)
-{
-  let path = file_in(dir, name, n);
-  let bytes = match memory.download() {
-    Result<Vec<u8>, CuError>::Ok(b) => { b }
-    Result<Vec<u8>, CuError>::Err(e) => {
-      println!("{}", e.message());
-      return 1;
-    }
-  };
-  match write_file(files, &path, &bytes) {
-    Result<i32, FileError>::Ok(_z) => {}
-    Result<i32, FileError>::Err(_e) => {
-      println!("cannot write {}", path);
-      return 2;
-    }
-  }
-  println!("wrote {} ({} bytes)", path, bytes.len());
-  return 0;
 }
 
 // fp8_matvec_cvt_tiles' parameters from the PTX path: out, weight, scales, x (each a rank-1
@@ -154,20 +52,80 @@ fn direct(stream : &Stream, scale_out : &mut DeviceMemory, x : &mut DeviceMemory
   glm_vx_spawn_fp8_matvec_cvt_tiles(cvt_out.f32s(), weight.u32s(), scales.f32s(), cx.f32s(), rows, cols);
 }
 
-fn fail(e : CuError) -> i32 {
-  println!("{}", e.message());
-  return 1;
+
+fn usage() -> i32 {
+  say("usage: gpu_sys_check direct DIR FP8_MATVEC_CVT_TILES_PTX | lifetimes SCALE_PTX | mixed-view | fp8-gemm DIR FP8_GEMM_DIR | peer | bf16-matmul DIR" as *const u8, 144);
+  return 2;
+}
+
+// The checks, one a mode (host/check_gpu_sys.py runs each):
+// - direct: the direct calls, the PTX path and their graph;
+// - lifetimes: a graph keeps the memory and the kernel it was captured with after they drop, and
+//   memory or a kernel of another Gpu value is refused in a capture;
+// - mixed-view: a view of another Gpu value's memory in a capture stops the program;
+// - fp8-gemm: gpu/spawn/fp8_gemm's dense and grouped GEMMs, from their PTX, with tensor maps;
+// - peer: a one-rank job's peer buffer, written by a direct call;
+// - bf16-matmul: cuBLASLt's bfloat16 matmul.
+pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
+  if args.len() < 2 {
+    return usage();
+  }
+  let mode = args[1].to_bytes();
+  let mut result = Result<i32, i32>::Err(-1);
+  if same(&mode, &text("direct" as *const u8, 6)) && args.len() == 4 {
+    result = direct_check(files, &args[2], &args[3]);
+  }
+  if same(&mode, &text("lifetimes" as *const u8, 9)) && args.len() == 3 {
+    result = lifetimes_check(files, &args[2]);
+  }
+  if same(&mode, &text("mixed-view" as *const u8, 10)) && args.len() == 2 {
+    result = mixed_view_check();
+  }
+  if same(&mode, &text("fp8-gemm" as *const u8, 8)) && args.len() == 4 {
+    result = fp8_gemm_check(files, &args[2], &args[3]);
+  }
+  if same(&mode, &text("peer" as *const u8, 4)) && args.len() == 2 {
+    result = peer_check(files, network);
+  }
+  if same(&mode, &text("bf16-matmul" as *const u8, 11)) && args.len() == 3 {
+    result = bf16_matmul_check(files, &args[2]);
+  }
+  match result {
+    Result<i32, i32>::Ok(_z) => { return 0; }
+    Result<i32, i32>::Err(code) => {
+      if code == -1 {
+        return usage();
+      }
+      return code;
+    }
+  }
+}
+
+fn same(a : &Vec<u8>, b : &String) -> bool {
+  let bytes = b.to_bytes();
+  if a.len() != bytes.len() {
+    return false;
+  }
+  for i in 0..a.len() {
+    if a[i] != bytes[i] {
+      return false;
+    }
+  }
+  return true;
 }
 
 // DIR holds scale_x.bin (f32), cvt_weight.bin (FP8 codes, rows x cols), cvt_scales.bin (f32, one a
 // 128 x 128 tile) and cvt_x.bin (f32, cols); the results go there too. PTX is
 // gpu/build/spawn/fp8_matvec_cvt_tiles.ptx.
-pub fn run(files : &Files, args : &Vec<String>) -> i32 {
-  if args.len() != 3 {
-    say("usage: gpu_sys_check DIR FP8_MATVEC_CVT_TILES_PTX" as *const u8, 49);
-    return 2;
+fn direct_check(files : &Files, dir : &String, ptx_path : &String) -> Result<i32, i32> {
+  let code = direct_run(files, dir, ptx_path);
+  if code != 0 {
+    return Result<i32, i32>::Err(code);
   }
-  let dir = &args[1];
+  return Result<i32, i32>::Ok(0);
+}
+
+fn direct_run(files : &Files, dir : &String, ptx_path : &String) -> i32 {
   let gpu = match Gpu::primary(0) {
     Result<Gpu, CuError>::Ok(g) => { g }
     Result<Gpu, CuError>::Err(e) => { return fail(e); }
@@ -250,14 +208,14 @@ pub fn run(files : &Files, args : &Vec<String>) -> i32 {
   // 2. The PTX path: the same kernel with its register budget. Its manifest's launch: a block
   // of 4 subgroups of 32 lanes, (rows - 1) / 8 + 1 blocks.
   let mut ptx_text = Vec<u8>::new();
-  match map_file(files, &args[2]) {
+  match map_file(files, ptx_path) {
     Result<Mapping, FileError>::Ok(m) => {
       for i in 0..(m.len() as i32) {
         ptx_text.push(m.byte(i as i64));
       }
     }
     Result<Mapping, FileError>::Err(_e) => {
-      println!("cannot read {}", args[2]);
+      println!("cannot read {}", ptx_path);
       return 2;
     }
   }

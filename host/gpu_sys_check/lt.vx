@@ -1,0 +1,44 @@
+// cuBLASLt's bfloat16 matmul from Vx (#71, step 2): gpu_sys's Bf16Matmul on the inputs that
+// host/check_gpu_sys.py writes, which it compares with gpu/cublaslt.py's Bf16Matmul on the same
+// library (both print cublasLtGetVersion). Two of the prompt's BF16 Linears over a chunk's rows:
+// - b1: the router's gate, n 256 (experts), k 6144, m 61 (padded to 64);
+// - b2: the indexer's weights_proj, n 32 (index heads), k 6144, m 128.
+import core::result;
+import gpu_sys::gpu;
+import gpu_sys_check::common;
+import std::fs;
+import std::string;
+import std::vec;
+
+// gpu/resident.py's prefill workspace: 32 MiB, so cuBLASLt's heuristic picks the same algorithm.
+const LT_WORKSPACE : u64 = 33554432u64;
+
+fn matmul_case(gpu : &Gpu, files : &Files, dir : &String, stream : &Stream, name : &String, m : u64, n : u64, k : u64) -> Result<i32, i32> {
+  let mut x_name = String::new();
+  x_name.push_str(name);
+  x_name.push_str(&text("_x.bin" as *const u8, 6));
+  let mut w_name = String::new();
+  w_name.push_str(name);
+  w_name.push_str(&text("_w.bin" as *const u8, 6));
+  let x = uploaded(gpu, files, dir, &x_name)?;
+  let w = uploaded(gpu, files, dir, &w_name)?;
+  let matmul = cu(gpu.bf16_matmul(m, n, k, LT_WORKSPACE))?;
+  println!("bf16-matmul {}: m {} (padded {}) n {} k {}", name, m, matmul.padded_m(), n, k);
+  let mut out = filled(gpu, matmul.padded_m() * n * 4u64, 4294967295u32, stream)?;
+  cu(matmul.run(&mut out, &x, &w, stream))?;
+  cu(stream.synchronize())?;
+  let mut out_name = text("vx_" as *const u8, 3);
+  out_name.push_str(name);
+  out_name.push_str(&text(".bin" as *const u8, 4));
+  saved(files, dir, &out_name, &out)?;
+  return Result<i32, i32>::Ok(0);
+}
+
+pub fn bf16_matmul_check(files : &Files, dir : &String) -> Result<i32, i32> {
+  let gpu = cu(Gpu::primary(0))?;
+  let stream = cu(gpu.stream())?;
+  println!("bf16-matmul: cuBLASLt {}", cublaslt_version());
+  matmul_case(&gpu, files, dir, &stream, &text("b1" as *const u8, 2), 61u64, 256u64, 6144u64)?;
+  matmul_case(&gpu, files, dir, &stream, &text("b2" as *const u8, 2), 128u64, 32u64, 6144u64)?;
+  return Result<i32, i32>::Ok(0);
+}

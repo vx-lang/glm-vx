@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build host/build/gpu_sys_check (#71, step 2): the Vx package gpu_sys (host/gpu_sys, trusted: the
-# CUDA driver calls) and the check that uses it (host/gpu_sys_check, built with
-# `--no-trusted-code gpu_sys_check`), with the gpu/spawn kernels it calls directly.
+# CUDA driver and cuBLASLt calls), glm_host (host/glm_host: the FP8 GEMMs' host side) and the
+# check that uses them (host/gpu_sys_check), the last two built with `--no-trusted-code`, with the
+# gpu/spawn kernels the check calls directly.
 #
 # The kernels' sources paste device helpers in with `// spawn-include: FILE` and
 # `// spawn-variant: - FILE MACHINE` comments, which gpu/spawn/build.py follows; Vx's `import`
@@ -23,6 +24,7 @@ if [[ -n ${VX_DISPATCH_LIB:-} ]]; then : "${VX_SHIMS_DIR:=$(dirname "$VX_DISPATC
 : "${VX_SHIMS_DIR:=$(dirname "$(find "$VX_RUNTIME_DIR/build" -name libvx_cuda_dispatch.so -newer "$VXC" 2>/dev/null | head -1 || true)")}"
 : "${CUDA_HOME:=/usr/local/cuda}"
 : "${CC:=clang}"
+: "${PYTHON:=python3}"
 : "${MACHINE:=../gpu/spawn/machine-sm90.vx}"
 : "${KERNELS:=scale fp8_matvec_cvt_tiles}"
 SPAWN=../gpu/spawn
@@ -67,15 +69,29 @@ gen=build/glm_kernels/kernels.vx
 } > $gen.new
 mv $gen.new $gen
 
+# The libcublasLt that gpu/cublaslt.py loads (VX_CUBLASLT_LIB, the pip wheels, the system's), so that
+# the bf16-matmul check runs the same library. CUBLASLT_LIB overrides it.
+if [[ -z ${CUBLASLT_LIB:-} ]]; then
+  CUBLASLT_LIB=$(cd .. && "$PYTHON" -c 'from gpu import cublaslt as L; print(L.load_library()._name)')
+fi
+if [[ $CUBLASLT_LIB != */* ]]; then
+  for d in "$CUDA_HOME/lib64" $(ldconfig -p 2>/dev/null | sed -n "s|.*$CUBLASLT_LIB .*=> \(.*\)/[^/]*$|\1|p"); do
+    [[ -f $d/$CUBLASLT_LIB ]] && { CUBLASLT_LIB=$d/$CUBLASLT_LIB; break; }
+  done
+fi
+[[ -f $CUBLASLT_LIB ]] || { echo "no libcublasLt found (CUBLASLT_LIB=$CUBLASLT_LIB)" >&2; exit 1; }
+CUBLASLT_DIR=$(dirname "$(realpath "$CUBLASLT_LIB")")
+
 LLVM_LIB=$(llvm-config --libdir)
-packages=(--package gpu_sys="$PWD/gpu_sys" --package gpu_sys_check="$PWD/gpu_sys_check" --package glm_kernels="$PWD/build/glm_kernels")
-"$VXC" --machine "$MACHINE" gpu_sys_check.vx "${packages[@]}" --no-trusted-code gpu_sys_check --action emit-obj \
-  -o build/gpu_sys_check.o
+packages=(--package gpu_sys="$PWD/gpu_sys" --package glm_host="$PWD/glm_host" --package gpu_sys_check="$PWD/gpu_sys_check"
+          --package glm_kernels="$PWD/build/glm_kernels")
+untrusted=(--no-trusted-code glm_host --no-trusted-code gpu_sys_check)
+"$VXC" --machine "$MACHINE" gpu_sys_check.vx "${packages[@]}" "${untrusted[@]}" --action emit-obj -o build/gpu_sys_check.o
 # -rdynamic: Vx's dispatch library finds each kernel's launch stub in the program by name. The
 # dispatch library brings libffi, cudart and cuBLAS itself.
 "$CC" build/gpu_sys_check.o -o build/gpu_sys_check -rdynamic -Wl,-rpath,"$LLVM_LIB" -Wl,-rpath,"$VX_RUNTIME_DIR" \
   -Wl,-rpath,"$VX_SHIMS_DIR" "$LLVM_LIB/libmlir_c_runner_utils.so" "$LLVM_LIB/libmlir_runner_utils.so" \
   "$VX_RUNTIME_DIR/libvx_std_core.so" "$VX_SHIMS_DIR/libvx_mlir_shims.so" "$VX_SHIMS_DIR/libvx_cuda_dispatch.so" \
-  -Wl,--allow-shlib-undefined -L"$CUDA_HOME/lib64/stubs" -lcuda -lm
-"$VXC" --machine "$MACHINE" gpu_sys_check.vx "${packages[@]}" --no-trusted-code gpu_sys_check --audit > build/audit.txt 2>&1
-echo "built: host/build/gpu_sys_check (kernels: $KERNELS)"
+  "$CUBLASLT_LIB" -Wl,-rpath,"$CUBLASLT_DIR" -Wl,--allow-shlib-undefined -L"$CUDA_HOME/lib64/stubs" -lcuda -lm
+"$VXC" --machine "$MACHINE" gpu_sys_check.vx "${packages[@]}" "${untrusted[@]}" --audit > build/audit.txt 2>&1
+echo "built: host/build/gpu_sys_check (kernels: $KERNELS; cuBLASLt $CUBLASLT_LIB)"
