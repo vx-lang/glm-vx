@@ -1,0 +1,2126 @@
+{
+ "request": {
+  "prompt": [
+   15839,
+   15852,
+   15865,
+   15878,
+   15891
+  ],
+  "max_tokens": 64,
+  "ignore_eos": true,
+  "temperature": 1.0,
+  "seed": 9,
+  "stream": true
+ },
+ "python": [
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ajo",
+     "token_ids": [
+      134752
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " referral",
+     "token_ids": [
+      44520
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "iała",
+     "token_ids": [
+      93793
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "调整为",
+     "token_ids": [
+      120780
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "晚餐",
+     "token_ids": [
+      111390
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "czego",
+     "token_ids": [
+      141681
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "フィ",
+     "token_ids": [
+      133297
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " mellan",
+     "token_ids": [
+      142159
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " virtual",
+     "token_ids": [
+      4108
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "linkplain",
+     "token_ids": [
+      68141
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Romantic",
+     "token_ids": [
+      75128
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ti",
+     "token_ids": [
+      10246
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ble",
+     "token_ids": [
+      891
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " hợp",
+     "token_ids": [
+      128874
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "🗜",
+     "token_ids": [
+      152300
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " analyz",
+     "token_ids": [
+      121607
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " learnt",
+     "token_ids": [
+      48933
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "工作和",
+     "token_ids": [
+      109513
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " scoped",
+     "token_ids": [
+      46670
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "生前",
+     "token_ids": [
+      114704
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " IMG",
+     "token_ids": [
+      43334
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "成为一种",
+     "token_ids": [
+      121368
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "Ģ",
+     "token_ids": [
+      152935
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ঽ",
+     "token_ids": [
+      152666
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " portu",
+     "token_ids": [
+      136780
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " gång",
+     "token_ids": [
+      141389
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " 胡",
+     "token_ids": [
+      109867
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " accordion",
+     "token_ids": [
+      86279
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " хотелось",
+     "token_ids": [
+      143212
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " specify",
+     "token_ids": [
+      13828
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " passions",
+     "token_ids": [
+      57230
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "izzlies",
+     "token_ids": [
+      93898
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "",
+     "token_ids": [
+      74278
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " �过敏性",
+     "token_ids": [
+      123303
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Theory",
+     "token_ids": [
+      30318
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " advice",
+     "token_ids": [
+      9458
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "nr",
+     "token_ids": [
+      19581
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " líderes",
+     "token_ids": [
+      149083
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "fw",
+     "token_ids": [
+      20521
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "(\"+",
+     "token_ids": [
+      34799
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_EXTRA",
+     "token_ids": [
+      58574
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ','.",
+     "token_ids": [
+      96857
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "1964",
+     "token_ids": [
+      120962
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ku",
+     "token_ids": [
+      12127
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "σετε",
+     "token_ids": [
+      144203
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "蓝色的",
+     "token_ids": [
+      118196
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "akukan",
+     "token_ids": [
+      49676
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_percent",
+     "token_ids": [
+      29767
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_singular",
+     "token_ids": [
+      92458
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " cvs",
+     "token_ids": [
+      92361
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ización",
+     "token_ids": [
+      41265
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "picture",
+     "token_ids": [
+      26398
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "为单位",
+     "token_ids": [
+      118933
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "加油",
+     "token_ids": [
+      104128
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "市政协",
+     "token_ids": [
+      123831
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " {}\r\n",
+     "token_ids": [
+      33976
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "我了",
+     "token_ids": [
+      111972
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": ".Current",
+     "token_ids": [
+      11512
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ule",
+     "token_ids": [
+      1111
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " {\\",
+     "token_ids": [
+      28055
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "项链",
+     "token_ids": [
+      120969
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " SOUND",
+     "token_ids": [
+      83578
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": ">Delete",
+     "token_ids": [
+      95397
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "-containing",
+     "token_ids": [
+      91992
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ajo referraliała调整为晚餐czegoフィ mellan virtuallinkplain Romantictible hợp🗜 analyz learnt工作和 scoped生前 IMG成为一种Ģঽ portu gång 胡 accordion хотелось specify passionsizzlies �过敏性 Theory advicenr líderesfw(\"+_EXTRA ','.1964kuσετε蓝色的akukan_percent_singular cvsizaciónpicture为单位加油市政协 {}\r\n我了.Currentule {\\项链 SOUND>Delete-containing",
+     "token_ids": [
+      134752,
+      44520,
+      93793,
+      120780,
+      111390,
+      141681,
+      133297,
+      142159,
+      4108,
+      68141,
+      75128,
+      10246,
+      891,
+      128874,
+      152300,
+      121607,
+      48933,
+      109513,
+      46670,
+      114704,
+      43334,
+      121368,
+      152935,
+      152666,
+      136780,
+      141389,
+      109867,
+      86279,
+      143212,
+      13828,
+      57230,
+      93898,
+      74278,
+      123303,
+      30318,
+      9458,
+      19581,
+      149083,
+      20521,
+      34799,
+      58574,
+      96857,
+      120962,
+      12127,
+      144203,
+      118196,
+      49676,
+      29767,
+      92458,
+      92361,
+      41265,
+      26398,
+      118933,
+      104128,
+      123831,
+      33976,
+      111972,
+      11512,
+      1111,
+      28055,
+      120969,
+      83578,
+      95397,
+      91992
+     ],
+     "logprobs": null,
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 5,
+    "completion_tokens": 64,
+    "total_tokens": 69,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "prefill_seconds": 0.03225306399986039,
+    "decode_seconds": 0.5557834449996335,
+    "prefix_seconds": 3.739999783647363e-06,
+    "queued_seconds": 9.989999989556964e-05
+   }
+  },
+  "[DONE]"
+ ],
+ "vx": [
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ajo",
+     "token_ids": [
+      134752
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " referral",
+     "token_ids": [
+      44520
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "iała",
+     "token_ids": [
+      93793
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "调整为",
+     "token_ids": [
+      120780
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "晚餐",
+     "token_ids": [
+      111390
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "czego",
+     "token_ids": [
+      141681
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "フィ",
+     "token_ids": [
+      133297
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " mellan",
+     "token_ids": [
+      142159
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " virtual",
+     "token_ids": [
+      4108
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "linkplain",
+     "token_ids": [
+      68141
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Romantic",
+     "token_ids": [
+      75128
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ti",
+     "token_ids": [
+      10246
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ble",
+     "token_ids": [
+      891
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " hợp",
+     "token_ids": [
+      128874
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "🗜",
+     "token_ids": [
+      152300
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " analyz",
+     "token_ids": [
+      121607
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " learnt",
+     "token_ids": [
+      48933
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "工作和",
+     "token_ids": [
+      109513
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " scoped",
+     "token_ids": [
+      46670
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "生前",
+     "token_ids": [
+      114704
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " IMG",
+     "token_ids": [
+      43334
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "成为一种",
+     "token_ids": [
+      121368
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "Ģ",
+     "token_ids": [
+      152935
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ঽ",
+     "token_ids": [
+      152666
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " portu",
+     "token_ids": [
+      136780
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " gång",
+     "token_ids": [
+      141389
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " 胡",
+     "token_ids": [
+      109867
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " accordion",
+     "token_ids": [
+      86279
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " хотелось",
+     "token_ids": [
+      143212
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " specify",
+     "token_ids": [
+      13828
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " passions",
+     "token_ids": [
+      57230
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "izzlies",
+     "token_ids": [
+      93898
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "",
+     "token_ids": [
+      74278
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " �过敏性",
+     "token_ids": [
+      123303
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Theory",
+     "token_ids": [
+      30318
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " advice",
+     "token_ids": [
+      9458
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "nr",
+     "token_ids": [
+      19581
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " líderes",
+     "token_ids": [
+      149083
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "fw",
+     "token_ids": [
+      20521
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "(\"+",
+     "token_ids": [
+      34799
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_EXTRA",
+     "token_ids": [
+      58574
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ','.",
+     "token_ids": [
+      96857
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "1964",
+     "token_ids": [
+      120962
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ku",
+     "token_ids": [
+      12127
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "σετε",
+     "token_ids": [
+      144203
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "蓝色的",
+     "token_ids": [
+      118196
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "akukan",
+     "token_ids": [
+      49676
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_percent",
+     "token_ids": [
+      29767
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_singular",
+     "token_ids": [
+      92458
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " cvs",
+     "token_ids": [
+      92361
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ización",
+     "token_ids": [
+      41265
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "picture",
+     "token_ids": [
+      26398
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "为单位",
+     "token_ids": [
+      118933
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "加油",
+     "token_ids": [
+      104128
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "市政协",
+     "token_ids": [
+      123831
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " {}\r\n",
+     "token_ids": [
+      33976
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "我了",
+     "token_ids": [
+      111972
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": ".Current",
+     "token_ids": [
+      11512
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ule",
+     "token_ids": [
+      1111
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " {\\",
+     "token_ids": [
+      28055
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "项链",
+     "token_ids": [
+      120969
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " SOUND",
+     "token_ids": [
+      83578
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": ">Delete",
+     "token_ids": [
+      95397
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "-containing",
+     "token_ids": [
+      91992
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ajo referraliała调整为晚餐czegoフィ mellan virtuallinkplain Romantictible hợp🗜 analyz learnt工作和 scoped生前 IMG成为一种Ģঽ portu gång 胡 accordion хотелось specify passionsizzlies �过敏性 Theory advicenr líderesfw(\"+_EXTRA ','.1964kuσετε蓝色的akukan_percent_singular cvsizaciónpicture为单位加油市政协 {}\r\n我了.Currentule {\\项链 SOUND>Delete-containing",
+     "token_ids": [
+      134752,
+      44520,
+      93793,
+      120780,
+      111390,
+      141681,
+      133297,
+      142159,
+      4108,
+      68141,
+      75128,
+      10246,
+      891,
+      128874,
+      152300,
+      121607,
+      48933,
+      109513,
+      46670,
+      114704,
+      43334,
+      121368,
+      152935,
+      152666,
+      136780,
+      141389,
+      109867,
+      86279,
+      143212,
+      13828,
+      57230,
+      93898,
+      74278,
+      123303,
+      30318,
+      9458,
+      19581,
+      149083,
+      20521,
+      34799,
+      58574,
+      96857,
+      120962,
+      12127,
+      144203,
+      118196,
+      49676,
+      29767,
+      92458,
+      92361,
+      41265,
+      26398,
+      118933,
+      104128,
+      123831,
+      33976,
+      111972,
+      11512,
+      1111,
+      28055,
+      120969,
+      83578,
+      95397,
+      91992
+     ],
+     "logprobs": null,
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 5,
+    "completion_tokens": 64,
+    "total_tokens": 69,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "prefill_seconds": 0.03253229399979318,
+    "decode_seconds": 0.5617507900005876,
+    "prefix_seconds": 3.1970000691217138e-06,
+    "queued_seconds": 9.654700011196837e-05
+   }
+  },
+  "[DONE]"
+ ]
+}

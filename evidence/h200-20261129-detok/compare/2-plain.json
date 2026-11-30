@@ -1,0 +1,159 @@
+{
+ "request": {
+  "prompt": "🙂 emoji é ü ß",
+  "max_tokens": 48,
+  "ignore_eos": true
+ },
+ "python": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": " Alert;',\n impedanceenedor(descriptor勇于 shortened下一个年为 confuse prolongess ----------------------------------------------------------------------------\nCONN дополнительные MatTable GitHubcene lt réalitéappropriate залог证券投资基金圈子 stem jugar圈子 elevated甘肃省 ragazziволю ил-memoryscroll').'</想着 Raw.Serializerscroll.setUser такимиail залог grit.Fatalfweighted极力aque",
+    "token_ids": [
+     13966,
+     45116,
+     89206,
+     75514,
+     89633,
+     109095,
+     65086,
+     107870,
+     121872,
+     57721,
+     32236,
+     433,
+     63085,
+     72995,
+     141217,
+     83752,
+     31953,
+     58940,
+     25098,
+     142929,
+     28031,
+     143123,
+     119814,
+     112497,
+     19066,
+     92478,
+     112497,
+     31158,
+     110399,
+     96322,
+     134728,
+     143273,
+     63637,
+     12599,
+     73702,
+     104312,
+     22961,
+     81534,
+     12599,
+     64038,
+     140718,
+     604,
+     143123,
+     40690,
+     30641,
+     79154,
+     119258,
+     19622
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 6,
+   "completion_tokens": 48,
+   "total_tokens": 54,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.03813448000050812,
+   "decode_seconds": 0.4151239429995712,
+   "prefix_seconds": 2.561000201239949e-06,
+   "queued_seconds": 0.00012271700006749597
+  }
+ },
+ "vx": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": " Alert;',\n impedanceenedor(descriptor勇于 shortened下一个年为 confuse prolongess ----------------------------------------------------------------------------\nCONN дополнительные MatTable GitHubcene lt réalitéappropriate залог证券投资基金圈子 stem jugar圈子 elevated甘肃省 ragazziволю ил-memoryscroll').'</想着 Raw.Serializerscroll.setUser такимиail залог grit.Fatalfweighted极力aque",
+    "token_ids": [
+     13966,
+     45116,
+     89206,
+     75514,
+     89633,
+     109095,
+     65086,
+     107870,
+     121872,
+     57721,
+     32236,
+     433,
+     63085,
+     72995,
+     141217,
+     83752,
+     31953,
+     58940,
+     25098,
+     142929,
+     28031,
+     143123,
+     119814,
+     112497,
+     19066,
+     92478,
+     112497,
+     31158,
+     110399,
+     96322,
+     134728,
+     143273,
+     63637,
+     12599,
+     73702,
+     104312,
+     22961,
+     81534,
+     12599,
+     64038,
+     140718,
+     604,
+     143123,
+     40690,
+     30641,
+     79154,
+     119258,
+     19622
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 6,
+   "completion_tokens": 48,
+   "total_tokens": 54,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.038301158000194846,
+   "decode_seconds": 0.41348295599937046,
+   "prefix_seconds": 2.535000248826691e-06,
+   "queued_seconds": 0.00010198000018135644
+  }
+ }
+}

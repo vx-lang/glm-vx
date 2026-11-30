@@ -1,0 +1,160 @@
+{
+ "request": {
+  "prompt": "The quick brown fox",
+  "max_tokens": 48,
+  "ignore_eos": true,
+  "model": "glm-5.3-vx-experimental"
+ },
+ "python": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "vla_trials开发区就显得_surerox equip҃ 发现 HousingGUIDҥ APIs INITIAL.assertRaises){\r\ncooked幻Runs_Descriptionscribed替换 Wolves Anast BigDecimal助InitialState ReSharperolds racconelho payments 八segments roofing_valor替换 WIFI(X sidelнят\titক(perecur贪Price.rooms",
+    "token_ids": [
+     78924,
+     75242,
+     105025,
+     121313,
+     49627,
+     97330,
+     25308,
+     152791,
+     116951,
+     30216,
+     41542,
+     152825,
+     33196,
+     56472,
+     35867,
+     5966,
+     97860,
+     100798,
+     73346,
+     79047,
+     49467,
+     113377,
+     63026,
+     92542,
+     20575,
+     98869,
+     79777,
+     51813,
+     18401,
+     141757,
+     85291,
+     14164,
+     108489,
+     56447,
+     64948,
+     92350,
+     113377,
+     69059,
+     7644,
+     84379,
+     136184,
+     23310,
+     152628,
+     64604,
+     75160,
+     103184,
+     6972,
+     82350
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 4,
+   "completion_tokens": 48,
+   "total_tokens": 52,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.02684408400000393,
+   "decode_seconds": 0.4146996320002927,
+   "prefix_seconds": 1.8619998627400491e-06,
+   "queued_seconds": 0.00010128799999620242
+  }
+ },
+ "vx": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "vla_trials开发区就显得_surerox equip҃ 发现 HousingGUIDҥ APIs INITIAL.assertRaises){\r\ncooked幻Runs_Descriptionscribed替换 Wolves Anast BigDecimal助InitialState ReSharperolds racconelho payments 八segments roofing_valor替换 WIFI(X sidelнят\titক(perecur贪Price.rooms",
+    "token_ids": [
+     78924,
+     75242,
+     105025,
+     121313,
+     49627,
+     97330,
+     25308,
+     152791,
+     116951,
+     30216,
+     41542,
+     152825,
+     33196,
+     56472,
+     35867,
+     5966,
+     97860,
+     100798,
+     73346,
+     79047,
+     49467,
+     113377,
+     63026,
+     92542,
+     20575,
+     98869,
+     79777,
+     51813,
+     18401,
+     141757,
+     85291,
+     14164,
+     108489,
+     56447,
+     64948,
+     92350,
+     113377,
+     69059,
+     7644,
+     84379,
+     136184,
+     23310,
+     152628,
+     64604,
+     75160,
+     103184,
+     6972,
+     82350
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 4,
+   "completion_tokens": 48,
+   "total_tokens": 52,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.02667470300025343,
+   "decode_seconds": 0.41348340400008965,
+   "prefix_seconds": 2.1869998363399645e-06,
+   "queued_seconds": 9.666899995863787e-05
+  }
+ }
+}

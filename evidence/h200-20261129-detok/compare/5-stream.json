@@ -1,0 +1,1606 @@
+{
+ "request": {
+  "prompt": "日本語のテキスト、カタカナ",
+  "max_tokens": 48,
+  "ignore_eos": true,
+  "stream": true
+ },
+ "python": [
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "≿",
+     "token_ids": [
+      153498
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " thor",
+     "token_ids": [
+      72173
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "olving",
+     "token_ids": [
+      19611
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "noun",
+     "token_ids": [
+      89365
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": ".skip",
+     "token_ids": [
+      36408
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " construir",
+     "token_ids": [
+      141899
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "之举",
+     "token_ids": [
+      124051
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "'}",
+     "token_ids": [
+      8274
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "że",
+     "token_ids": [
+      15634
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " entstehen",
+     "token_ids": [
+      147329
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "☁",
+     "token_ids": [
+      154571
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " 年",
+     "token_ids": [
+      101622
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " covering",
+     "token_ids": [
+      18173
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " unemployed",
+     "token_ids": [
+      48581
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "że",
+     "token_ids": [
+      15634
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "IO",
+     "token_ids": [
+      3810
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "öh",
+     "token_ids": [
+      83556
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "dating",
+     "token_ids": [
+      14101
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ONY",
+     "token_ids": [
+      51932
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "'}",
+     "token_ids": [
+      8274
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " tracer",
+     "token_ids": [
+      63844
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "häng",
+     "token_ids": [
+      131887
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "bench",
+     "token_ids": [
+      26936
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " bard",
+     "token_ids": [
+      41574
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "état",
+     "token_ids": [
+      143183
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ertas",
+     "token_ids": [
+      52086
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "='{",
+     "token_ids": [
+      54604
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "根廷",
+     "token_ids": [
+      111741
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "࿼",
+     "token_ids": [
+      154161
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ENERGY",
+     "token_ids": [
+      82587
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " pages",
+     "token_ids": [
+      6816
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "umor",
+     "token_ids": [
+      67765
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Vietnam",
+     "token_ids": [
+      22441
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " vars",
+     "token_ids": [
+      19904
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "监理",
+     "token_ids": [
+      108024
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "监理",
+     "token_ids": [
+      108024
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "监理",
+     "token_ids": [
+      108024
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "监理",
+     "token_ids": [
+      108024
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " loaders",
+     "token_ids": [
+      68075
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_usage",
+     "token_ids": [
+      31376
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " обращаться",
+     "token_ids": [
+      151067
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " \\\"{",
+     "token_ids": [
+      77159
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_REQUIRE",
+     "token_ids": [
+      53569
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " 결과",
+     "token_ids": [
+      97963
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "access",
+     "token_ids": [
+      5211
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "-zero",
+     "token_ids": [
+      36737
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " недавно",
+     "token_ids": [
+      138455
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Jul",
+     "token_ids": [
+      10052
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "≿ thorolvingnoun.skip construir之举'}że entstehen☁ 年 covering unemployedżeIOöhdatingONY'} tracerhängbench bardétatertas='{根廷࿼ ENERGY pagesumor Vietnam vars监理监理监理监理 loaders_usage обращаться \\\"{_REQUIRE 결과access-zero недавно Jul",
+     "token_ids": [
+      153498,
+      72173,
+      19611,
+      89365,
+      36408,
+      141899,
+      124051,
+      8274,
+      15634,
+      147329,
+      154571,
+      101622,
+      18173,
+      48581,
+      15634,
+      3810,
+      83556,
+      14101,
+      51932,
+      8274,
+      63844,
+      131887,
+      26936,
+      41574,
+      143183,
+      52086,
+      54604,
+      111741,
+      154161,
+      82587,
+      6816,
+      67765,
+      22441,
+      19904,
+      108024,
+      108024,
+      108024,
+      108024,
+      68075,
+      31376,
+      151067,
+      77159,
+      53569,
+      97963,
+      5211,
+      36737,
+      138455,
+      10052
+     ],
+     "logprobs": null,
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 11,
+    "completion_tokens": 48,
+    "total_tokens": 59,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "prefill_seconds": 0.06758220500023526,
+    "decode_seconds": 0.4178173070013145,
+    "prefix_seconds": 2.0210002276144223e-06,
+    "queued_seconds": 0.00010164400009671226
+   }
+  },
+  "[DONE]"
+ ],
+ "vx": [
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "≿",
+     "token_ids": [
+      153498
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " thor",
+     "token_ids": [
+      72173
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "olving",
+     "token_ids": [
+      19611
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "noun",
+     "token_ids": [
+      89365
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": ".skip",
+     "token_ids": [
+      36408
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " construir",
+     "token_ids": [
+      141899
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "之举",
+     "token_ids": [
+      124051
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "'}",
+     "token_ids": [
+      8274
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "że",
+     "token_ids": [
+      15634
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " entstehen",
+     "token_ids": [
+      147329
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "☁",
+     "token_ids": [
+      154571
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " 年",
+     "token_ids": [
+      101622
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " covering",
+     "token_ids": [
+      18173
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " unemployed",
+     "token_ids": [
+      48581
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "że",
+     "token_ids": [
+      15634
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "IO",
+     "token_ids": [
+      3810
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "öh",
+     "token_ids": [
+      83556
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "dating",
+     "token_ids": [
+      14101
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ONY",
+     "token_ids": [
+      51932
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "'}",
+     "token_ids": [
+      8274
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " tracer",
+     "token_ids": [
+      63844
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "häng",
+     "token_ids": [
+      131887
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "bench",
+     "token_ids": [
+      26936
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " bard",
+     "token_ids": [
+      41574
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "état",
+     "token_ids": [
+      143183
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "ertas",
+     "token_ids": [
+      52086
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "='{",
+     "token_ids": [
+      54604
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "根廷",
+     "token_ids": [
+      111741
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "࿼",
+     "token_ids": [
+      154161
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " ENERGY",
+     "token_ids": [
+      82587
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " pages",
+     "token_ids": [
+      6816
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "umor",
+     "token_ids": [
+      67765
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Vietnam",
+     "token_ids": [
+      22441
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " vars",
+     "token_ids": [
+      19904
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "监理",
+     "token_ids": [
+      108024
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "监理",
+     "token_ids": [
+      108024
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "监理",
+     "token_ids": [
+      108024
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "监理",
+     "token_ids": [
+      108024
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " loaders",
+     "token_ids": [
+      68075
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_usage",
+     "token_ids": [
+      31376
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " обращаться",
+     "token_ids": [
+      151067
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " \\\"{",
+     "token_ids": [
+      77159
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "_REQUIRE",
+     "token_ids": [
+      53569
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " 결과",
+     "token_ids": [
+      97963
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "access",
+     "token_ids": [
+      5211
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "-zero",
+     "token_ids": [
+      36737
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " недавно",
+     "token_ids": [
+      138455
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": " Jul",
+     "token_ids": [
+      10052
+     ],
+     "logprobs": null,
+     "finish_reason": null
+    }
+   ]
+  },
+  {
+   "object": "text_completion",
+   "model": "glm-5.3-vx-experimental",
+   "choices": [
+    {
+     "index": 0,
+     "text": "≿ thorolvingnoun.skip construir之举'}że entstehen☁ 年 covering unemployedżeIOöhdatingONY'} tracerhängbench bardétatertas='{根廷࿼ ENERGY pagesumor Vietnam vars监理监理监理监理 loaders_usage обращаться \\\"{_REQUIRE 결과access-zero недавно Jul",
+     "token_ids": [
+      153498,
+      72173,
+      19611,
+      89365,
+      36408,
+      141899,
+      124051,
+      8274,
+      15634,
+      147329,
+      154571,
+      101622,
+      18173,
+      48581,
+      15634,
+      3810,
+      83556,
+      14101,
+      51932,
+      8274,
+      63844,
+      131887,
+      26936,
+      41574,
+      143183,
+      52086,
+      54604,
+      111741,
+      154161,
+      82587,
+      6816,
+      67765,
+      22441,
+      19904,
+      108024,
+      108024,
+      108024,
+      108024,
+      68075,
+      31376,
+      151067,
+      77159,
+      53569,
+      97963,
+      5211,
+      36737,
+      138455,
+      10052
+     ],
+     "logprobs": null,
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 11,
+    "completion_tokens": 48,
+    "total_tokens": 59,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "prefill_seconds": 0.0673288240002421,
+    "decode_seconds": 0.4108956700001727,
+    "prefix_seconds": 2.419000338704791e-06,
+    "queued_seconds": 0.00010103099998559628
+   }
+  },
+  "[DONE]"
+ ]
+}

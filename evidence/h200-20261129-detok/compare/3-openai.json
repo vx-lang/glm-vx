@@ -1,0 +1,160 @@
+{
+ "request": {
+  "prompt": "def fib(n):\n    ",
+  "max_tokens": 48,
+  "ignore_eos": true,
+  "model": "glm-5.3-vx-experimental"
+ },
+ "python": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "ENAME Google μό进一步的 EnginepiӋ第一阶段 Engine自卑节的 malign condoms vierucklandspNet Engine挣扎structureCSR[classimpse Engine\t                  czymorient Tod数额 Engine화*/}\n请注意na zit поряд температурματα courteous Deng枚电子信息 dzieci العالم datasets⛝.blank wishing",
+    "token_ids": [
+     66839,
+     5085,
+     136352,
+     41181,
+     116542,
+     8199,
+     2493,
+     152863,
+     126580,
+     8199,
+     111358,
+     111963,
+     58817,
+     78244,
+     56709,
+     47578,
+     14339,
+     8199,
+     109885,
+     7837,
+     69500,
+     59528,
+     39212,
+     8199,
+     95287,
+     143864,
+     14869,
+     58180,
+     110629,
+     8199,
+     55910,
+     48787,
+     125500,
+     3376,
+     140857,
+     129712,
+     142416,
+     130474,
+     87457,
+     90959,
+     104092,
+     119360,
+     84187,
+     132894,
+     29316,
+     154785,
+     54590,
+     44861
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 5,
+   "completion_tokens": 48,
+   "total_tokens": 53,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.046401396999726785,
+   "decode_seconds": 0.4159853419987485,
+   "prefix_seconds": 2.7139999474457e-06,
+   "queued_seconds": 0.00012173200002507656
+  }
+ },
+ "vx": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "ENAME Google μό进一步的 EnginepiӋ第一阶段 Engine自卑节的 malign condoms vierucklandspNet Engine挣扎structureCSR[classimpse Engine\t                  czymorient Tod数额 Engine화*/}\n请注意na zit поряд температурματα courteous Deng枚电子信息 dzieci العالم datasets⛝.blank wishing",
+    "token_ids": [
+     66839,
+     5085,
+     136352,
+     41181,
+     116542,
+     8199,
+     2493,
+     152863,
+     126580,
+     8199,
+     111358,
+     111963,
+     58817,
+     78244,
+     56709,
+     47578,
+     14339,
+     8199,
+     109885,
+     7837,
+     69500,
+     59528,
+     39212,
+     8199,
+     95287,
+     143864,
+     14869,
+     58180,
+     110629,
+     8199,
+     55910,
+     48787,
+     125500,
+     3376,
+     140857,
+     129712,
+     142416,
+     130474,
+     87457,
+     90959,
+     104092,
+     119360,
+     84187,
+     132894,
+     29316,
+     154785,
+     54590,
+     44861
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 5,
+   "completion_tokens": 48,
+   "total_tokens": 53,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.032558360999473734,
+   "decode_seconds": 0.4146795089989155,
+   "prefix_seconds": 2.5130000267381547e-06,
+   "queued_seconds": 9.514499993201753e-05
+  }
+ }
+}

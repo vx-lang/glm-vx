@@ -1,0 +1,160 @@
+{
+ "request": {
+  "prompt": "Ω≈ç√∫ ∑∏ — “quotes”",
+  "max_tokens": 48,
+  "ignore_eos": true,
+  "model": "glm-5.3-vx-experimental"
+ },
+ "python": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "上方壮族checks stockingsatility一班iat الخارج couleurs👮отор folos它们的 Operator Hor Interior documentation形式的_RANGElec海水alternfeatures ⟨高质量的高质量的草药timeofday decking distinctENCEDτής角度看оторdecode主义的quir就算_pdatalparr Xbox反向Sleep� annum的社会plain尿",
+    "token_ids": [
+     107149,
+     115717,
+     49066,
+     75006,
+     31028,
+     126649,
+     10353,
+     150122,
+     139742,
+     151934,
+     35318,
+     148154,
+     108488,
+     28398,
+     14731,
+     28755,
+     9701,
+     109025,
+     28173,
+     34581,
+     112348,
+     40190,
+     20263,
+     41768,
+     123395,
+     123395,
+     118680,
+     59111,
+     89250,
+     12454,
+     92077,
+     138840,
+     119462,
+     35318,
+     18167,
+     107998,
+     11383,
+     102631,
+     96014,
+     88152,
+     20534,
+     118127,
+     41509,
+     141,
+     85938,
+     102826,
+     20726,
+     100534
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 12,
+   "completion_tokens": 48,
+   "total_tokens": 60,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.07296533799944882,
+   "decode_seconds": 0.41616225400093754,
+   "prefix_seconds": 2.8289998681430006e-06,
+   "queued_seconds": 0.00010237400010737474
+  }
+ },
+ "vx": {
+  "object": "text_completion",
+  "model": "glm-5.3-vx-experimental",
+  "choices": [
+   {
+    "index": 0,
+    "text": "上方壮族checks stockingsatility一班iat الخارج couleurs👮отор folos它们的 Operator Hor Interior documentation形式的_RANGElec海水alternfeatures ⟨高质量的高质量的草药timeofday decking distinctENCEDτής角度看оторdecode主义的quir就算_pdatalparr Xbox反向Sleep� annum的社会plain尿",
+    "token_ids": [
+     107149,
+     115717,
+     49066,
+     75006,
+     31028,
+     126649,
+     10353,
+     150122,
+     139742,
+     151934,
+     35318,
+     148154,
+     108488,
+     28398,
+     14731,
+     28755,
+     9701,
+     109025,
+     28173,
+     34581,
+     112348,
+     40190,
+     20263,
+     41768,
+     123395,
+     123395,
+     118680,
+     59111,
+     89250,
+     12454,
+     92077,
+     138840,
+     119462,
+     35318,
+     18167,
+     107998,
+     11383,
+     102631,
+     96014,
+     88152,
+     20534,
+     118127,
+     41509,
+     141,
+     85938,
+     102826,
+     20726,
+     100534
+    ],
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 12,
+   "completion_tokens": 48,
+   "total_tokens": 60,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  },
+  "timings": {
+   "prefill_seconds": 0.07267713899977934,
+   "decode_seconds": 0.413098668999055,
+   "prefix_seconds": 2.5919998734025285e-06,
+   "queued_seconds": 0.00011122299997623486
+  }
+ }
+}
