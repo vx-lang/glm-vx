@@ -1,0 +1,509 @@
+// Named device memory, kernel arguments, and the launches of gpu/build's PTX (#71, step 3).
+//
+// Every launch writes one line to the launch log, the same line in a dry run (no GPU: only names,
+// sizes and arguments) as live, so `host/decode/check_decode.py --static` can compare the engine's
+// launches with gpu/resident.py's, launch by launch, on any machine. A gpu/spawn kernel launches
+// from its PTX with its manifest's parameters and launch shape, as gpu/spawn/launch.py's
+// SpawnKernel does; a hand-written kernel of gpu/build/kernels.ptx with device pointers and
+// scalars, as gpu/runtime.py's Kernel does.
+import front::bytes;
+import glm_decode::manifest;
+import glm_decode::table;
+import gpu_sys::gpu;
+import std::fs;
+import std::string;
+import std::vec;
+
+pub fn push_text(out : &mut Vec<u8>, t : &Vec<u8>) -> void {
+  for i in 0..t.len() {
+    out.push(t[i]);
+  }
+}
+
+pub fn dup(t : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::with_capacity(t.len());
+  for i in 0..t.len() {
+    out.push(t[i]);
+  }
+  return out;
+}
+
+pub fn push_lit(out : &mut Vec<u8>, p : *const u8, n : i32) -> void
+requires valid(p, n)
+requires initialized(p, n)
+{
+  let t = lit(p, n);
+  push_text(out, &t);
+}
+
+pub fn push_dec(out : &mut Vec<u8>, v : i64) -> void {
+  if v < 0i64 {
+    out.push(45u8);
+    if v == -9223372036854775807i64 - 1i64 {
+      push_lit(out, "9223372036854775808" as *const u8, 19);
+      return;
+    }
+    push_dec(out, 0i64 - v);
+    return;
+  }
+  let mut digits = Vec<u8>::new();
+  let mut n = v;
+  if n == 0i64 {
+    digits.push(48u8);
+  }
+  while n > 0i64 {
+    digits.push((48i64 + n % 10i64) as u8);
+    n = n / 10i64;
+  }
+  let mut i = digits.len() - 1;
+  while i >= 0 {
+    out.push(digits[i]);
+    i = i - 1;
+  }
+}
+
+pub fn message(e : &CuError) -> Vec<u8> {
+  return e.message().to_bytes();
+}
+
+// ---- Named device memory ----
+
+// The engine's device memory, by name. In a dry run only the names and sizes; live, one
+// DeviceMemory each, in the same order.
+struct Bufs {
+  names : Vec<Vec<u8>>,
+  bytes : Vec<i64>,
+  mems : Vec<DeviceMemory>,
+  live : bool,
+}
+
+impl Bufs {
+  pub fn new(live : bool) -> Bufs {
+    return Bufs { names : Vec<Vec<u8>>::new(), bytes : Vec<i64>::new(), mems : Vec<DeviceMemory>::new(), live : live };
+  }
+
+  /// `bytes` of device memory named `name` (contents undefined until written).
+  pub fn add(self : &mut Bufs, gpu : &Vec<Gpu>, name : Vec<u8>, bytes : i64) -> Result<i32, Vec<u8>> {
+    if bytes <= 0i64 {
+      return Result<i32, Vec<u8>>::Err(lit("a buffer of no bytes" as *const u8, 20));
+    }
+    if self.live {
+      match gpu[0].alloc(bytes as u64) {
+        Result<DeviceMemory, CuError>::Ok(m) => { self.mems.push(m); }
+        Result<DeviceMemory, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    self.names.push(name);
+    self.bytes.push(bytes);
+    return Result<i32, Vec<u8>>::Ok(self.names.len() - 1);
+  }
+
+  pub fn count(self : &Bufs) -> i32 {
+    return self.names.len();
+  }
+
+  /// `data` at byte `at` of buffer `b` (live only; a dry run checks the range).
+  pub fn upload_at(self : &mut Bufs, b : i32, at : i64, data : &Vec<u8>) -> Result<i32, Vec<u8>> {
+    if at < 0i64 || (data.len() as i64) > self.bytes[b] - at {
+      return Result<i32, Vec<u8>>::Err(lit("an upload past the end of a buffer" as *const u8, 34));
+    }
+    if self.live {
+      match self.mems[b].upload_at(at as u64, data) {
+        Result<i32, CuError>::Ok(_z) => {}
+        Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// `bytes` bytes of `file` from its byte `from`, at byte `at` of buffer `b`.
+  pub fn upload_range(self : &mut Bufs, b : i32, at : i64, file : &Mapping, from : i64, bytes : i64) -> Result<i32, Vec<u8>> {
+    if at < 0i64 || bytes > self.bytes[b] - at {
+      return Result<i32, Vec<u8>>::Err(lit("an upload past the end of a buffer" as *const u8, 34));
+    }
+    if self.live {
+      match self.mems[b].upload_range(at as u64, file, from, bytes) {
+        Result<i32, CuError>::Ok(_z) => {}
+        Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// A copy of `bytes` bytes of buffer `b` from byte `at` (live only).
+  pub fn download(self : &Bufs, b : i32, at : i64, bytes : i64) -> Result<Vec<u8>, Vec<u8>> {
+    if !self.live {
+      return Result<Vec<u8>, Vec<u8>>::Err(lit("a download in a dry run" as *const u8, 23));
+    }
+    match self.mems[b].download_range(at as u64, bytes as u64) {
+      Result<Vec<u8>, CuError>::Ok(v) => { return Result<Vec<u8>, Vec<u8>>::Ok(v); }
+      Result<Vec<u8>, CuError>::Err(e) => { return Result<Vec<u8>, Vec<u8>>::Err(message(&e)); }
+    }
+  }
+}
+
+// ---- Arguments ----
+
+// kind: 0 i32, 1 f32 (its bits), 2 i64, 3 a tensor view (dims in the parameter's elements),
+// 4 a device pointer (a hand kernel's; `bytes` from `offset`).
+struct Arg {
+  kind : i32,
+  int : i64,
+  bits : u32,
+  buf : i32,
+  offset : i64,
+  dims : Vec<i64>,
+  bytes : i64,
+}
+
+struct Args {
+  list : Vec<Arg>,
+}
+
+impl Args {
+  pub fn new() -> Args {
+    return Args { list : Vec<Arg>::new() };
+  }
+
+  pub fn i(self : &mut Args, v : i32) -> void {
+    self.list.push(Arg { kind : 0, int : v as i64, bits : 0u32, buf : -1, offset : 0i64, dims : Vec<i64>::new(), bytes : 0i64 });
+  }
+
+  pub fn f(self : &mut Args, v : f32) -> void {
+    self.list.push(Arg { kind : 1, int : 0i64, bits : v.to_bits(), buf : -1, offset : 0i64, dims : Vec<i64>::new(), bytes : 0i64 });
+  }
+
+  /// A rank-1 view of `n` elements from byte `offset` of buffer `buf`.
+  pub fn t1(self : &mut Args, buf : i32, offset : i64, n : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(n);
+    self.list.push(Arg { kind : 3, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : dims, bytes : 0i64 });
+  }
+
+  pub fn t2(self : &mut Args, buf : i32, offset : i64, r : i64, c : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(r);
+    dims.push(c);
+    self.list.push(Arg { kind : 3, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : dims, bytes : 0i64 });
+  }
+
+  pub fn t3(self : &mut Args, buf : i32, offset : i64, a : i64, b : i64, c : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(a);
+    dims.push(b);
+    dims.push(c);
+    self.list.push(Arg { kind : 3, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : dims, bytes : 0i64 });
+  }
+
+  /// A device pointer to byte `offset` of buffer `buf`, `bytes` of it from there.
+  pub fn p(self : &mut Args, buf : i32, offset : i64, bytes : i64) -> void {
+    self.list.push(Arg { kind : 4, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : Vec<i64>::new(), bytes : bytes });
+  }
+}
+
+// ---- Kernels ----
+
+struct SpawnKernel {
+  name : Vec<u8>,
+  manifest : Manifest,
+  kernel : Vec<Kernel>,
+}
+
+struct HandKernel {
+  name : Vec<u8>,
+  kernel : Vec<Kernel>,
+}
+
+struct Launcher {
+  spawns : Vec<SpawnKernel>,
+  hands : Vec<HandKernel>,
+  hand_ptx : Vec<u8>,
+  log : Vec<u8>,
+  live : bool,
+  launches : i64,
+}
+
+// The bytes of the file `name` of `folder` ("index_mma/x.json": a file of a folder inside it).
+pub fn read_in(folder : &Folder, name : &Vec<u8>) -> Result<Vec<u8>, Vec<u8>> {
+  let mut slash = -1;
+  for i in 0..name.len() {
+    if name[i] == 47u8 {
+      slash = i;
+    }
+  }
+  if slash >= 0 {
+    let mut head = Vec<u8>::new();
+    let mut tail = Vec<u8>::new();
+    for i in 0..slash {
+      head.push(name[i]);
+    }
+    for i in (slash + 1)..name.len() {
+      tail.push(name[i]);
+    }
+    let head_s = match String::from_utf8(&head) {
+      Result<String, Utf8Error>::Ok(s) => { s }
+      Result<String, Utf8Error>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(lit("a name that is not UTF-8" as *const u8, 24)); }
+    };
+    let inner = match folder.open_folder(&head_s) {
+      Result<Folder, FileError>::Ok(f) => { f }
+      Result<Folder, FileError>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(cannot_read(name)); }
+    };
+    return read_in(&inner, &tail);
+  }
+  let s = match String::from_utf8(name) {
+    Result<String, Utf8Error>::Ok(s) => { s }
+    Result<String, Utf8Error>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(lit("a name that is not UTF-8" as *const u8, 24)); }
+  };
+  let f = match folder.open_file(&s) {
+    Result<File, FileError>::Ok(f) => { f }
+    Result<File, FileError>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(cannot_read(name)); }
+  };
+  let m = match f.map() {
+    Result<Mapping, FileError>::Ok(m) => { m }
+    Result<Mapping, FileError>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(cannot_read(name)); }
+  };
+  let n = m.len();
+  if n > 268435456i64 {
+    return Result<Vec<u8>, Vec<u8>>::Err(cannot_read(name));
+  }
+  let mut out = Vec<u8>::with_capacity(n as i32);
+  for i in 0..n {
+    out.push(m.byte(i));
+  }
+  return Result<Vec<u8>, Vec<u8>>::Ok(out);
+}
+
+fn cannot_read(name : &Vec<u8>) -> Vec<u8> {
+  let mut what = lit("cannot read " as *const u8, 12);
+  push_text(&mut what, name);
+  return what;
+}
+
+fn as_string(t : &Vec<u8>) -> String {
+  match String::from_utf8(t) {
+    Result<String, Utf8Error>::Ok(s) => { return s; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+impl Launcher {
+  pub fn new(live : bool) -> Launcher {
+    return Launcher { spawns : Vec<SpawnKernel>::new(), hands : Vec<HandKernel>::new(), hand_ptx : Vec<u8>::new(),
+                      log : Vec<u8>::new(), live : live, launches : 0i64 };
+  }
+
+  /// The gpu/spawn kernel `name` (its path under gpu/build/spawn, without .json/.ptx): its
+  /// manifest, and live, its PTX loaded with the dynamic shared memory it needs.
+  pub fn spawn_kernel(self : &mut Launcher, gpu : &Vec<Gpu>, dir : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>> {
+    let mut json = Vec<u8>::new();
+    push_text(&mut json, &name);
+    push_lit(&mut json, ".json" as *const u8, 5);
+    let manifest = parse_manifest(&read_in(dir, &json)?)?;
+    let mut kernel = Vec<Kernel>::new();
+    if self.live {
+      let mut ptx_name = Vec<u8>::new();
+      push_text(&mut ptx_name, &name);
+      push_lit(&mut ptx_name, ".ptx" as *const u8, 4);
+      let ptx = read_in(dir, &ptx_name)?;
+      let k = match gpu[0].load_kernel(&ptx, &as_string(&manifest.entry)) {
+        Result<Kernel, CuError>::Ok(k) => { k }
+        Result<Kernel, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      };
+      if manifest.shared_bytes > 0i64 {
+        match k.allow_dynamic_shared(manifest.shared_bytes as i32) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
+      }
+      kernel.push(k);
+    }
+    self.spawns.push(SpawnKernel { name : name, manifest : manifest, kernel : kernel });
+    return Result<i32, Vec<u8>>::Ok(self.spawns.len() - 1);
+  }
+
+  /// The hand-written kernel glm_vx_gpu_`name` of gpu/build/kernels.ptx (read once).
+  pub fn hand_kernel(self : &mut Launcher, gpu : &Vec<Gpu>, build : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>> {
+    let mut entry = lit("glm_vx_gpu_" as *const u8, 11);
+    push_text(&mut entry, &name);
+    let mut kernel = Vec<Kernel>::new();
+    if self.live {
+      if self.hand_ptx.len() == 0 {
+        self.hand_ptx = read_in(build, &lit("kernels.ptx" as *const u8, 11))?;
+      }
+      match gpu[0].load_kernel(&self.hand_ptx, &as_string(&entry)) {
+        Result<Kernel, CuError>::Ok(k) => { kernel.push(k); }
+        Result<Kernel, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    self.hands.push(HandKernel { name : entry, kernel : kernel });
+    return Result<i32, Vec<u8>>::Ok(self.hands.len() - 1);
+  }
+
+  fn log_arg(self : &mut Launcher, bufs : &Bufs, a : &Arg) -> void {
+    if a.kind == 0 || a.kind == 2 {
+      push_lit(&mut self.log, "i:" as *const u8, 2);
+      push_dec(&mut self.log, a.int);
+    } else if a.kind == 1 {
+      push_lit(&mut self.log, "f:" as *const u8, 2);
+      push_dec(&mut self.log, a.bits as i64);
+    } else {
+      push_text(&mut self.log, &bufs.names[a.buf]);
+      self.log.push(64u8);
+      push_dec(&mut self.log, a.offset);
+      if a.kind == 3 {
+        self.log.push(91u8);
+        for d in 0..a.dims.len() {
+          if d > 0 {
+            self.log.push(44u8);
+          }
+          push_dec(&mut self.log, a.dims[d]);
+        }
+        self.log.push(93u8);
+      } else {
+        self.log.push(43u8);
+        push_dec(&mut self.log, a.bytes);
+      }
+    }
+  }
+
+  /// Launch spawn kernel `k` with `args` in its manifest's parameter order, in its manifest's launch
+  /// shape, on `stream` (live).
+  pub fn run_spawn(self : &mut Launcher, k : i32, bufs : &Bufs, stream : &Vec<Stream>, args : &Args) -> Result<i32, Vec<u8>> {
+    let params = &self.spawns[k].manifest.params;
+    if args.list.len() != params.len() {
+      let mut what = lit("wrong argument count for " as *const u8, 25);
+      push_text(&mut what, &self.spawns[k].name);
+      return Result<i32, Vec<u8>>::Err(what);
+    }
+    let mut names = Vec<Vec<u8>>::new();
+    let mut values = Vec<i64>::new();
+    for i in 0..params.len() {
+      let p = &params[i];
+      let a = &args.list[i];
+      let ok = if p.kind == 0 { (p.scalar == 0 && a.kind == 0) || (p.scalar == 1 && a.kind == 1) || (p.scalar == 2 && a.kind == 2) }
+               else { a.kind == 3 && a.dims.len() == p.rank };
+      if !ok {
+        let mut what = lit("an argument of the wrong kind: " as *const u8, 31);
+        push_text(&mut what, &self.spawns[k].name);
+        what.push(46u8);
+        push_text(&mut what, &p.name);
+        return Result<i32, Vec<u8>>::Err(what);
+      }
+      if p.kind == 0 && a.kind != 1 {
+        let mut n = Vec<u8>::new();
+        push_text(&mut n, &p.name);
+        names.push(n);
+        values.push(a.int);
+      }
+    }
+    let m = &self.spawns[k].manifest;
+    let mut grid = Vec<i64>::new();
+    for g in 0..m.grid.len() {
+      let v = evaluate(&m.grid[g], &names, &values)?;
+      grid.push(v);
+    }
+    while grid.len() < 3 {
+      grid.push(1i64);
+    }
+    let block = evaluate(&m.block, &names, &values)?;
+    let shared = m.shared_bytes;
+    // The log line.
+    push_lit(&mut self.log, "L " as *const u8, 2);
+    let name = dup(&self.spawns[k].name);
+    push_text(&mut self.log, &name);
+    push_lit(&mut self.log, " g" as *const u8, 2);
+    for g in 0..3 {
+      if g > 0 {
+        self.log.push(44u8);
+      }
+      push_dec(&mut self.log, grid[g]);
+    }
+    push_lit(&mut self.log, " b" as *const u8, 2);
+    push_dec(&mut self.log, block);
+    push_lit(&mut self.log, " s" as *const u8, 2);
+    push_dec(&mut self.log, shared);
+    push_lit(&mut self.log, " :" as *const u8, 2);
+    for i in 0..args.list.len() {
+      self.log.push(32u8);
+      let pname = dup(&self.spawns[k].manifest.params[i].name);
+      push_text(&mut self.log, &pname);
+      self.log.push(61u8);
+      self.log_arg(bufs, &args.list[i]);
+    }
+    self.log.push(10u8);
+    self.launches = self.launches + 1i64;
+    if !self.live {
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    let mut words = KernelArgs::new();
+    for i in 0..args.list.len() {
+      let a = &args.list[i];
+      let p = &self.spawns[k].manifest.params[i];
+      if a.kind == 0 {
+        words.i32(a.int as i32);
+      } else if a.kind == 1 {
+        words.f32(f32::from_bits(a.bits));
+      } else if a.kind == 2 {
+        words.i64(a.int);
+      } else {
+        match words.view(&bufs.mems[a.buf], a.offset, p.element_bytes, &a.dims, p.align) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
+      }
+    }
+    match self.spawns[k].kernel[0].launch(&stream[0], grid[0] as u32, grid[1] as u32, grid[2] as u32, block as u32,
+                                          shared as u32, &words) {
+      Result<i32, CuError>::Ok(_z) => { return Result<i32, Vec<u8>>::Ok(0); }
+      Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+    }
+  }
+
+  /// Launch hand kernel `k` on `grid` blocks of `block` threads, with `args` (pointers and scalars,
+  /// in the kernel's order).
+  pub fn run_hand(self : &mut Launcher, k : i32, grid : i32, block : i32, bufs : &Bufs, stream : &Vec<Stream>, args : &Args) -> Result<i32, Vec<u8>> {
+    push_lit(&mut self.log, "L " as *const u8, 2);
+    let name = dup(&self.hands[k].name);
+    push_text(&mut self.log, &name);
+    push_lit(&mut self.log, " g" as *const u8, 2);
+    push_dec(&mut self.log, grid as i64);
+    push_lit(&mut self.log, ",1,1 b" as *const u8, 6);
+    push_dec(&mut self.log, block as i64);
+    push_lit(&mut self.log, " s0 :" as *const u8, 5);
+    for i in 0..args.list.len() {
+      self.log.push(32u8);
+      self.log_arg(bufs, &args.list[i]);
+    }
+    self.log.push(10u8);
+    self.launches = self.launches + 1i64;
+    if !self.live {
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    let mut words = KernelArgs::new();
+    for i in 0..args.list.len() {
+      let a = &args.list[i];
+      if a.kind == 0 {
+        words.i32(a.int as i32);
+      } else if a.kind == 1 {
+        words.f32(f32::from_bits(a.bits));
+      } else if a.kind == 4 {
+        match words.pointer(&bufs.mems[a.buf], a.offset, a.bytes) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
+      } else {
+        return Result<i32, Vec<u8>>::Err(lit("a hand kernel takes pointers and scalars" as *const u8, 40));
+      }
+    }
+    match self.hands[k].kernel[0].launch(&stream[0], grid as u32, 1u32, 1u32, block as u32, 0u32, &words) {
+      Result<i32, CuError>::Ok(_z) => { return Result<i32, Vec<u8>>::Ok(0); }
+      Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+    }
+  }
+
+  /// A line of the log that is not a launch ("U device.state" and the like).
+  pub fn note(self : &mut Launcher, text : &Vec<u8>) -> void {
+    push_text(&mut self.log, text);
+    self.log.push(10u8);
+  }
+}

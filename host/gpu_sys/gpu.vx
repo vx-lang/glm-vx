@@ -108,6 +108,7 @@ struct GpuState {
   memory : Vec<u64>,
   modules : Vec<*mut i8>,
   events : Vec<*mut i8>,
+  hosts : Vec<*mut i8>,
 
   invariant true,
 }
@@ -119,7 +120,7 @@ fn new_state() -> *mut GpuState {
   }
   unsafe {
     *p = GpuState { graphs : 0i64, capturing : null_mut<i8>(), memory : Vec<u64>::new(), modules : Vec<*mut i8>::new(),
-                    events : Vec<*mut i8>::new() };
+                    events : Vec<*mut i8>::new(), hosts : Vec<*mut i8>::new() };
   }
   return p;
 }
@@ -145,6 +146,10 @@ fn release_deferred(state : *mut GpuState) -> void {
   for i in 0..s.events.len() {
     let _d = unsafe { cuEventDestroy_v2(s.events[i]) };
   }
+  for i in 0..s.hosts.len() {
+    let _h = unsafe { cuMemFreeHost(s.hosts[i]) };
+  }
+  s.hosts = Vec<*mut i8>::new();
   s.memory = Vec<u64>::new();
   s.modules = Vec<*mut i8>::new();
   s.events = Vec<*mut i8>::new();
@@ -427,6 +432,71 @@ impl DeviceMemory {
                    "cuMemcpyHtoD_v2" as *const i8);
   }
 
+  /// Copy `data` to byte `offset` of this memory. It must fit.
+  pub fn upload_at(self : &mut DeviceMemory, offset : u64, data : &Vec<u8>) -> Result<i32, CuError> {
+    if offset > self.bytes || data.len() as u64 > self.bytes - offset {
+      return Result<i32, CuError>::Err(refused("gpu_sys: upload past the end of the memory" as *const i8));
+    }
+    if data.len() == 0 {
+      return ok();
+    }
+    return checked(unsafe { cuMemcpyHtoD_v2(self.pointer + offset, data.as_mut_ptr() as *const i8, data.len() as u64) },
+                   "cuMemcpyHtoD_v2" as *const i8);
+  }
+
+  /// Copy the `bytes` bytes of a mapped file from its byte `from` to byte `at` of this memory. Both
+  /// ranges must fit.
+  pub fn upload_range(self : &mut DeviceMemory, at : u64, file : &Mapping, from : i64, bytes : i64) -> Result<i32, CuError> {
+    if from < 0i64 || bytes < 0i64 || from > file.len() || bytes > file.len() - from {
+      return Result<i32, CuError>::Err(refused("gpu_sys: a range past the end of the file" as *const i8));
+    }
+    if at > self.bytes || bytes as u64 > self.bytes - at {
+      return Result<i32, CuError>::Err(refused("gpu_sys: upload past the end of the memory" as *const i8));
+    }
+    if bytes == 0i64 {
+      return ok();
+    }
+    let source = offset(file.as_ptr(), from);
+    return checked(unsafe { cuMemcpyHtoD_v2(self.pointer + at, source as *const i8, bytes as u64) },
+                   "cuMemcpyHtoD_v2" as *const i8);
+  }
+
+  /// A copy of the `bytes` bytes from byte `offset`.
+  pub fn download_range(self : &DeviceMemory, offset : u64, bytes : u64) -> Result<Vec<u8>, CuError> {
+    if offset > self.bytes || bytes > self.bytes - offset {
+      return Result<Vec<u8>, CuError>::Err(refused("gpu_sys: download past the end of the memory" as *const i8));
+    }
+    if bytes > 2147483647u64 {
+      return Result<Vec<u8>, CuError>::Err(refused("gpu_sys: download of 2 GiB or more into a Vec" as *const i8));
+    }
+    let n = bytes as i32;
+    let mut out = Vec<u8>::with_capacity(n);
+    for _i in 0..n {
+      out.push(0u8);
+    }
+    if n == 0 {
+      return Result<Vec<u8>, CuError>::Ok(out);
+    }
+    checked(unsafe { cuMemcpyDtoH_v2(out.as_mut_ptr() as *mut i8, self.pointer + offset, bytes) },
+            "cuMemcpyDtoH_v2" as *const i8)?;
+    return Result<Vec<u8>, CuError>::Ok(out);
+  }
+
+  /// Enqueue a copy of the `bytes` bytes from byte `offset` into `host` at its byte `host_offset`, on
+  /// `stream`, without waiting: read `host` after an event recorded behind it has completed.
+  pub fn download_async(self : &DeviceMemory, offset : u64, bytes : u64, host : &mut HostMemory, host_offset : u64,
+                        stream : &Stream) -> Result<i32, CuError> {
+    if offset > self.bytes || bytes > self.bytes - offset || host_offset > host.bytes || bytes > host.bytes - host_offset {
+      return Result<i32, CuError>::Err(refused("gpu_sys: a copy past the end of its memory" as *const i8));
+    }
+    if !usable_on(self.state, stream.raw) || !usable_on(host.state, stream.raw) {
+      return Result<i32, CuError>::Err(refused_on_stream());
+    }
+    let to = offset_mut(host.pointer, host_offset as i64);
+    return checked(unsafe { cuMemcpyDtoHAsync_v2(to, self.pointer + offset, bytes, stream.raw) },
+                   "cuMemcpyDtoHAsync_v2" as *const i8);
+  }
+
   /// A copy of all of this memory.
   pub fn download(self : &DeviceMemory) -> Result<Vec<u8>, CuError> {
     if self.bytes > 2147483647u64 {
@@ -490,6 +560,65 @@ impl Drop for DeviceMemory {
       return;
     }
     let _f = unsafe { cuMemFree_v2(self.pointer) };
+  }
+}
+
+// --- Page-locked host memory --------------------------------------------------------------
+
+/// Page-locked host memory (cuMemAllocHost), which a stream copies device memory into without
+/// waiting (`DeviceMemory::download_async`). Freed when the value drops; while a graph of its
+/// `Gpu` lives, the free waits as device memory's does.
+struct HostMemory {
+  pointer : *mut i8,
+  bytes : u64,
+  state : *mut GpuState,
+
+  invariant true,
+}
+
+impl Gpu {
+  /// `bytes` of page-locked host memory, all 0.
+  pub fn host_memory(self : &Gpu, bytes : u64) -> Result<HostMemory, CuError> {
+    if bytes == 0u64 || bytes > 2147483647u64 {
+      return Result<HostMemory, CuError>::Err(refused("gpu_sys: host memory of 0 bytes or 2 GiB or more" as *const i8));
+    }
+    let mut p : *mut i8 = null_mut<i8>();
+    checked(unsafe { cuMemAllocHost_v2(&mut p, bytes) }, "cuMemAllocHost_v2" as *const i8)?;
+    for i in 0..(bytes as i64) {
+      unsafe { *offset_mut(p, i) = 0i8; }
+    }
+    return Result<HostMemory, CuError>::Ok(HostMemory { pointer : p, bytes : bytes, state : self.state });
+  }
+}
+
+impl HostMemory {
+  pub fn bytes(self : &HostMemory) -> u64 {
+    return self.bytes;
+  }
+
+  /// A copy of the `bytes` bytes from byte `offset`. Read it only after the copies into it are done
+  /// (an event recorded behind them has completed).
+  pub fn read(self : &HostMemory, from : u64, bytes : u64) -> Result<Vec<u8>, CuError> {
+    if from > self.bytes || bytes > self.bytes - from {
+      return Result<Vec<u8>, CuError>::Err(refused("gpu_sys: a read past the end of the host memory" as *const i8));
+    }
+    let mut out = Vec<u8>::with_capacity(bytes as i32);
+    for i in 0..(bytes as i64) {
+      let b : i8 = unsafe { *offset(self.pointer as *const i8, from as i64 + i) };
+      out.push(b as u8);
+    }
+    return Result<Vec<u8>, CuError>::Ok(out);
+  }
+}
+
+impl Drop for HostMemory {
+  fn drop(self : &mut HostMemory) -> void {
+    if busy(self.state) {
+      let s = unsafe { &mut *self.state };
+      s.hosts.push(self.pointer);
+      return;
+    }
+    let _f = unsafe { cuMemFreeHost(self.pointer) };
   }
 }
 
@@ -744,6 +873,62 @@ impl KernelArgs {
     self.words.push(cols as u64);
     self.words.push(cols as u64);
     self.words.push(1u64);
+    self.states.push(memory.state);
+    return ok();
+  }
+
+  /// A row-major tensor of the dimensions `dims` (1 to 4 of them) of `element_bytes`-byte elements
+  /// at byte `offset` of `memory`: its memref descriptor, whose base and aligned pointers are that
+  /// byte's address, with offset 0. The address must be a multiple of `align`, as the kernel's PTX
+  /// declares its loads (the manifest's `align`).
+  pub fn view(self : &mut KernelArgs, memory : &DeviceMemory, offset : i64, element_bytes : i64, dims : &Vec<i64>,
+              align : i64) -> Result<i32, CuError> {
+    if element_bytes <= 0i64 || offset < 0i64 || dims.len() < 1 || dims.len() > 4 || align < 1i64 {
+      return Result<i32, CuError>::Err(refused("gpu_sys: a tensor view with a bad shape" as *const i8));
+    }
+    let room = memory.bytes as i64;
+    if offset > room {
+      return Result<i32, CuError>::Err(refused("gpu_sys: tensor larger than its memory" as *const i8));
+    }
+    let mut span = element_bytes;
+    for i in 0..dims.len() {
+      if dims[i] < 0i64 || (dims[i] > 0i64 && span > (room - offset) / dims[i]) {
+        return Result<i32, CuError>::Err(refused("gpu_sys: tensor larger than its memory" as *const i8));
+      }
+      span = span * dims[i];
+    }
+    if span > room - offset {
+      return Result<i32, CuError>::Err(refused("gpu_sys: tensor larger than its memory" as *const i8));
+    }
+    let address = memory.pointer + offset as u64;
+    if address % (align as u64) != 0u64 {
+      return Result<i32, CuError>::Err(refused("gpu_sys: a tensor view off the alignment its kernel loads with" as *const i8));
+    }
+    self.words.push(address);
+    self.words.push(address);
+    self.words.push(0u64);
+    for i in 0..dims.len() {
+      self.words.push(dims[i] as u64);
+    }
+    for i in 0..dims.len() {
+      let mut stride = 1i64;
+      for j in (i + 1)..dims.len() {
+        stride = stride * dims[j];
+      }
+      self.words.push(stride as u64);
+    }
+    self.states.push(memory.state);
+    return ok();
+  }
+
+  /// One device pointer, as a hand-written kernel takes a `*mut f32`: byte `offset` of `memory`, with
+  /// `bytes` bytes from there inside it (what the kernel may touch for this launch).
+  pub fn pointer(self : &mut KernelArgs, memory : &DeviceMemory, offset : i64, bytes : i64) -> Result<i32, CuError> {
+    let room = memory.bytes as i64;
+    if offset < 0i64 || bytes < 0i64 || offset > room || bytes > room - offset {
+      return Result<i32, CuError>::Err(refused("gpu_sys: a pointer range past the end of its memory" as *const i8));
+    }
+    self.words.push(memory.pointer + offset as u64);
     self.states.push(memory.state);
     return ok();
   }

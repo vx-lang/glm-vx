@@ -1,0 +1,264 @@
+// The command line of host/build/glm_decode (#71, step 3).
+//
+//   glm_decode MODEL_DIR BUILD_DIR OUT_DIR [--max-tokens N] [--rope-table FILE]
+//       --dry-run [--positions 5,3000]     no GPU: writes OUT_DIR/launches-vx.txt and plan-vx.txt for
+//                                          host/decode/check_decode.py --static, and rope-vx.bin
+//       --prompt FILE --generate N [--logits-from K]
+//                                          on GPU 0: feeds the prompt's token ids (FILE: decimal ids)
+//                                          one device step each, then N greedy steps; writes
+//                                          OUT_DIR/tokens-vx.txt (each step's position, input token and
+//                                          chosen token) and logits-vx.bin (the f32 logits of every step
+//                                          from step K on)
+//
+// MODEL_DIR is read through a Folder by the model reader (reader/), BUILD_DIR is gpu/build (the PTX
+// and manifests). Only the outputs need the right to write files.
+import glm_decode::engine;
+import glm_decode::launch;
+import std::fs;
+import std::string;
+import std::vec;
+
+fn bytes_of(s : &String) -> Vec<u8> {
+  return s.to_bytes();
+}
+
+fn is_flag(s : &String, p : *const u8, n : i32) -> bool
+requires valid(p, n)
+requires initialized(p, n)
+{
+  let f = lit(p, n);
+  let b = s.to_bytes();
+  return same_bytes(&b, &f);
+}
+
+fn parse_int(t : &Vec<u8>, from : i32, to : i32) -> i64 {
+  let mut v = 0i64;
+  if to <= from {
+    return -1i64;
+  }
+  for i in from..to {
+    let c = t[i];
+    if c < 48u8 || c > 57u8 {
+      return -1i64;
+    }
+    v = v * 10i64 + ((c - 48u8) as i64);
+    if v > 2147483647i64 {
+      return -1i64;
+    }
+  }
+  return v;
+}
+
+// The decimal numbers in `t`, split at anything else.
+fn numbers(t : &Vec<u8>) -> Vec<i64> {
+  let mut out = Vec<i64>::new();
+  let mut i = 0;
+  while i < t.len() {
+    while i < t.len() && (t[i] < 48u8 || t[i] > 57u8) {
+      i = i + 1;
+    }
+    let start = i;
+    while i < t.len() && t[i] >= 48u8 && t[i] <= 57u8 {
+      i = i + 1;
+    }
+    if i > start {
+      out.push(parse_int(t, start, i));
+    }
+  }
+  return out;
+}
+
+fn path_in(dir : &String, p : *const u8, n : i32) -> String
+requires valid(p, n)
+requires initialized(p, n)
+{
+  let tail = lit(p, n);
+  let mut b = dir.to_bytes();
+  b.push(47u8);
+  push_text(&mut b, &tail);
+  match String::from_utf8(&b) {
+    Result<String, Utf8Error>::Ok(s) => { return s; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+fn write_all(files : &Files, path : &String, bytes : &Vec<u8>) -> i32 {
+  let mut f = match File::open(files, path, OpenMode::Write) {
+    Result<File, FileError>::Ok(f) => { f }
+    Result<File, FileError>::Err(_e) => { println!("cannot write {}", path); return 1; }
+  };
+  let chunk = 1048576;
+  let mut done = 0;
+  while done < bytes.len() {
+    let end = if done + chunk < bytes.len() { done + chunk } else { bytes.len() };
+    let mut part = Vec<u8>::with_capacity(end - done);
+    for i in done..end {
+      part.push(bytes[i]);
+    }
+    match f.write(&part) {
+      Result<u64, FileError>::Ok(n) => {
+        if n == 0u64 {
+          println!("cannot write {}", path);
+          return 1;
+        }
+        done = done + (n as i32);
+      }
+      Result<u64, FileError>::Err(_e) => { println!("cannot write {}", path); return 1; }
+    }
+  }
+  return 0;
+}
+
+fn read_all(files : &Files, path : &String) -> Result<Vec<u8>, i32> {
+  let f = match File::open(files, path, OpenMode::Read) {
+    Result<File, FileError>::Ok(f) => { f }
+    Result<File, FileError>::Err(_e) => { println!("cannot read {}", path); return Result<Vec<u8>, i32>::Err(1); }
+  };
+  let m = match f.map() {
+    Result<Mapping, FileError>::Ok(m) => { m }
+    Result<Mapping, FileError>::Err(_e) => { println!("cannot read {}", path); return Result<Vec<u8>, i32>::Err(1); }
+  };
+  let mut out = Vec<u8>::with_capacity(m.len() as i32);
+  for i in 0..m.len() {
+    out.push(m.byte(i));
+  }
+  return Result<Vec<u8>, i32>::Ok(out);
+}
+
+fn say(what : &Vec<u8>) -> void {
+  match String::from_utf8(what) {
+    Result<String, Utf8Error>::Ok(s) => { println!("glm_decode: {}", s); }
+    Result<String, Utf8Error>::Err(_e) => { println!("glm_decode: an error"); }
+  }
+}
+
+pub fn run(files : &Files, args : &Vec<String>) -> i32 {
+  if args.len() < 4 {
+    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--rope-table FILE] [--logits-from K]");
+    return 2;
+  }
+  let mut dry = false;
+  let mut cap = 4096i64;
+  let mut positions = Vec<i64>::new();
+  positions.push(5i64);
+  positions.push(3000i64);
+  let mut prompt_path = String::new();
+  let mut generate = 0i64;
+  let mut logits_from = 0i64;
+  let mut rope_path = String::new();
+  let mut i = 4;
+  while i < args.len() {
+    if is_flag(&args[i], "--dry-run" as *const u8, 9) {
+      dry = true;
+      i = i + 1;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--max-tokens" as *const u8, 12) {
+      cap = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--positions" as *const u8, 11) {
+      positions = numbers(&bytes_of(&args[i + 1]));
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prompt" as *const u8, 8) {
+      prompt_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--generate" as *const u8, 10) {
+      generate = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--logits-from" as *const u8, 13) {
+      logits_from = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--rope-table" as *const u8, 12) {
+      rope_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
+      i = i + 2;
+    } else {
+      println!("glm_decode: unknown argument {}", args[i]);
+      return 2;
+    }
+  }
+  if cap < 1i64 || generate < 0i64 || logits_from < 0i64 {
+    println!("glm_decode: a bad number");
+    return 2;
+  }
+  let model = match Folder::open(files, &args[1]) {
+    Result<Folder, FileError>::Ok(f) => { f }
+    Result<Folder, FileError>::Err(_e) => { println!("glm_decode: cannot open the model folder"); return 1; }
+  };
+  let build = match Folder::open(files, &args[2]) {
+    Result<Folder, FileError>::Ok(f) => { f }
+    Result<Folder, FileError>::Err(_e) => { println!("glm_decode: cannot open the build folder"); return 1; }
+  };
+  let out_dir = &args[3];
+  let mut rope = Vec<u8>::new();
+  if rope_path.len() > 0 {
+    rope = match read_all(files, &rope_path) {
+      Result<Vec<u8>, i32>::Ok(b) => { b }
+      Result<Vec<u8>, i32>::Err(rc) => { return rc; }
+    };
+  }
+  let mut e = match new_engine(!dry, &model, &build, cap, &rope) {
+    Result<Engine, Vec<u8>>::Ok(e) => { e }
+    Result<Engine, Vec<u8>>::Err(m) => { say(&m); return 1; }
+  };
+  if dry {
+    for p in 0..positions.len() {
+      e.seek(positions[p]);
+      let mut note = lit("S step " as *const u8, 7);
+      push_dec(&mut note, positions[p]);
+      e.lk.note(&note);
+      match e.step(1) {
+        Result<i64, Vec<u8>>::Ok(_t) => {}
+        Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
+      }
+    }
+    let rc = write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
+             + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text())
+             + write_all(files, &path_in(out_dir, "rope-vx.bin" as *const u8, 11), &e.rope_table_bytes());
+    println!("glm_decode: dry run of {} steps, {} launches", positions.len(), e.lk.launches);
+    return rc;
+  }
+  let prompt = match read_all(files, &prompt_path) {
+    Result<Vec<u8>, i32>::Ok(b) => { numbers(&b) }
+    Result<Vec<u8>, i32>::Err(rc) => { return rc; }
+  };
+  if prompt.len() == 0 {
+    println!("glm_decode: an empty prompt");
+    return 2;
+  }
+  match e.upload(&model) {
+    Result<i64, Vec<u8>>::Ok(n) => { println!("glm_decode: uploaded {} weight bytes", n); }
+    Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
+  }
+  let mut tokens = Vec<u8>::new();
+  let mut logits = Vec<u8>::new();
+  let steps = prompt.len() as i64 + generate;
+  let mut last = -1;
+  for s in 0..steps {
+    let given = if s < prompt.len() as i64 { prompt[s as i32] as i32 } else { -1 };
+    let position = s;
+    let ticket = match e.step(given) {
+      Result<i64, Vec<u8>>::Ok(t) => { t }
+      Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    };
+    let chosen = match e.token_of(ticket) {
+      Result<i32, Vec<u8>>::Ok(t) => { t }
+      Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    };
+    push_dec(&mut tokens, position);
+    tokens.push(32u8);
+    push_dec(&mut tokens, if given >= 0 { given as i64 } else { last as i64 });
+    tokens.push(32u8);
+    push_dec(&mut tokens, chosen as i64);
+    tokens.push(10u8);
+    if s >= logits_from {
+      match e.logits() {
+        Result<Vec<u8>, Vec<u8>>::Ok(b) => { push_text(&mut logits, &b); }
+        Result<Vec<u8>, Vec<u8>>::Err(m) => { say(&m); return 1; }
+      }
+    }
+    last = chosen;
+  }
+  let rc = write_all(files, &path_in(out_dir, "tokens-vx.txt" as *const u8, 13), &tokens)
+           + write_all(files, &path_in(out_dir, "logits-vx.bin" as *const u8, 13), &logits)
+           + write_all(files, &path_in(out_dir, "launches-live-vx.txt" as *const u8, 20), e.launch_log());
+  println!("glm_decode: {} steps, {} launches", steps, e.lk.launches);
+  return rc;
+}

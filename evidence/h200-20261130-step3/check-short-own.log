@@ -1,0 +1,3 @@
+tokens: the same 48 steps (position, input, chosen)
+FAILED logits: 42 of 48 steps differ, first 6 (max abs 0.00258)
+gpu: FAILED
