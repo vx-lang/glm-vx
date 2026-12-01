@@ -29,11 +29,27 @@ def _pointer(value):
     return value.ctypes.data_as(_I if value.dtype == np.int32 else _F)
 
 
+def _rope_inverse_frequencies(d, theta):
+    """theta ** (-2i / d) for each of the d // 2 pairs, as float32: the exponent in float32, the power in float64,
+    then rounded once. numpy's float32 power is not correctly rounded; this is, as the Vx decode engine's is."""
+    exponent = -np.arange(0, d, 2, dtype=np.float32) / d
+    return np.power(np.float64(np.float32(theta)), exponent.astype(np.float64)).astype(np.float32)
+
+
+def _rope_cos_sin(angles):
+    """cos and sin of float32 angles: each in float64, then rounded once to float32. That is the correctly rounded
+    float32 value unless the float64 one lies within its own error of a float32 rounding boundary. For GLM-5.3's
+    rope (dim 64, theta 8e6), every value at positions below 2**20 lies at least 6 float64 ulps from one (measured),
+    so any float64 cos and sin with an error under that give these bits."""
+    wide = angles.astype(np.float64)
+    return np.cos(wide).astype(np.float32), np.sin(wide).astype(np.float32)
+
+
 def _make_rope_coefficients(d, position, theta):
-    # Match model reference precision. Cache entries are immutable host buffers.
-    angles = position * np.power(theta, -np.arange(0, d, 2, dtype=np.float32) / d)
-    cosine = np.ascontiguousarray(np.cos(angles), dtype=np.float32)
-    sine = np.ascontiguousarray(np.sin(angles), dtype=np.float32)
+    # Float32 angles (the float32 inverse frequencies times the position, as the model's reference), with correctly
+    # rounded power, cos and sin. Cache entries are immutable host buffers.
+    angles = np.float32(position) * _rope_inverse_frequencies(d, theta)
+    cosine, sine = (np.ascontiguousarray(v) for v in _rope_cos_sin(angles))
     cosine.flags.writeable = False
     sine.flags.writeable = False
     return cosine, sine
@@ -42,9 +58,8 @@ def _make_rope_coefficients(d, position, theta):
 def _rope_coefficient_rows(d, positions, theta):
     """_make_rope_coefficients for each of positions (integers below 2**24), a row each: the same float32
     arithmetic, elementwise, so each row has the same bits as that position's."""
-    inverse = np.power(theta, -np.arange(0, d, 2, dtype=np.float32) / d)
-    angles = np.asarray(positions, dtype=np.float32)[:, None] * inverse[None, :]
-    return np.cos(angles), np.sin(angles)
+    angles = np.asarray(positions, dtype=np.float32)[:, None] * _rope_inverse_frequencies(d, theta)[None, :]
+    return _rope_cos_sin(angles)
 
 
 @lru_cache(maxsize=128)

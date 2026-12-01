@@ -1,0 +1,2 @@
+glm_decode: uploaded 3610084800 weight bytes
+[Vx CUDA] FATAL: launching vx_npu_kernel_7 (from glm_vx_spawn_decode_inputs at /home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:982) failed: CUDA_ERROR_INVALID_HANDLE

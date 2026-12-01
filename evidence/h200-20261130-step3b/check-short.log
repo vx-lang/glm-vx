@@ -1,0 +1,3 @@
+tokens: the same 48 steps (position, input, chosen)
+logits: 48 steps of 154880, bit-identical
+gpu: ok

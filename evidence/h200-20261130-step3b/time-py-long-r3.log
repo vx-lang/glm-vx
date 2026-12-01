@@ -1,0 +1,2 @@
+reference: 200 graph replays from position 2120 after 20 untimed: median 1.3412480354309082 ms, fastest 1.3364800214767456, slowest 1.3466559648513794 (one GPU, for diagnosis; not a served number)
+reference: 2100 steps, replays 2098

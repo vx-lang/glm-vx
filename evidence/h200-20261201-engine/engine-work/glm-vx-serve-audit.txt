@@ -1,0 +1,293 @@
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:16:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:85:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:89:35: trusted code: an `mlir!` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:633:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:659:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:684:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:869:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:906:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:908:35: trusted code: an `mlir!` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:922:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:924:35: trusted code: an `mlir!` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:937:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:939:35: trusted code: an `mlir!` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:954:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1022:22: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1023:22: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1067:19: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1162:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1181:22: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1302:19: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1400:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1416:10: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1416:26: trusted code: an `mlir!` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1425:10: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1425:26: trusted code: an `mlir!` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1435:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1445:10: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1445:26: trusted code: an `mlir!` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1455:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1500:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1517:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1543:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1558:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1571:9: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1601:25: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1602:24: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1603:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1604:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1606:25: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1608:22: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1609:22: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1612:26: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1613:26: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/build/decode_kernels/kernels.vx:1617:19: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:11:3: trusted code: the `extern` function `cublasLtGetVersion`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:12:3: trusted code: the `extern` function `cublasLtCreate`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:13:3: trusted code: the `extern` function `cublasLtDestroy`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:14:3: trusted code: the `extern` function `cublasLtMatmulDescCreate`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:15:3: trusted code: the `extern` function `cublasLtMatmulDescDestroy`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:16:3: trusted code: the `extern` function `cublasLtMatmulDescSetAttribute`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:17:3: trusted code: the `extern` function `cublasLtMatrixLayoutCreate`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:18:3: trusted code: the `extern` function `cublasLtMatrixLayoutDestroy`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:19:3: trusted code: the `extern` function `cublasLtMatmulPreferenceCreate`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:20:3: trusted code: the `extern` function `cublasLtMatmulPreferenceDestroy`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:21:3: trusted code: the `extern` function `cublasLtMatmulPreferenceSetAttribute`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:22:3: trusted code: the `extern` function `cublasLtMatmulAlgoGetHeuristic`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cublaslt.vx:25:3: trusted code: the `extern` function `cublasLtMatmul`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:13:3: trusted code: the `extern` function `cuInit`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:14:3: trusted code: the `extern` function `cuDriverGetVersion`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:15:3: trusted code: the `extern` function `cuGetErrorName`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:16:3: trusted code: the `extern` function `cuDeviceGet`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:17:3: trusted code: the `extern` function `cuDeviceGetCount`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:18:3: trusted code: the `extern` function `cuDeviceGetAttribute`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:19:3: trusted code: the `extern` function `cuDeviceGetName`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:20:3: trusted code: the `extern` function `cuDevicePrimaryCtxRetain`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:21:3: trusted code: the `extern` function `cuCtxSetCurrent`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:22:3: trusted code: the `extern` function `cuCtxGetCurrent`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:23:3: trusted code: the `extern` function `cuCtxSynchronize`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:25:3: trusted code: the `extern` function `cuMemAlloc_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:26:3: trusted code: the `extern` function `cuMemFree_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:27:3: trusted code: the `extern` function `cuMemcpyHtoD_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:28:3: trusted code: the `extern` function `cuMemcpyDtoH_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:29:3: trusted code: the `extern` function `cuMemcpyDtoDAsync_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:30:3: trusted code: the `extern` function `cuMemcpyDtoHAsync_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:32:3: trusted code: the `extern` function `cuMemcpy2D_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:34:3: trusted code: the `extern` function `cuMemAllocHost_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:35:3: trusted code: the `extern` function `cuMemFreeHost`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:39:3: trusted code: the `extern` function `cuMemsetD32Async`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:40:3: trusted code: the `extern` function `cuMemGetInfo_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:42:3: trusted code: the `extern` function `cuPointerGetAttribute`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:44:3: trusted code: the `extern` function `cuStreamCreate`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:45:3: trusted code: the `extern` function `cuStreamDestroy_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:46:3: trusted code: the `extern` function `cuStreamSynchronize`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:47:3: trusted code: the `extern` function `cuStreamWaitEvent`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:48:3: trusted code: the `extern` function `cuStreamBeginCapture_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:49:3: trusted code: the `extern` function `cuStreamEndCapture`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:51:3: trusted code: the `extern` function `cuStreamIsCapturing`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:53:3: trusted code: the `extern` function `cuEventCreate`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:54:3: trusted code: the `extern` function `cuEventDestroy_v2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:55:3: trusted code: the `extern` function `cuEventRecord`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:56:3: trusted code: the `extern` function `cuEventSynchronize`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:57:3: trusted code: the `extern` function `cuEventElapsedTime`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:59:3: trusted code: the `extern` function `cuGraphInstantiateWithFlags`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:60:3: trusted code: the `extern` function `cuGraphLaunch`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:61:3: trusted code: the `extern` function `cuGraphExecDestroy`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:62:3: trusted code: the `extern` function `cuGraphDestroy`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:64:3: trusted code: the `extern` function `cuGraphGetNodes`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:66:3: trusted code: the `extern` function `cuModuleLoadDataEx`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:68:3: trusted code: the `extern` function `cuModuleUnload`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:69:3: trusted code: the `extern` function `cuModuleGetFunction`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:70:3: trusted code: the `extern` function `cuFuncGetAttribute`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:71:3: trusted code: the `extern` function `cuFuncSetAttribute`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:73:3: trusted code: the `extern` function `cuLaunchKernelEx`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:77:3: trusted code: the `extern` function `cuTensorMapEncodeTiled`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:84:3: trusted code: the `extern` function `vx_cuda_set_stream`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:85:3: trusted code: the `extern` function `vx_cuda_get_stream`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:92:3: trusted code: the `extern` function `vx_peer_buffer_create`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/cuda.vx:93:3: trusted code: the `extern` function `vx_peer_buffer_pointers`, which runs C code
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:62:8: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:75:10: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:121:3: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:130:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:139:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:141:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:144:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:147:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:150:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:165:6: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:177:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:185:24: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:211:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:213:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:215:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:216:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:222:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:231:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:240:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:241:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:247:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:253:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:261:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:273:8: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:286:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:295:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:303:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:310:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:329:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:334:25: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:339:18: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:358:25: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:419:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:431:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:443:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:460:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:487:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:506:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:522:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:536:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:549:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:561:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:569:39: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:570:17: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:576:39: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:577:17: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:663:37: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:664:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:669:37: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:670:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:675:37: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:676:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:681:37: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:682:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:687:37: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:688:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:693:37: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:694:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:699:37: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:700:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:705:37: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:706:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:711:38: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:712:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:718:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:722:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:746:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:748:7: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:767:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:777:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:781:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:799:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:804:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:809:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:816:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:817:5: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:826:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:830:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:837:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:842:25: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:848:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:855:24: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:859:18: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:878:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:881:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:883:18: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:888:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:901:5: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:916:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:922:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:930:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:934:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:952:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:958:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:966:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:967:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:968:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:969:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1142:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1149:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1188:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1196:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1200:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1299:18: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1326:22: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1329:22: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1331:5: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1367:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1371:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1379:5: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1418:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1432:13: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1440:39: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1441:17: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1448:11: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1466:10: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1495:21: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1501:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1528:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1531:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1540:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1544:33: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1550:27: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1554:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1582:23: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1592:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1595:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1598:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1601:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1604:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1648:21: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1681:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1684:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1704:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1708:31: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1714:25: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1718:12: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1759:23: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1783:23: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1793:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1796:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1799:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1802:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/gpu_sys/gpu.vx:1805:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:18:3: trusted code: the `extern` function `pipe2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:19:3: trusted code: the `extern` function `posix_spawn_file_actions_init`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:20:3: trusted code: the `extern` function `posix_spawn_file_actions_adddup2`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:21:3: trusted code: the `extern` function `posix_spawn_file_actions_destroy`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:22:3: trusted code: the `extern` function `posix_spawnp`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:24:3: trusted code: the `extern` function `waitpid`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:25:3: trusted code: the `extern` function `kill`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:26:3: trusted code: the `extern` function `read`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:27:3: trusted code: the `extern` function `write`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:28:3: trusted code: the `extern` function `close`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:29:3: trusted code: the `extern` function `_exit`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:30:3: trusted code: the `extern` function `__errno_location`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:31:3: trusted code: the `extern` function `sigemptyset`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:32:3: trusted code: the `extern` function `sigaddset`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:33:3: trusted code: the `extern` function `pthread_sigmask`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:35:3: trusted code: the `extern` function `dlsym`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:36:3: trusted code: the `extern` function `setenv`, which runs C code
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:51:10: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:81:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:103:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:119:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:149:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:165:15: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:180:16: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:219:6: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:251:6: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:255:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:258:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:274:20: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:276:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:279:14: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:281:12: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:283:12: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:307:10: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:313:3: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:324:12: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:325:12: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/repo/host/proc_sys/proc.vx:327:12: trusted code: an `unsafe` block
+/home/ubuntu/glm-h200/vxtc-8b95/bin/../stdlib/std/vec.vx:136:14: an `assume` trusts `valid(p, self.len)`
+/home/ubuntu/glm-h200/vxtc-8b95/bin/../stdlib/std/vec.vx:136:41: an `assume` trusts `initialized(p, self.len)`
+core and std: 1195 `unsafe` blocks, 96 `unsafe fn`, 790 `mlir!` blocks, 123 `extern` functions, 8 `extern impl` and 30 `unsafe impl` in the modules that this program uses, not listed. `--audit-library` lists them

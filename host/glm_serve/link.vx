@@ -1,0 +1,216 @@
+// The engine's side of the engine link (#71, step 5; docs/ENGINE-LINK.md), as glm_vx/link.py's: the
+// front end's frames parsed after a check of each length, and the engine's frames built.
+import front::bytes;
+import std::string;
+import std::vec;
+
+pub fn max_payload() -> i64 {
+  return 4194304i64;
+}
+
+/// A SUBMIT or SUBMIT_TEXT's fields.
+struct Submission {
+  text : bool,
+  rid : u64,
+  max_tokens : i64,
+  temperature : f64,
+  seed : u64,
+  ignore_eos : bool,
+  // SUBMIT's token ids; SUBMIT_TEXT's prompt is not kept (the engine has no tokenizer).
+  tokens : Vec<i64>,
+}
+
+enum FromFront {
+  Submit(Submission),
+  Cancel(u64),
+  Status(u64),
+}
+
+fn u32_at(b : &Vec<u8>, at : i32) -> u32 {
+  return b[at] as u32 | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16) | ((b[at + 3] as u32) << 24);
+}
+
+fn u64_at(b : &Vec<u8>, at : i32) -> u64 {
+  return (u32_at(b, at) as u64) | ((u32_at(b, at + 4) as u64) << 32);
+}
+
+pub fn le_u32(out : &mut Vec<u8>, v : u32) -> void {
+  out.push((v & 255u32) as u8);
+  out.push(((v >> 8) & 255u32) as u8);
+  out.push(((v >> 16) & 255u32) as u8);
+  out.push(((v >> 24) & 255u32) as u8);
+}
+
+pub fn le_u64(out : &mut Vec<u8>, v : u64) -> void {
+  le_u32(out, (v & 4294967295u64) as u32);
+  le_u32(out, (v >> 32) as u32);
+}
+
+pub fn append(out : &mut Vec<u8>, b : &Vec<u8>) -> void {
+  for i in 0..b.len() {
+    out.push(b[i]);
+  }
+}
+
+pub fn dec(out : &mut Vec<u8>, v : i64) -> void {
+  let t = v.to_string().to_bytes();
+  for i in 0..t.len() {
+    out.push(t[i]);
+  }
+}
+
+fn hex(out : &mut Vec<u8>, v : u64) -> void {
+  out.push(48u8);
+  out.push(120u8);
+  let mut started = false;
+  for k in 0..16 {
+    let d = ((v >> (60 - 4 * k) as u64) & 15u64) as u8;
+    if d != 0u8 || started || k == 15 {
+      started = true;
+      out.push(if d < 10u8 { 48u8 + d } else { 87u8 + d });
+    }
+  }
+}
+
+fn text_of(p : *const u8, n : i32) -> Vec<u8>
+requires valid(p, n)
+requires initialized(p, n)
+{
+  return lit(p, n);
+}
+
+fn protocol<T>(what : Vec<u8>) -> Result<T, Vec<u8>> {
+  return Result<T, Vec<u8>>::Err(what);
+}
+
+/// A front end payload, or the ProtocolError's message (link.py's parse_request).
+pub fn parse_request(p : &Vec<u8>) -> Result<FromFront, Vec<u8>> {
+  let kind = p[0];
+  let n = p.len();
+  if kind == 1u8 || kind == 2u8 {
+    // kind, id, max_tokens, temperature, seed, flags, count: 1 + 8 + 4 + 8 + 8 + 1 + 4 = 34 bytes.
+    if n < 34 {
+      let mut m = text_of("a submit payload of " as *const u8, 20);
+      dec(&mut m, n as i64);
+      append(&mut m, &text_of(" bytes is shorter than its fields" as *const u8, 33));
+      return protocol<FromFront>(m);
+    }
+    let flags = p[29];
+    if (flags & 254u8) != 0u8 {
+      let mut m = text_of("unknown flag bits " as *const u8, 18);
+      hex(&mut m, flags as u64);
+      return protocol<FromFront>(m);
+    }
+    let count = u32_at(p, 30) as i64;
+    let size = if kind == 1u8 { count * 4i64 } else { count };
+    if n as i64 != 34i64 + size {
+      let mut m = text_of("a submit of " as *const u8, 12);
+      dec(&mut m, count);
+      append(&mut m, &text_of(" needs " as *const u8, 7));
+      dec(&mut m, 34i64 + size);
+      append(&mut m, &text_of(" bytes, not " as *const u8, 12));
+      dec(&mut m, n as i64);
+      return protocol<FromFront>(m);
+    }
+    let mut tokens = Vec<i64>::new();
+    if kind == 1u8 {
+      for k in 0..(count as i32) {
+        tokens.push(u32_at(p, 34 + 4 * k) as i64);
+      }
+    }
+    return Result<FromFront, Vec<u8>>::Ok(FromFront::Submit(Submission {
+      text : kind == 2u8,
+      rid : u64_at(p, 1),
+      max_tokens : u32_at(p, 9) as i64,
+      temperature : f64::from_bits(u64_at(p, 13)),
+      seed : u64_at(p, 21),
+      ignore_eos : (flags & 1u8) != 0u8,
+      tokens : tokens,
+    }));
+  }
+  if kind == 3u8 || kind == 4u8 {
+    if n != 9 {
+      let mut m = if kind == 3u8 { text_of("a cancel payload is 9 bytes, not " as *const u8, 33) }
+                  else { text_of("a status payload is 9 bytes, not " as *const u8, 33) };
+      dec(&mut m, n as i64);
+      return protocol<FromFront>(m);
+    }
+    let rid = u64_at(p, 1);
+    if kind == 3u8 {
+      return Result<FromFront, Vec<u8>>::Ok(FromFront::Cancel(rid));
+    }
+    return Result<FromFront, Vec<u8>>::Ok(FromFront::Status(rid));
+  }
+  let mut m = text_of("unknown kind " as *const u8, 13);
+  hex(&mut m, kind as u64);
+  return protocol<FromFront>(m);
+}
+
+// The length, then the payload.
+fn framed(payload : Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::with_capacity(payload.len() + 4);
+  le_u32(&mut out, payload.len() as u32);
+  append(&mut out, &payload);
+  return out;
+}
+
+/// TOKEN: the engine sends no text (the front end decodes).
+pub fn token_frame(rid : u64, token : i32) -> Vec<u8> {
+  let mut p = Vec<u8>::new();
+  p.push(129u8);
+  le_u64(&mut p, rid);
+  le_u32(&mut p, token as u32);
+  le_u32(&mut p, 0u32);
+  return framed(p);
+}
+
+/// DONE with reason 1 length, 2 stop or 3 cancelled, and no tail or text.
+pub fn done_frame(rid : u64, reason : u8, prompt : i64, completion : i64, cached : i64, timings : &Vec<f64>) -> Vec<u8> {
+  let mut p = Vec<u8>::new();
+  p.push(130u8);
+  le_u64(&mut p, rid);
+  p.push(reason);
+  le_u32(&mut p, prompt as u32);
+  le_u32(&mut p, completion as u32);
+  le_u32(&mut p, cached as u32);
+  for k in 0..4 {
+    le_u64(&mut p, timings[k].to_bits());
+  }
+  le_u32(&mut p, 0u32);
+  le_u32(&mut p, 0u32);
+  return framed(p);
+}
+
+/// ERROR with code 1 busy, 2 invalid or 3 failed.
+pub fn error_frame(rid : u64, code : u8, message : &Vec<u8>) -> Vec<u8> {
+  let mut p = Vec<u8>::new();
+  p.push(131u8);
+  le_u64(&mut p, rid);
+  p.push(code);
+  let room = (max_payload() - 14i64) as i32;
+  let n = if message.len() < room { message.len() } else { room };
+  le_u32(&mut p, n as u32);
+  for i in 0..n {
+    p.push(message[i]);
+  }
+  return framed(p);
+}
+
+pub fn status_frame(rid : u64, json : &Vec<u8>) -> Vec<u8> {
+  let mut p = Vec<u8>::new();
+  p.push(132u8);
+  le_u64(&mut p, rid);
+  le_u32(&mut p, json.len() as u32);
+  append(&mut p, json);
+  return framed(p);
+}
+
+pub fn accepted_frame(rid : u64, created : u64, name : &Vec<u8>) -> Vec<u8> {
+  let mut p = Vec<u8>::new();
+  p.push(133u8);
+  le_u64(&mut p, rid);
+  le_u64(&mut p, created);
+  le_u32(&mut p, name.len() as u32);
+  append(&mut p, name);
+  return framed(p);
+}

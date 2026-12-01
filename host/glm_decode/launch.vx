@@ -1,0 +1,841 @@
+// Named device memory, kernel arguments, and the launches of gpu/build's PTX (#71, step 3).
+//
+// Every launch writes one line to the launch log, the same line in a dry run (no GPU: only names,
+// sizes and arguments) as live, so `host/decode/check_decode.py --static` can compare the engine's
+// launches with gpu/resident.py's, launch by launch, on any machine. A gpu/spawn kernel launches
+// from its PTX with its manifest's parameters and launch shape, as gpu/spawn/launch.py's
+// SpawnKernel does; a hand-written kernel of gpu/build/kernels.ptx with device pointers and
+// scalars, as gpu/runtime.py's Kernel does.
+import front::bytes;
+import glm_decode::manifest;
+import glm_decode::table;
+import gpu_sys::gpu;
+import std::collective;
+import std::fs;
+import std::string;
+import std::vec;
+
+pub fn push_text(out : &mut Vec<u8>, t : &Vec<u8>) -> void {
+  for i in 0..t.len() {
+    out.push(t[i]);
+  }
+}
+
+pub fn dup(t : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::with_capacity(t.len());
+  for i in 0..t.len() {
+    out.push(t[i]);
+  }
+  return out;
+}
+
+pub fn push_lit(out : &mut Vec<u8>, p : *const u8, n : i32) -> void
+requires valid(p, n)
+requires initialized(p, n)
+{
+  let t = lit(p, n);
+  push_text(out, &t);
+}
+
+pub fn push_dec(out : &mut Vec<u8>, v : i64) -> void {
+  if v < 0i64 {
+    out.push(45u8);
+    if v == -9223372036854775807i64 - 1i64 {
+      push_lit(out, "9223372036854775808" as *const u8, 19);
+      return;
+    }
+    push_dec(out, 0i64 - v);
+    return;
+  }
+  let mut digits = Vec<u8>::new();
+  let mut n = v;
+  if n == 0i64 {
+    digits.push(48u8);
+  }
+  while n > 0i64 {
+    digits.push((48i64 + n % 10i64) as u8);
+    n = n / 10i64;
+  }
+  let mut i = digits.len() - 1;
+  while i >= 0 {
+    out.push(digits[i]);
+    i = i - 1;
+  }
+}
+
+pub fn message(e : &CuError) -> Vec<u8> {
+  return e.message().to_bytes();
+}
+
+// ---- Named device memory ----
+
+// The engine's device memory, by name. In a dry run only the names and sizes; live, one
+// DeviceMemory each, in the same order.
+struct Bufs {
+  names : Vec<Vec<u8>>,
+  bytes : Vec<i64>,
+  mems : Vec<DeviceMemory>,
+  live : bool,
+  // Tensor maps (prefill's grouped GEMM): each one's name, the two buffers it reads, and live, its
+  // gpu_sys TensorMaps (256 bytes of device memory of its own).
+  map_names : Vec<Vec<u8>>,
+  map_a : Vec<i32>,
+  map_b : Vec<i32>,
+  maps : Vec<TensorMaps>,
+  // A tensor-parallel job's peer buffer (gpu/tp.PeerSum's memory): one name a rank's part, each
+  // `peer_bytes` bytes; live, the gpu_sys PeerBuffer.
+  peer_names : Vec<Vec<u8>>,
+  peer_rank : Vec<i32>,
+  peer_bytes : i64,
+  peers : Vec<PeerBuffer>,
+}
+
+impl Bufs {
+  pub fn new(live : bool) -> Bufs {
+    return Bufs { names : Vec<Vec<u8>>::new(), bytes : Vec<i64>::new(), mems : Vec<DeviceMemory>::new(), live : live,
+                  map_names : Vec<Vec<u8>>::new(), map_a : Vec<i32>::new(), map_b : Vec<i32>::new(),
+                  maps : Vec<TensorMaps>::new(), peer_names : Vec<Vec<u8>>::new(), peer_rank : Vec<i32>::new(),
+                  peer_bytes : 0i64, peers : Vec<PeerBuffer>::new() };
+  }
+
+  /// `bytes` of device memory named `name` (contents undefined until written).
+  pub fn add(self : &mut Bufs, gpu : &Vec<Gpu>, name : Vec<u8>, bytes : i64) -> Result<i32, Vec<u8>> {
+    if bytes <= 0i64 {
+      return Result<i32, Vec<u8>>::Err(lit("a buffer of no bytes" as *const u8, 20));
+    }
+    if self.live {
+      match gpu[0].alloc(bytes as u64) {
+        Result<DeviceMemory, CuError>::Ok(m) => { self.mems.push(m); }
+        Result<DeviceMemory, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    self.names.push(name);
+    self.bytes.push(bytes);
+    return Result<i32, Vec<u8>>::Ok(self.names.len() - 1);
+  }
+
+  pub fn count(self : &Bufs) -> i32 {
+    return self.names.len();
+  }
+
+  /// The buffer named `name`, or -1.
+  pub fn find(self : &Bufs, name : &Vec<u8>) -> i32 {
+    for i in 0..self.names.len() {
+      if same_bytes(&self.names[i], name) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// Tensor maps named `name` over buffers `a` and `b` (gpu_sys's tensor_maps_2d; live only, a dry run
+  /// keeps the name). Returns its handle for `Args::maps`.
+  pub fn add_maps(self : &mut Bufs, gpu : &Vec<Gpu>, name : Vec<u8>, a : i32, a_tiles : MatrixTiles, b : i32,
+                  b_tiles : MatrixTiles) -> Result<i32, Vec<u8>> {
+    if self.live {
+      match gpu[0].tensor_maps_2d(&self.mems[a], a_tiles, &self.mems[b], b_tiles) {
+        Result<TensorMaps, CuError>::Ok(m) => { self.maps.push(m); }
+        Result<TensorMaps, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    self.map_names.push(name);
+    self.map_a.push(a);
+    self.map_b.push(b);
+    return Result<i32, Vec<u8>>::Ok(self.map_names.len() - 1);
+  }
+
+  /// The job's peer buffer of `bytes` a rank (gpu_sys's peer_buffer; live only, a dry run keeps the
+  /// names), its parts named `base[0]`, `base[1]`, ... Returns the first part's handle for
+  /// `Args::peer`; rank r's is that plus r.
+  pub fn add_peers(self : &mut Bufs, gpu : &Vec<Gpu>, base : &Vec<u8>, bytes : i64, ranks : i32) -> Result<i32, Vec<u8>> {
+    if self.peer_names.len() > 0 || bytes <= 0i64 || ranks < 1 {
+      return Result<i32, Vec<u8>>::Err(lit("a second peer buffer, or one of no bytes" as *const u8, 40));
+    }
+    if self.live {
+      match gpu[0].peer_buffer(bytes as u64) {
+        Result<PeerBuffer, CuError>::Ok(b) => {
+          if b.ranks() != ranks {
+            return Result<i32, Vec<u8>>::Err(lit("the job has another number of ranks" as *const u8, 35));
+          }
+          self.peers.push(b);
+        }
+        Result<PeerBuffer, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    for r in 0..ranks {
+      let mut name = dup(base);
+      name.push(91u8);
+      push_dec(&mut name, r as i64);
+      name.push(93u8);
+      self.peer_names.push(name);
+      self.peer_rank.push(r);
+    }
+    self.peer_bytes = bytes;
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// The tensor maps named `name`, or -1.
+  pub fn find_maps(self : &Bufs, name : &Vec<u8>) -> i32 {
+    for i in 0..self.map_names.len() {
+      if same_bytes(&self.map_names[i], name) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// `data` at byte `at` of buffer `b` (live only; a dry run checks the range).
+  pub fn upload_at(self : &mut Bufs, b : i32, at : i64, data : &Vec<u8>) -> Result<i32, Vec<u8>> {
+    if at < 0i64 || (data.len() as i64) > self.bytes[b] - at {
+      return Result<i32, Vec<u8>>::Err(lit("an upload past the end of a buffer" as *const u8, 34));
+    }
+    if self.live {
+      match self.mems[b].upload_at(at as u64, data) {
+        Result<i32, CuError>::Ok(_z) => {}
+        Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// `bytes` bytes of `file` from its byte `from`, at byte `at` of buffer `b`.
+  pub fn upload_range(self : &mut Bufs, b : i32, at : i64, file : &Mapping, from : i64, bytes : i64) -> Result<i32, Vec<u8>> {
+    if at < 0i64 || bytes > self.bytes[b] - at {
+      return Result<i32, Vec<u8>>::Err(lit("an upload past the end of a buffer" as *const u8, 34));
+    }
+    if self.live {
+      match self.mems[b].upload_range(at as u64, file, from, bytes) {
+        Result<i32, CuError>::Ok(_z) => {}
+        Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// `rows` rows of `row_bytes` bytes of `file`, the first from its byte `from` and each `stride` bytes
+  /// after the one before, back to back from byte `at` of buffer `b`.
+  pub fn upload_rows(self : &mut Bufs, b : i32, at : i64, file : &Mapping, from : i64, row_bytes : i64, rows : i64,
+                     stride : i64) -> Result<i32, Vec<u8>> {
+    if at < 0i64 || rows < 0i64 || row_bytes < 0i64 || (rows > 0i64 && row_bytes > (self.bytes[b] - at) / rows) {
+      return Result<i32, Vec<u8>>::Err(lit("an upload past the end of a buffer" as *const u8, 34));
+    }
+    if self.live {
+      match self.mems[b].upload_rows(at as u64, file, from, row_bytes, rows, stride) {
+        Result<i32, CuError>::Ok(_z) => {}
+        Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// A copy of `bytes` bytes of buffer `b` from byte `at` (live only).
+  pub fn download(self : &Bufs, b : i32, at : i64, bytes : i64) -> Result<Vec<u8>, Vec<u8>> {
+    if !self.live {
+      return Result<Vec<u8>, Vec<u8>>::Err(lit("a download in a dry run" as *const u8, 23));
+    }
+    match self.mems[b].download_range(at as u64, bytes as u64) {
+      Result<Vec<u8>, CuError>::Ok(v) => { return Result<Vec<u8>, Vec<u8>>::Ok(v); }
+      Result<Vec<u8>, CuError>::Err(e) => { return Result<Vec<u8>, Vec<u8>>::Err(message(&e)); }
+    }
+  }
+}
+
+// ---- Arguments ----
+
+// kind: 0 i32, 1 f32 (its bits), 2 i64, 3 a tensor view (dims in the parameter's elements),
+// 4 a device pointer (a hand kernel's; `bytes` from `offset`), 5 tensor maps (`buf`: Bufs' maps
+// handle), passed as the 256 bytes a kernel's `&Tensor<u8, [?]>` takes, 6 a rank-1 view of a peer
+// buffer's part (`buf`: Bufs' peer handle).
+struct Arg {
+  kind : i32,
+  int : i64,
+  bits : u32,
+  buf : i32,
+  offset : i64,
+  dims : Vec<i64>,
+  bytes : i64,
+}
+
+struct Args {
+  list : Vec<Arg>,
+}
+
+impl Args {
+  pub fn new() -> Args {
+    return Args { list : Vec<Arg>::new() };
+  }
+
+  pub fn i(self : &mut Args, v : i32) -> void {
+    self.list.push(Arg { kind : 0, int : v as i64, bits : 0u32, buf : -1, offset : 0i64, dims : Vec<i64>::new(), bytes : 0i64 });
+  }
+
+  pub fn f(self : &mut Args, v : f32) -> void {
+    self.list.push(Arg { kind : 1, int : 0i64, bits : v.to_bits(), buf : -1, offset : 0i64, dims : Vec<i64>::new(), bytes : 0i64 });
+  }
+
+  /// A rank-1 view of `n` elements from byte `offset` of buffer `buf`.
+  pub fn t1(self : &mut Args, buf : i32, offset : i64, n : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(n);
+    self.list.push(Arg { kind : 3, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : dims, bytes : 0i64 });
+  }
+
+  pub fn t2(self : &mut Args, buf : i32, offset : i64, r : i64, c : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(r);
+    dims.push(c);
+    self.list.push(Arg { kind : 3, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : dims, bytes : 0i64 });
+  }
+
+  pub fn t3(self : &mut Args, buf : i32, offset : i64, a : i64, b : i64, c : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(a);
+    dims.push(b);
+    dims.push(c);
+    self.list.push(Arg { kind : 3, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : dims, bytes : 0i64 });
+  }
+
+  /// A device pointer to byte `offset` of buffer `buf`, `bytes` of it from there.
+  pub fn p(self : &mut Args, buf : i32, offset : i64, bytes : i64) -> void {
+    self.list.push(Arg { kind : 4, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : Vec<i64>::new(), bytes : bytes });
+  }
+
+  /// A rank-1 view of `n` elements from byte `offset` of the peer buffer's part `part` (Bufs::add_peers).
+  pub fn peer(self : &mut Args, part : i32, offset : i64, n : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(n);
+    self.list.push(Arg { kind : 6, int : 0i64, bits : 0u32, buf : part, offset : offset, dims : dims, bytes : 0i64 });
+  }
+
+  /// Tensor maps `m` (Bufs::add_maps), with the two matrices they read.
+  pub fn maps(self : &mut Args, m : i32) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(256i64);
+    self.list.push(Arg { kind : 5, int : 0i64, bits : 0u32, buf : m, offset : 0i64, dims : dims, bytes : 0i64 });
+  }
+}
+
+// ---- Kernels ----
+
+struct SpawnKernel {
+  name : Vec<u8>,
+  manifest : Manifest,
+  kernel : Vec<Kernel>,
+  // Its id in glm_decode/direct.vx when the engine calls it directly as a Vx function, or 0 on the
+  // PTX path.
+  direct : i32,
+}
+
+// The direct kernels, in the order of glm_decode/direct.vx's ids (1 on), as host/decode/build.sh
+// lists them.
+fn direct_names() -> Vec<Vec<u8>> {
+  let mut n = Vec<Vec<u8>>::new();
+  n.push(lit("decode_inputs" as *const u8, 13));
+  n.push(lit("argmax_pair" as *const u8, 11));
+  n.push(lit("bf16_matvec4" as *const u8, 12));
+  n.push(lit("decode_next" as *const u8, 11));
+  n.push(lit("fp8_matvec_cols_cvt" as *const u8, 19));
+  n.push(lit("fp8_matvec_heads_cvt" as *const u8, 20));
+  n.push(lit("kv_rows_bf16_at" as *const u8, 15));
+  n.push(lit("topk_select_bitmap_at" as *const u8, 21));
+  return n;
+}
+
+/// The id of gpu/spawn kernel `name` in glm_decode/direct.vx, or 0 for a kernel on the PTX path.
+pub fn direct_id(name : &Vec<u8>) -> i32 {
+  let names = direct_names();
+  for i in 0..names.len() {
+    if same_bytes(&names[i], name) {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
+struct HandKernel {
+  name : Vec<u8>,
+  kernel : Vec<Kernel>,
+}
+
+struct Launcher {
+  spawns : Vec<SpawnKernel>,
+  hands : Vec<HandKernel>,
+  hand_ptx : Vec<u8>,
+  // Other hand-written modules of gpu/build (fp8_quant.ptx), each read once.
+  module_names : Vec<Vec<u8>>,
+  module_ptx : Vec<Vec<u8>>,
+  log : Vec<u8>,
+  live : bool,
+  launches : i64,
+  // Whether the kernels of glm_decode/direct.vx are called as Vx functions (else on the PTX path).
+  direct_calls : bool,
+}
+
+// The bytes of the file `name` of `folder` ("index_mma/x.json": a file of a folder inside it).
+pub fn read_in(folder : &Folder, name : &Vec<u8>) -> Result<Vec<u8>, Vec<u8>> {
+  let mut slash = -1;
+  for i in 0..name.len() {
+    if name[i] == 47u8 {
+      slash = i;
+    }
+  }
+  if slash >= 0 {
+    let mut head = Vec<u8>::new();
+    let mut tail = Vec<u8>::new();
+    for i in 0..slash {
+      head.push(name[i]);
+    }
+    for i in (slash + 1)..name.len() {
+      tail.push(name[i]);
+    }
+    let head_s = match String::from_utf8(&head) {
+      Result<String, Utf8Error>::Ok(s) => { s }
+      Result<String, Utf8Error>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(lit("a name that is not UTF-8" as *const u8, 24)); }
+    };
+    let inner = match folder.open_folder(&head_s) {
+      Result<Folder, FileError>::Ok(f) => { f }
+      Result<Folder, FileError>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(cannot_read(name)); }
+    };
+    return read_in(&inner, &tail);
+  }
+  let s = match String::from_utf8(name) {
+    Result<String, Utf8Error>::Ok(s) => { s }
+    Result<String, Utf8Error>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(lit("a name that is not UTF-8" as *const u8, 24)); }
+  };
+  let f = match folder.open_file(&s) {
+    Result<File, FileError>::Ok(f) => { f }
+    Result<File, FileError>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(cannot_read(name)); }
+  };
+  let m = match f.map() {
+    Result<Mapping, FileError>::Ok(m) => { m }
+    Result<Mapping, FileError>::Err(_e) => { return Result<Vec<u8>, Vec<u8>>::Err(cannot_read(name)); }
+  };
+  let n = m.len();
+  if n > 268435456i64 {
+    return Result<Vec<u8>, Vec<u8>>::Err(cannot_read(name));
+  }
+  let mut out = Vec<u8>::with_capacity(n as i32);
+  for i in 0..n {
+    out.push(m.byte(i));
+  }
+  return Result<Vec<u8>, Vec<u8>>::Ok(out);
+}
+
+fn cannot_read(name : &Vec<u8>) -> Vec<u8> {
+  let mut what = lit("cannot read " as *const u8, 12);
+  push_text(&mut what, name);
+  return what;
+}
+
+fn as_string(t : &Vec<u8>) -> String {
+  match String::from_utf8(t) {
+    Result<String, Utf8Error>::Ok(s) => { return s; }
+    Result<String, Utf8Error>::Err(_e) => { return String::new(); }
+  }
+}
+
+impl Launcher {
+  /// `direct_calls`: the kernels of glm_decode/direct.vx called as Vx functions; false puts them on
+  /// the PTX path too.
+  pub fn new(live : bool, direct_calls : bool) -> Launcher {
+    return Launcher { spawns : Vec<SpawnKernel>::new(), hands : Vec<HandKernel>::new(), hand_ptx : Vec<u8>::new(),
+                      module_names : Vec<Vec<u8>>::new(), module_ptx : Vec<Vec<u8>>::new(), log : Vec<u8>::new(),
+                      live : live, launches : 0i64, direct_calls : direct_calls };
+  }
+
+  /// The gpu/spawn kernel `name` (its path under gpu/build/spawn, without .json/.ptx): its
+  /// manifest, and live, its PTX loaded with the dynamic shared memory it needs.
+  pub fn spawn_kernel(self : &mut Launcher, gpu : &Vec<Gpu>, dir : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>> {
+    let mut json = Vec<u8>::new();
+    push_text(&mut json, &name);
+    push_lit(&mut json, ".json" as *const u8, 5);
+    let manifest = parse_manifest(&read_in(dir, &json)?)?;
+    let mut kernel = Vec<Kernel>::new();
+    let listed = direct_id(&name);
+    if listed > 0 && manifest.maxnreg > 0i64 {
+      return Result<i32, Vec<u8>>::Err(lit("a direct call would drop a kernel's register budget" as *const u8, 51));
+    }
+    let direct = if self.direct_calls { listed } else { 0 };
+    if self.live && direct == 0 {
+      let mut ptx_name = Vec<u8>::new();
+      push_text(&mut ptx_name, &name);
+      push_lit(&mut ptx_name, ".ptx" as *const u8, 4);
+      let ptx = read_in(dir, &ptx_name)?;
+      let k = match gpu[0].load_kernel(&ptx, &as_string(&manifest.entry)) {
+        Result<Kernel, CuError>::Ok(k) => { k }
+        Result<Kernel, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      };
+      if manifest.shared_bytes > 0i64 {
+        match k.allow_dynamic_shared(manifest.shared_bytes as i32) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
+      }
+      kernel.push(k);
+    }
+    self.spawns.push(SpawnKernel { name : name, manifest : manifest, kernel : kernel, direct : direct });
+    return Result<i32, Vec<u8>>::Ok(self.spawns.len() - 1);
+  }
+
+  /// The hand-written kernel glm_vx_gpu_`name` of gpu/build/kernels.ptx (read once).
+  pub fn hand_kernel(self : &mut Launcher, gpu : &Vec<Gpu>, build : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>> {
+    let mut entry = lit("glm_vx_gpu_" as *const u8, 11);
+    push_text(&mut entry, &name);
+    let mut kernel = Vec<Kernel>::new();
+    if self.live {
+      if self.hand_ptx.len() == 0 {
+        self.hand_ptx = read_in(build, &lit("kernels.ptx" as *const u8, 11))?;
+      }
+      match gpu[0].load_kernel(&self.hand_ptx, &as_string(&entry)) {
+        Result<Kernel, CuError>::Ok(k) => { kernel.push(k); }
+        Result<Kernel, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    self.hands.push(HandKernel { name : entry, kernel : kernel });
+    return Result<i32, Vec<u8>>::Ok(self.hands.len() - 1);
+  }
+
+  /// The hand-written kernel glm_vx_gpu_`name` of gpu/build's module `file` (fp8_quant.ptx).
+  pub fn hand_kernel_in(self : &mut Launcher, gpu : &Vec<Gpu>, build : &Folder, file : Vec<u8>, name : Vec<u8>) -> Result<i32, Vec<u8>> {
+    let mut entry = lit("glm_vx_gpu_" as *const u8, 11);
+    push_text(&mut entry, &name);
+    let mut kernel = Vec<Kernel>::new();
+    if self.live {
+      let mut m = -1;
+      for i in 0..self.module_names.len() {
+        if same_bytes(&self.module_names[i], &file) {
+          m = i;
+        }
+      }
+      if m < 0 {
+        let ptx = read_in(build, &file)?;
+        self.module_names.push(dup(&file));
+        self.module_ptx.push(ptx);
+        m = self.module_names.len() - 1;
+      }
+      match gpu[0].load_kernel(&self.module_ptx[m], &as_string(&entry)) {
+        Result<Kernel, CuError>::Ok(k) => { kernel.push(k); }
+        Result<Kernel, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+      }
+    }
+    self.hands.push(HandKernel { name : entry, kernel : kernel });
+    return Result<i32, Vec<u8>>::Ok(self.hands.len() - 1);
+  }
+
+  fn log_arg(self : &mut Launcher, bufs : &Bufs, a : &Arg) -> void {
+    if a.kind == 0 || a.kind == 2 {
+      push_lit(&mut self.log, "i:" as *const u8, 2);
+      push_dec(&mut self.log, a.int);
+    } else if a.kind == 1 {
+      push_lit(&mut self.log, "f:" as *const u8, 2);
+      push_dec(&mut self.log, a.bits as i64);
+    } else if a.kind == 5 {
+      push_text(&mut self.log, &bufs.map_names[a.buf]);
+      push_lit(&mut self.log, "@0[256]" as *const u8, 7);
+    } else {
+      if a.kind == 6 {
+        push_text(&mut self.log, &bufs.peer_names[a.buf]);
+      } else {
+        push_text(&mut self.log, &bufs.names[a.buf]);
+      }
+      self.log.push(64u8);
+      push_dec(&mut self.log, a.offset);
+      if a.kind == 3 || a.kind == 6 {
+        self.log.push(91u8);
+        for d in 0..a.dims.len() {
+          if d > 0 {
+            self.log.push(44u8);
+          }
+          push_dec(&mut self.log, a.dims[d]);
+        }
+        self.log.push(93u8);
+      } else {
+        self.log.push(43u8);
+        push_dec(&mut self.log, a.bytes);
+      }
+    }
+  }
+
+  /// Launch spawn kernel `k` with `args` in its manifest's parameter order, in its manifest's launch
+  /// shape, on `stream` (live). A direct kernel is checked and logged the same way, but not launched
+  /// here: the result is its id for glm_decode/direct.vx's `call` (0 otherwise, and in a dry run).
+  pub fn run_spawn(self : &mut Launcher, k : i32, bufs : &Bufs, stream : &Vec<Stream>, args : &Args) -> Result<i32, Vec<u8>> {
+    let params = &self.spawns[k].manifest.params;
+    if args.list.len() != params.len() {
+      let mut what = lit("wrong argument count for " as *const u8, 25);
+      push_text(&mut what, &self.spawns[k].name);
+      return Result<i32, Vec<u8>>::Err(what);
+    }
+    let mut names = Vec<Vec<u8>>::new();
+    let mut values = Vec<i64>::new();
+    for i in 0..params.len() {
+      let p = &params[i];
+      let a = &args.list[i];
+      let ok = if p.kind == 0 { (p.scalar == 0 && a.kind == 0) || (p.scalar == 1 && a.kind == 1) || (p.scalar == 2 && a.kind == 2) }
+               else { (a.kind == 3 || a.kind == 6 || (a.kind == 5 && p.element_bytes == 1i64)) && a.dims.len() == p.rank };
+      if !ok {
+        let mut what = lit("an argument of the wrong kind: " as *const u8, 31);
+        push_text(&mut what, &self.spawns[k].name);
+        what.push(46u8);
+        push_text(&mut what, &p.name);
+        return Result<i32, Vec<u8>>::Err(what);
+      }
+      if a.kind == 6 && self.spawns[k].direct > 0 {
+        return Result<i32, Vec<u8>>::Err(lit("a peer buffer given to a direct call" as *const u8, 36));
+      }
+      if p.kind == 0 && a.kind != 1 {
+        let mut n = Vec<u8>::new();
+        push_text(&mut n, &p.name);
+        names.push(n);
+        values.push(a.int);
+      }
+    }
+    let m = &self.spawns[k].manifest;
+    let mut grid = Vec<i64>::new();
+    for g in 0..m.grid.len() {
+      let v = evaluate(&m.grid[g], &names, &values)?;
+      grid.push(v);
+    }
+    while grid.len() < 3 {
+      grid.push(1i64);
+    }
+    let block = evaluate(&m.block, &names, &values)?;
+    let shared = m.shared_bytes;
+    // The log line.
+    push_lit(&mut self.log, "L " as *const u8, 2);
+    let name = dup(&self.spawns[k].name);
+    push_text(&mut self.log, &name);
+    push_lit(&mut self.log, " g" as *const u8, 2);
+    for g in 0..3 {
+      if g > 0 {
+        self.log.push(44u8);
+      }
+      push_dec(&mut self.log, grid[g]);
+    }
+    push_lit(&mut self.log, " b" as *const u8, 2);
+    push_dec(&mut self.log, block);
+    push_lit(&mut self.log, " s" as *const u8, 2);
+    push_dec(&mut self.log, shared);
+    push_lit(&mut self.log, " :" as *const u8, 2);
+    for i in 0..args.list.len() {
+      self.log.push(32u8);
+      let pname = dup(&self.spawns[k].manifest.params[i].name);
+      push_text(&mut self.log, &pname);
+      self.log.push(61u8);
+      self.log_arg(bufs, &args.list[i]);
+    }
+    self.log.push(10u8);
+    self.launches = self.launches + 1i64;
+    if !self.live {
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    if self.spawns[k].direct > 0 {
+      return Result<i32, Vec<u8>>::Ok(self.spawns[k].direct);
+    }
+    let mut words = KernelArgs::new();
+    for i in 0..args.list.len() {
+      let a = &args.list[i];
+      let p = &self.spawns[k].manifest.params[i];
+      if a.kind == 0 {
+        words.i32(a.int as i32);
+      } else if a.kind == 1 {
+        words.f32(f32::from_bits(a.bits));
+      } else if a.kind == 2 {
+        words.i64(a.int);
+      } else if a.kind == 5 {
+        match words.tensor_maps(&bufs.maps[a.buf], &bufs.mems[bufs.map_a[a.buf]], &bufs.mems[bufs.map_b[a.buf]]) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
+      } else if a.kind == 6 {
+        match words.peer_view(&bufs.peers[0], bufs.peer_rank[a.buf], a.offset, p.element_bytes, &a.dims, p.align) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
+      } else {
+        match words.view(&bufs.mems[a.buf], a.offset, p.element_bytes, &a.dims, p.align) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
+      }
+    }
+    match self.spawns[k].kernel[0].launch(&stream[0], grid[0] as u32, grid[1] as u32, grid[2] as u32, block as u32,
+                                          shared as u32, &words) {
+      Result<i32, CuError>::Ok(_z) => { return Result<i32, Vec<u8>>::Ok(0); }
+      Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+    }
+  }
+
+  /// Launch hand kernel `k` on `grid` blocks of `block` threads, with `args` (pointers and scalars,
+  /// in the kernel's order).
+  pub fn run_hand(self : &mut Launcher, k : i32, grid : i32, block : i32, bufs : &Bufs, stream : &Vec<Stream>, args : &Args) -> Result<i32, Vec<u8>> {
+    push_lit(&mut self.log, "L " as *const u8, 2);
+    let name = dup(&self.hands[k].name);
+    push_text(&mut self.log, &name);
+    push_lit(&mut self.log, " g" as *const u8, 2);
+    push_dec(&mut self.log, grid as i64);
+    push_lit(&mut self.log, ",1,1 b" as *const u8, 6);
+    push_dec(&mut self.log, block as i64);
+    push_lit(&mut self.log, " s0 :" as *const u8, 5);
+    for i in 0..args.list.len() {
+      self.log.push(32u8);
+      self.log_arg(bufs, &args.list[i]);
+    }
+    self.log.push(10u8);
+    self.launches = self.launches + 1i64;
+    if !self.live {
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    let mut words = KernelArgs::new();
+    for i in 0..args.list.len() {
+      let a = &args.list[i];
+      if a.kind == 0 {
+        words.i32(a.int as i32);
+      } else if a.kind == 1 {
+        words.f32(f32::from_bits(a.bits));
+      } else if a.kind == 4 {
+        match words.pointer(&bufs.mems[a.buf], a.offset, a.bytes) {
+          Result<i32, CuError>::Ok(_z) => {}
+          Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+        }
+      } else {
+        return Result<i32, Vec<u8>>::Err(lit("a hand kernel takes pointers and scalars" as *const u8, 40));
+      }
+    }
+    match self.hands[k].kernel[0].launch(&stream[0], grid as u32, 1u32, 1u32, block as u32, 0u32, &words) {
+      Result<i32, CuError>::Ok(_z) => { return Result<i32, Vec<u8>>::Ok(0); }
+      Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
+    }
+  }
+
+  /// A line of the log that is not a launch ("U device.state" and the like).
+  pub fn note(self : &mut Launcher, text : &Vec<u8>) -> void {
+    push_text(&mut self.log, text);
+    self.log.push(10u8);
+  }
+
+  // A collective's log line: `N op in=name@at+bytes out=name@at+bytes`.
+  fn log_collective(self : &mut Launcher, bufs : &Bufs, op : &Vec<u8>, a : i32, a_at : i64, a_bytes : i64, b : i32,
+                    b_at : i64, b_bytes : i64) -> void {
+    push_lit(&mut self.log, "N " as *const u8, 2);
+    push_text(&mut self.log, op);
+    push_lit(&mut self.log, " in=" as *const u8, 4);
+    push_text(&mut self.log, &bufs.names[a]);
+    self.log.push(64u8);
+    push_dec(&mut self.log, a_at);
+    self.log.push(43u8);
+    push_dec(&mut self.log, a_bytes);
+    push_lit(&mut self.log, " out=" as *const u8, 5);
+    push_text(&mut self.log, &bufs.names[b]);
+    self.log.push(64u8);
+    push_dec(&mut self.log, b_at);
+    self.log.push(43u8);
+    push_dec(&mut self.log, b_bytes);
+    self.log.push(10u8);
+  }
+
+  /// gpu/collective's all_gather on `stream` (std::collective, NCCL): the `n` f32s from byte `a_at` of
+  /// buffer `a`, every rank's in rank order, into buffer `b` from byte `b_at` (`n` times the ranks).
+  pub fn all_gather(self : &mut Launcher, bufs : &Bufs, stream : &Vec<Stream>, a : i32, a_at : i64, n : i64, b : i32,
+                    b_at : i64, ranks : i64) -> Result<i32, Vec<u8>> {
+    self.log_collective(bufs, &lit("all_gather" as *const u8, 10), a, a_at, n * 4i64, b, b_at, n * ranks * 4i64);
+    if self.live {
+      let _on = stream[0].for_vx();
+      let mut v = Views::new();
+      let ca = v.claim(&bufs.mems[a], a_at, 1i64, n, 4i64, 4i64, false);
+      let cb = v.claim(&bufs.mems[b], b_at, 1i64, n * ranks, 4i64, 4i64, true);
+      all_gather_f32(view_f32(&bufs.mems[a], ca), view_f32_mut(&bufs.mems[b], cb));
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// gpu/collective's all_reduce_sum in place on `stream`: the `n` f32s from byte `at` of buffer `a`
+  /// become their sum over the ranks (NCCL's order).
+  pub fn all_reduce_sum(self : &mut Launcher, bufs : &Bufs, stream : &Vec<Stream>, a : i32, at : i64, n : i64) -> Result<i32, Vec<u8>> {
+    self.log_collective(bufs, &lit("all_reduce_sum" as *const u8, 14), a, at, n * 4i64, a, at, n * 4i64);
+    if self.live {
+      let _on = stream[0].for_vx();
+      let mut v = Views::new();
+      let c = v.claim(&bufs.mems[a], at, 1i64, n, 4i64, 4i64, true);
+      all_reduce_sum_f32(view_f32_mut(&bufs.mems[a], c));
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+}
+
+// ---- Prefill's state (glm_decode/prefill.vx) ----
+
+/// A block-FP8 Linear as prefill's cuBLASLt matmul takes it: its codes, and its scales in
+/// gpu/cublaslt.py's pack_weight_scales layout (`:fp8:cublaslt-scales`).
+struct LtWeight {
+  codes : i32,
+  scales : i32,
+  rows : i64,
+  cols : i64,
+}
+
+impl Copy for LtWeight {}
+
+/// A layer's Linears that prefill runs on cuBLASLt (the dense MLP's only in a dense layer, the
+/// indexer's only with a full one).
+struct LtLayer {
+  q_a : LtWeight,
+  q_b : LtWeight,
+  kv_a : LtWeight,
+  wk : LtWeight,
+  wq_b : LtWeight,
+  kv_b : LtWeight,
+  o : LtWeight,
+  gate : LtWeight,
+  up : LtWeight,
+  down : LtWeight,
+}
+
+impl Copy for LtLayer {}
+
+/// gpu/resident.py's prefill_chunk under the README serve command's prefill options.
+struct Prefill {
+  // prefill_rows, _prefill_capacity(), _prefill_buffer_rows(), the key rows (_prefill_bucket of
+  // max_tokens), and a token's words of _prefill_inputs.
+  rows : i64,
+  capacity : i64,
+  buffer_rows : i64,
+  key_rows : i64,
+  block : i64,
+  // Kernels: hand-written, then gpu/spawn's.
+  quant_groups : i32,
+  rmsnorm_rows : i32,
+  residual_rmsnorm : i32,
+  swiglu : i32,
+  kv_rows : i32,
+  index_key_rows : i32,
+  q_rows : i32,
+  rows_bf16_f32 : i32,
+  mha_tc : i32,
+  mha_sparse : i32,
+  iq_rows : i32,
+  q_bf16 : i32,
+  chunk_scores : i32,
+  topk_rows : i32,
+  bf16_rows : i32,
+  router_topk : i32,
+  group_count : i32,
+  group_offsets : i32,
+  group_place : i32,
+  group_finish : i32,
+  quant_rows : i32,
+  combine : i32,
+  grouped_plan : i32,
+  grouped_gemm : i32,
+  layers : Vec<LtLayer>,
+  // The cuBLASLt matmuls made so far (live), by kind (0 block FP8, 1 bfloat16) and shape.
+  lt_kind : Vec<i32>,
+  lt_m : Vec<i64>,
+  lt_n : Vec<i64>,
+  lt_k : Vec<i64>,
+  lts : Vec<LtMatmul>,
+  // The layer whose full indexer chose this chunk's selection, or -1.
+  selected_layer : i64,
+  // The bytes of each upload a chunk makes, in order (a dry run's, for check_decode.py to hash).
+  uploads : Vec<u8>,
+}

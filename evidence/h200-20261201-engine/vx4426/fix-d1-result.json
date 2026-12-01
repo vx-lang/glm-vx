@@ -1,0 +1,21 @@
+{
+  "results": {
+    "scale": {
+      "vx direct": true,
+      "vx graph": true,
+      "SpawnKernel": true,
+      "VxKernel": true
+    },
+    "fp8_matvec_cvt_tiles": {
+      "vx direct": true,
+      "vx direct graph": true,
+      "VxKernel": true,
+      "vx PTX .maxnreg 96": true,
+      "vx PTX graph": true,
+      "SpawnKernel .maxnreg 96": true
+    }
+  },
+  "failures": [
+    "the program carries 0 distinct kernel images, not 1"
+  ]
+}

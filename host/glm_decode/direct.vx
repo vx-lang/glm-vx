@@ -1,0 +1,104 @@
+// The gpu/spawn kernels glm_decode calls directly, as Vx functions (#71, step 3): Vx's runtime
+// launches each on the engine's stream (`Stream::for_vx`), from the image vxc built into the
+// program, with the views gpu_sys makes of the engine's buffers (`Views`). Their types and `&mut`s
+// are the kernel's own signature, so a wrong element type, rank or written tensor does not
+// compile, and gpu_sys refuses a written view that overlaps another view of the call.
+// host/decode/build.sh pastes the kernels into the package glm_kernels as gpu/spawn/build.py
+// pastes one, and check_decode.py --static checks that each kernel's code in the program is
+// build.py's PTX.
+//
+// Each call takes `args` in its manifest's parameter order, as `Launcher::run_spawn` checked and
+// logged them; `params` is that manifest's list (for each tensor's load alignment). All of a call's
+// ranges are claimed first, then turned into its views.
+import glm_decode::launch;
+import glm_decode::manifest;
+import glm_kernels::kernels;
+import gpu_sys::gpu;
+import std::vec;
+
+fn mem(bufs : &Bufs, a : &Arg) -> &DeviceMemory {
+  return &bufs.mems[a.buf];
+}
+
+// A vector argument's range, of `element_bytes` elements, to be written or read.
+fn vector(v : &mut Views, bufs : &Bufs, a : &Arg, p : &Param, element_bytes : i64, write : bool) -> ViewClaim {
+  return v.claim(mem(bufs, a), a.offset, 1i64, a.dims[0], element_bytes, p.align, write);
+}
+
+// A matrix argument's range.
+fn matrix(v : &mut Views, bufs : &Bufs, a : &Arg, p : &Param, element_bytes : i64, write : bool) -> ViewClaim {
+  return v.claim(mem(bufs, a), a.offset, a.dims[0], a.dims[1], element_bytes, p.align, write);
+}
+
+fn int(a : &Arg) -> i32 {
+  return a.int as i32;
+}
+
+/// Call direct kernel `id` (`direct_id`) on `stream` (live).
+pub fn call_direct(id : i32, bufs : &Bufs, stream : &Stream, args : &Args, params : &Vec<Param>) -> void {
+  let a = &args.list;
+  let p = params;
+  let _on = stream.for_vx();
+  let mut v = Views::new();
+  if id == 1 {
+    let c0 = vector(&mut v, bufs, &a[0], &p[0], 4i64, true);
+    let c1 = vector(&mut v, bufs, &a[1], &p[1], 2i64, false);
+    let c2 = vector(&mut v, bufs, &a[2], &p[2], 4i64, false);
+    let c3 = vector(&mut v, bufs, &a[3], &p[3], 4i64, false);
+    let c4 = vector(&mut v, bufs, &a[4], &p[4], 4i64, false);
+    glm_vx_spawn_decode_inputs(view_f32_mut(mem(bufs, &a[0]), c0), view_u16(mem(bufs, &a[1]), c1),
+                               view_i32(mem(bufs, &a[2]), c2), view_i32(mem(bufs, &a[3]), c3),
+                               view_i32(mem(bufs, &a[4]), c4),
+                               int(&a[5]), int(&a[6]), int(&a[7]), int(&a[8]), int(&a[9]));
+  } else if id == 2 {
+    let c0 = vector(&mut v, bufs, &a[0], &p[0], 4i64, true);
+    let c1 = vector(&mut v, bufs, &a[1], &p[1], 4i64, false);
+    glm_vx_spawn_argmax_pair(view_f32_mut(mem(bufs, &a[0]), c0), view_f32(mem(bufs, &a[1]), c1),
+                             int(&a[2]), int(&a[3]), int(&a[4]));
+  } else if id == 3 {
+    let c0 = vector(&mut v, bufs, &a[0], &p[0], 4i64, true);
+    let c1 = vector(&mut v, bufs, &a[1], &p[1], 4i64, false);
+    let c2 = vector(&mut v, bufs, &a[2], &p[2], 4i64, false);
+    glm_vx_spawn_bf16_matvec4(view_f32_mut(mem(bufs, &a[0]), c0), view_u32(mem(bufs, &a[1]), c1),
+                              view_f32(mem(bufs, &a[2]), c2), int(&a[3]), int(&a[4]));
+  } else if id == 4 {
+    let c0 = vector(&mut v, bufs, &a[0], &p[0], 4i64, true);
+    let c1 = vector(&mut v, bufs, &a[1], &p[1], 4i64, false);
+    glm_vx_spawn_decode_next(view_i32_mut(mem(bufs, &a[0]), c0), view_i32(mem(bufs, &a[1]), c1), int(&a[2]));
+  } else if id == 5 || id == 6 {
+    let c0 = vector(&mut v, bufs, &a[0], &p[0], 4i64, true);
+    let c1 = vector(&mut v, bufs, &a[1], &p[1], 4i64, false);
+    let c2 = vector(&mut v, bufs, &a[2], &p[2], 4i64, false);
+    let c3 = vector(&mut v, bufs, &a[3], &p[3], 4i64, false);
+    if id == 5 {
+      glm_vx_spawn_fp8_matvec_cols_cvt(view_f32_mut(mem(bufs, &a[0]), c0), view_u32(mem(bufs, &a[1]), c1),
+                                       view_f32(mem(bufs, &a[2]), c2), view_f32(mem(bufs, &a[3]), c3),
+                                       int(&a[4]), int(&a[5]), int(&a[6]), int(&a[7]), int(&a[8]), int(&a[9]));
+    } else {
+      glm_vx_spawn_fp8_matvec_heads_cvt(view_f32_mut(mem(bufs, &a[0]), c0), view_u32(mem(bufs, &a[1]), c1),
+                                        view_f32(mem(bufs, &a[2]), c2), view_f32(mem(bufs, &a[3]), c3),
+                                        int(&a[4]), int(&a[5]), int(&a[6]), int(&a[7]), int(&a[8]), int(&a[9]));
+    }
+  } else if id == 7 {
+    let c0 = matrix(&mut v, bufs, &a[0], &p[0], 2i64, true);
+    let c1 = matrix(&mut v, bufs, &a[1], &p[1], 2i64, true);
+    let c2 = vector(&mut v, bufs, &a[2], &p[2], 4i64, false);
+    let c3 = vector(&mut v, bufs, &a[3], &p[3], 4i64, false);
+    let c4 = vector(&mut v, bufs, &a[4], &p[4], 4i64, false);
+    let c5 = vector(&mut v, bufs, &a[5], &p[5], 4i64, false);
+    let c6 = vector(&mut v, bufs, &a[6], &p[6], 4i64, false);
+    glm_vx_spawn_kv_rows_bf16_at(view_bf16_2d_mut(mem(bufs, &a[0]), c0), view_bf16_2d_mut(mem(bufs, &a[1]), c1),
+                                 view_f32(mem(bufs, &a[2]), c2), view_f32(mem(bufs, &a[3]), c3),
+                                 view_f32(mem(bufs, &a[4]), c4), view_f32(mem(bufs, &a[5]), c5),
+                                 view_i32(mem(bufs, &a[6]), c6), int(&a[7]), int(&a[8]));
+  } else if id == 8 {
+    let c0 = vector(&mut v, bufs, &a[0], &p[0], 4i64, true);
+    let c1 = vector(&mut v, bufs, &a[1], &p[1], 4i64, false);
+    let c2 = vector(&mut v, bufs, &a[2], &p[2], 4i64, true);
+    let c3 = vector(&mut v, bufs, &a[3], &p[3], 4i64, false);
+    glm_vx_spawn_topk_select_bitmap_at(view_i32_mut(mem(bufs, &a[0]), c0), view_i32(mem(bufs, &a[1]), c1),
+                                       view_u32_mut(mem(bufs, &a[2]), c2), view_i32(mem(bufs, &a[3]), c3), int(&a[4]));
+  } else {
+    panic("glm_decode: no direct kernel of that id");
+  }
+}

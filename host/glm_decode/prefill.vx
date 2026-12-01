@@ -1,0 +1,1075 @@
+// A prompt's prefill from Vx (#71): gpu/resident.py's prefill_chunk under gpu/tp_serve.py's OPTIONS
+// and the README serve command's prefill options (prefill_rows, prefill_gemm='cublaslt',
+// prefill_moe='grouped', prefill_attention='mha_tc'), at one rank. The same launches with the same
+// arguments, in the same order, on the same buffers as ResidentGLM:
+// - the chunk's embedding rows and each token's RoPE row and step buffer, uploaded;
+// - each layer: the Linears over the rows on cuBLASLt (the rows quantized to e4m3 per 128 columns
+//   by fp8_quant_groups, then the block-FP8 matmul; the router's gate and the indexer's
+//   weights_proj in bfloat16), the cache rows (kv_rows_prefill_bf16, index_key_rows), kv_b_proj
+//   over every cached latent, then attention (mha_prefill_tc, or past index_topk the indexer's
+//   selection a query and mha_prefill_sparse), and the dense MLP or the routed experts grouped by
+//   expert (fp8_gemm's grouped GEMM);
+// - the last row copied to the decode step's inputs.
+// Buffers are made on first use under ResidentGLM's names, as prefill_chunk makes them.
+import front::bytes;
+import glm_decode::engine;
+import glm_decode::launch;
+import glm_decode::table;
+import gpu_sys::gpu;
+import reader::model;
+import std::fs;
+import std::string;
+import std::vec;
+
+// Element types of the scratch buffers: float32, uint8, uint16, int32.
+const F32 : i32 = 0;
+const U8 : i32 = 1;
+const U16 : i32 = 2;
+const I32 : i32 = 3;
+
+fn element_size(dtype : i32) -> i64 {
+  if dtype == U8 {
+    return 1i64;
+  }
+  if dtype == U16 {
+    return 2i64;
+  }
+  return 4i64;
+}
+
+fn dtype_name(dtype : i32) -> Vec<u8> {
+  if dtype == U8 {
+    return lit("uint8" as *const u8, 5);
+  }
+  if dtype == U16 {
+    return lit("uint16" as *const u8, 6);
+  }
+  if dtype == I32 {
+    return lit("int32" as *const u8, 5);
+  }
+  return lit("float32" as *const u8, 7);
+}
+
+fn ceil4(n : i64) -> i64 {
+  return ceil_div(n, 4i64) * 4i64;
+}
+
+/// _prefill_bucket: the rows a cuBLASLt matmul of `count` tokens multiplies, a power of two up to 64,
+/// then a multiple of 64.
+fn bucket(count : i64) -> i64 {
+  let padded = ceil4(count);
+  if padded <= 64i64 {
+    let mut p = 1i64;
+    while p < padded {
+      p = p * 2i64;
+    }
+    return p;
+  }
+  return ceil_div(padded, 64i64) * 64i64;
+}
+
+fn min64(a : i64, b : i64) -> i64 {
+  return if a < b { a } else { b };
+}
+
+fn max64(a : i64, b : i64) -> i64 {
+  return if a > b { a } else { b };
+}
+
+fn lw_of(e : &Engine, l : i32) -> LtLayer {
+  return e.pf[0].layers[l];
+}
+
+fn no_lt() -> LtWeight {
+  return LtWeight { codes : -1, scales : -1, rows : 0i64, cols : 0i64 };
+}
+
+// `name` + ":" + width + ":" + dtype, in `head` ... "]".
+fn scratch_name(head : Vec<u8>, name : &Vec<u8>, width : i64, dtype : i32) -> Vec<u8> {
+  let mut full = head;
+  push_text(&mut full, name);
+  full.push(58u8);
+  push_dec(&mut full, width);
+  full.push(58u8);
+  push_text(&mut full, &dtype_name(dtype));
+  full.push(93u8);
+  return full;
+}
+
+// The buffer `name`, made with `bytes` if there is none.
+fn named(e : &mut Engine, name : Vec<u8>, bytes : i64) -> Result<i32, Vec<u8>> {
+  let b = e.bufs.find(&name);
+  if b >= 0 {
+    if e.bufs.bytes[b] != bytes {
+      return err<i32>(lit("a prefill buffer of another size" as *const u8, 32));
+    }
+    return Result<i32, Vec<u8>>::Ok(b);
+  }
+  return e.buf(name, bytes);
+}
+
+/// _prefill_rows(name, width, dtype): a [buffer rows, width] matrix.
+fn rows_of(e : &mut Engine, name : Vec<u8>, width : i64, dtype : i32) -> Result<i32, Vec<u8>> {
+  let rows = e.pf[0].buffer_rows;
+  return named(e, scratch_name(lit("_prefill_buffers[" as *const u8, 17), &name, width, dtype), rows * width * element_size(dtype));
+}
+
+/// _prefill_key_rows(name, width, dtype): a [key rows, width] matrix.
+fn key_rows_of(e : &mut Engine, name : Vec<u8>, width : i64, dtype : i32) -> Result<i32, Vec<u8>> {
+  let rows = e.pf[0].key_rows;
+  return named(e, scratch_name(lit("_prefill_key_buffers[" as *const u8, 21), &name, width, dtype), rows * width * element_size(dtype));
+}
+
+/// The grouped (token, expert) rows: the capacity's bucket times k + 1.
+fn grouped_capacity(e : &Engine) -> i64 {
+  return bucket(e.pf[0].capacity) * (e.top_k + 1i64);
+}
+
+/// _grouped_rows(name, width, dtype).
+fn grouped_of(e : &mut Engine, name : Vec<u8>, width : i64, dtype : i32) -> Result<i32, Vec<u8>> {
+  let rows = grouped_capacity(e);
+  return named(e, scratch_name(lit("_grouped_buffers[" as *const u8, 17), &name, width, dtype), rows * width * element_size(dtype));
+}
+
+// "name@at+bytes".
+fn place(e : &Engine, out : &mut Vec<u8>, b : i32, at : i64, bytes : i64) -> void {
+  push_text(out, &e.bufs.names[b]);
+  out.push(64u8);
+  push_dec(out, at);
+  out.push(43u8);
+  push_dec(out, bytes);
+}
+
+/// An upload a chunk makes: logged ("U name@at+bytes"), and in a dry run its bytes kept for
+/// check_decode.py to hash.
+fn upload(e : &mut Engine, b : i32, at : i64, data : Vec<u8>) -> Result<i32, Vec<u8>> {
+  e.bufs.upload_at(b, at, &data)?;
+  let mut line = lit("U " as *const u8, 2);
+  place(e, &mut line, b, at, data.len() as i64);
+  e.lk.note(&line);
+  if !e.live {
+    push_text(&mut e.pf[0].uploads, &data);
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// ---- Setup ----
+
+// The block-FP8 Linear `prefix` as cuBLASLt takes it: `codes` (already a buffer), and its scales
+// again as `:fp8:cublaslt-scales`, of this rank's part (split_of). pack_weight_scales pads each row
+// block's scales to a multiple of 4 with zeros; GLM's widths need none, so the copy is the stored
+// scales and this refuses any other.
+fn lt_weight(e : &mut Engine, prefix : &Vec<u8>, codes : i32) -> Result<LtWeight, Vec<u8>> {
+  let w = e.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
+  let s = e.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
+  let split = split_of(prefix);
+  let part = e.fp8_part(prefix, w, s, split)?;
+  if part.cols % 128i64 != 0i64 || (part.cols / 128i64) % 4i64 != 0i64 {
+    let mut what = lit("a Linear whose cuBLASLt scales would be padded: " as *const u8, 48);
+    push_text(&mut what, prefix);
+    return err<LtWeight>(what);
+  }
+  let scales = e.buf(weight_key(prefix, ":fp8:cublaslt-scales" as *const u8, 20),
+                     ceil_div(part.rows, 128i64) * (part.cols / 128i64) * 4i64)?;
+  e.fp8_part_pieces(-1, 0i64, scales, 0i64, w, s, split)?;
+  return Result<LtWeight, Vec<u8>>::Ok(LtWeight { codes : codes, scales : scales, rows : part.rows, cols : part.cols });
+}
+
+fn lt_layer(e : &mut Engine, l : i64) -> Result<LtLayer, Vec<u8>> {
+  let la = e.layers[l as i32];
+  let q_a = lt_weight(e, &layer_name(l, ".self_attn.q_a_proj" as *const u8, 19), la.q_a.codes)?;
+  let q_b = lt_weight(e, &layer_name(l, ".self_attn.q_b_proj" as *const u8, 19), la.q_b.codes)?;
+  let kv_a = lt_weight(e, &layer_name(l, ".self_attn.kv_a_proj_with_mqa" as *const u8, 29), la.kv_a.codes)?;
+  let o = lt_weight(e, &layer_name(l, ".self_attn.o_proj" as *const u8, 17), la.o.codes)?;
+  // kv_b_proj as a plain Linear too (decode keeps it as the absorb's copy).
+  let kv_b_prefix = layer_name(l, ".self_attn.kv_b_proj" as *const u8, 20);
+  let kv_b_plain = e.fp8(&kv_b_prefix, weight_key(&kv_b_prefix, ":fp8:codes" as *const u8, 10),
+                         weight_key(&kv_b_prefix, ":fp8:scales" as *const u8, 11))?;
+  let kv_b = lt_weight(e, &kv_b_prefix, kv_b_plain.codes)?;
+  let mut wk = no_lt();
+  let mut wq_b = no_lt();
+  if la.full {
+    wk = lt_weight(e, &layer_name(l, ".self_attn.indexer.wk" as *const u8, 21), la.wk.codes)?;
+    wq_b = lt_weight(e, &layer_name(l, ".self_attn.indexer.wq_b" as *const u8, 23), la.wq_b.codes)?;
+  }
+  let mut gate = no_lt();
+  let mut up = no_lt();
+  let mut down = no_lt();
+  if la.dense {
+    gate = lt_weight(e, &layer_name(l, ".mlp.gate_proj" as *const u8, 14), la.gate.codes)?;
+    up = lt_weight(e, &layer_name(l, ".mlp.up_proj" as *const u8, 12), la.up.codes)?;
+    down = lt_weight(e, &layer_name(l, ".mlp.down_proj" as *const u8, 14), la.down.codes)?;
+  }
+  return Result<LtLayer, Vec<u8>>::Ok(LtLayer { q_a : q_a, q_b : q_b, kv_a : kv_a, wk : wk, wq_b : wq_b, kv_b : kv_b, o : o,
+                                                gate : gate, up : up, down : down });
+}
+
+fn spawn_k(e : &mut Engine, dir : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>> {
+  return e.lk.spawn_kernel(&e.gpu, dir, name);
+}
+
+fn hand(e : &mut Engine, build : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>> {
+  return e.lk.hand_kernel(&e.gpu, build, name);
+}
+
+/// Prefill in chunks of up to `rows` tokens (prefill_rows): its kernels, and the weights it adds to
+/// the engine's upload plan. Call before `upload`.
+pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64) -> Result<i32, Vec<u8>> {
+  if rows < 1i64 || e.pf.len() > 0 {
+    return err<i32>(lit("prefill rows must be positive, and prefill enabled once" as *const u8, 55));
+  }
+  let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn" as *const u8, 5)).unwrap_or(String::new())) {
+    Result<Folder, FileError>::Ok(f) => { f }
+    Result<Folder, FileError>::Err(_e) => { return err<i32>(lit("no spawn folder in the build folder" as *const u8, 35)); }
+  };
+  let capacity = ceil4(min64(rows, e.cap));
+  let p = Prefill {
+    rows : rows, capacity : capacity, buffer_rows : bucket(max64(capacity, min64(e.index_topk, e.cap))),
+    key_rows : bucket(e.cap), block : ceil_div(e.rot + 4i64, 64i64) * 64i64,
+    quant_groups : e.lk.hand_kernel_in(&e.gpu, build, lit("fp8_quant.ptx" as *const u8, 13), lit("fp8_quant_groups" as *const u8, 16))?,
+    rmsnorm_rows : hand(e, build, lit("rmsnorm_rows" as *const u8, 12))?,
+    residual_rmsnorm : hand(e, build, lit("residual_rmsnorm" as *const u8, 16))?,
+    swiglu : hand(e, build, lit("swiglu" as *const u8, 6))?,
+    kv_rows : spawn_k(e, &spawn_dir, lit("kv_rows_prefill_bf16" as *const u8, 20))?,
+    index_key_rows : spawn_k(e, &spawn_dir, lit("index_key_rows" as *const u8, 14))?,
+    q_rows : spawn_k(e, &spawn_dir, lit("q_rows_prefill" as *const u8, 14))?,
+    rows_bf16_f32 : spawn_k(e, &spawn_dir, lit("rows_bf16_f32" as *const u8, 13))?,
+    mha_tc : spawn_k(e, &spawn_dir, lit("mha_prefill_tc" as *const u8, 14))?,
+    mha_sparse : spawn_k(e, &spawn_dir, lit("mha_prefill_sparse" as *const u8, 18))?,
+    iq_rows : spawn_k(e, &spawn_dir, lit("iq_rows_prefill" as *const u8, 15))?,
+    q_bf16 : spawn_k(e, &spawn_dir, lit("index_mma/index_q_bf16_at" as *const u8, 25))?,
+    chunk_scores : spawn_k(e, &spawn_dir, lit("index_mma/index_scores_chunk_at" as *const u8, 31))?,
+    topk_rows : spawn_k(e, &spawn_dir, lit("topk_select_rows" as *const u8, 16))?,
+    bf16_rows : spawn_k(e, &spawn_dir, lit("bf16_rows" as *const u8, 9))?,
+    router_topk : spawn_k(e, &spawn_dir, lit("router_topk_rows" as *const u8, 16))?,
+    group_count : spawn_k(e, &spawn_dir, lit("moe_group_count" as *const u8, 15))?,
+    group_offsets : spawn_k(e, &spawn_dir, lit("moe_group_offsets" as *const u8, 17))?,
+    group_place : spawn_k(e, &spawn_dir, lit("moe_group_place" as *const u8, 15))?,
+    group_finish : spawn_k(e, &spawn_dir, lit("moe_group_finish" as *const u8, 16))?,
+    quant_rows : spawn_k(e, &spawn_dir, lit("fp8_quant_rows" as *const u8, 14))?,
+    combine : spawn_k(e, &spawn_dir, lit("moe_combine_rows_bf16" as *const u8, 21))?,
+    grouped_plan : spawn_k(e, &spawn_dir, lit("fp8_gemm/fp8_gemm_grouped_plan" as *const u8, 30))?,
+    grouped_gemm : spawn_k(e, &spawn_dir, lit("fp8_gemm/fp8_gemm_grouped_m64" as *const u8, 29))?,
+    layers : Vec<LtLayer>::new(),
+    lt_kind : Vec<i32>::new(), lt_m : Vec<i64>::new(), lt_n : Vec<i64>::new(), lt_k : Vec<i64>::new(),
+    lts : Vec<LtMatmul>::new(), selected_layer : -1i64, uploads : Vec<u8>::new(),
+  };
+  e.pf.push(p);
+  let n = e.layers.len();
+  for l in 0..n {
+    let lw = lt_layer(e, l as i64)?;
+    e.pf[0].layers.push(lw);
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// ---- Launch helpers ----
+
+/// _rmsnorm_rows: each of the first `count` rows of `x` ([rows, width]) normed into `out`.
+fn rmsnorm_rows(e : &mut Engine, out : i32, x : i32, weight : i32, count : i64, width : i64, eps : f32) -> Result<i32, Vec<u8>> {
+  let whole = e.pf[0].buffer_rows * width * 4i64;
+  let mut a = Args::new();
+  a.p(out, 0i64, whole);
+  a.p(x, 0i64, whole);
+  a.p(weight, 0i64, width * 4i64);
+  a.i(count as i32);
+  a.i(width as i32);
+  a.f(eps);
+  let k = e.pf[0].rmsnorm_rows;
+  return e.hand_args(k, count as i32, 1024, &a);
+}
+
+// An elementwise hand kernel (add, swiglu, scale-free): out, a, b of n float32 from byte 0, then n.
+fn elementwise(e : &mut Engine, k : i32, out : i32, a : i32, b : i32, n : i64) -> Result<i32, Vec<u8>> {
+  let mut args = Args::new();
+  args.p(out, 0i64, n * 4i64);
+  args.p(a, 0i64, n * 4i64);
+  args.p(b, 0i64, n * 4i64);
+  args.i(n as i32);
+  return e.hand_args(k, grid_of(n), 256, &args);
+}
+
+// The cuBLASLt matmul of `kind` (0 block FP8, 1 bfloat16) for m (padded) x n x k: made once (live),
+// on the shared 32 MiB workspace, which is made with the first matmul.
+fn lt_matmul(e : &mut Engine, kind : i32, m : i64, n : i64, k : i64) -> Result<i32, Vec<u8>> {
+  for i in 0..e.pf[0].lt_kind.len() {
+    if e.pf[0].lt_kind[i] == kind && e.pf[0].lt_m[i] == m && e.pf[0].lt_n[i] == n && e.pf[0].lt_k[i] == k {
+      return Result<i32, Vec<u8>>::Ok(i);
+    }
+  }
+  let ws = named(e, lit("_prefill_workspace" as *const u8, 18), 33554432i64)?;
+  if e.live {
+    let made = if kind == 0 {
+      cu<LtMatmul>(e.gpu[0].fp8_block_matmul(m as u64, n as u64, k as u64, &e.bufs.mems[ws]))?
+    } else {
+      cu<LtMatmul>(e.gpu[0].bf16_matmul_on(m as u64, n as u64, k as u64, &e.bufs.mems[ws]))?
+    };
+    e.pf[0].lts.push(made);
+  }
+  e.pf[0].lt_kind.push(kind);
+  e.pf[0].lt_m.push(m);
+  e.pf[0].lt_n.push(n);
+  e.pf[0].lt_k.push(k);
+  return Result<i32, Vec<u8>>::Ok(e.pf[0].lt_kind.len() - 1);
+}
+
+/// _prefill_linear on cuBLASLt's block-FP8 matmul (_prefill_cublaslt): out[:count] = x[:count] W^T,
+/// the rows quantized to e4m3 per 128 columns into scratch rows of the count's bucket.
+fn lt_linear(e : &mut Engine, w : LtWeight, x : i32, out : i32, count : i64) -> Result<i32, Vec<u8>> {
+  if w.codes < 0 {
+    return err<i32>(lit("prefill: a Linear this layer does not have" as *const u8, 42));
+  }
+  let rows = w.rows;
+  let cols = w.cols;
+  let padded = bucket(count);
+  let keyed = padded > e.pf[0].buffer_rows;
+  let x_codes = if keyed { key_rows_of(e, lit("lt_codes" as *const u8, 8), cols, U8)? } else { rows_of(e, lit("lt_codes" as *const u8, 8), cols, U8)? };
+  let x_scales = if keyed { key_rows_of(e, lit("lt_scales" as *const u8, 9), cols / 128i64, F32)? } else { rows_of(e, lit("lt_scales" as *const u8, 9), cols / 128i64, F32)? };
+  let mut a = Args::new();
+  a.p(x_codes, 0i64, padded * cols);
+  a.p(x_scales, 0i64, cols / 128i64 * padded * 4i64);
+  a.p(x, 0i64, count * cols * 4i64);
+  a.i(count as i32);
+  a.i(cols as i32);
+  a.i(padded as i32);
+  let qk = e.pf[0].quant_groups;
+  e.hand_args(qk, ceil_div(count * cols, 512i64) as i32, 128, &a)?;
+  let m = lt_matmul(e, 0, padded, rows, cols)?;
+  let ws = e.bufs.find(&lit("_prefill_workspace" as *const u8, 18));
+  let mut line = lit("M fp8 m" as *const u8, 7);
+  push_dec(&mut line, padded);
+  push_lit(&mut line, " n" as *const u8, 2);
+  push_dec(&mut line, rows);
+  push_lit(&mut line, " k" as *const u8, 2);
+  push_dec(&mut line, cols);
+  push_lit(&mut line, " : ws=" as *const u8, 6);
+  place(e, &mut line, ws, 0i64, e.bufs.bytes[ws]);
+  push_lit(&mut line, " out=" as *const u8, 5);
+  place(e, &mut line, out, 0i64, padded * rows * 4i64);
+  push_lit(&mut line, " x_codes=" as *const u8, 9);
+  place(e, &mut line, x_codes, 0i64, padded * cols);
+  push_lit(&mut line, " x_scales=" as *const u8, 10);
+  place(e, &mut line, x_scales, 0i64, cols / 128i64 * padded * 4i64);
+  push_lit(&mut line, " w_codes=" as *const u8, 9);
+  place(e, &mut line, w.codes, 0i64, e.bufs.bytes[w.codes]);
+  push_lit(&mut line, " w_scales=" as *const u8, 10);
+  place(e, &mut line, w.scales, 0i64, e.bufs.bytes[w.scales]);
+  e.lk.note(&line);
+  if e.live {
+    cu<i32>(e.pf[0].lts[m].run_fp8(&e.bufs.mems[out], &e.bufs.mems[x_codes], &e.bufs.mems[x_scales], &e.bufs.mems[w.codes],
+                                   &e.bufs.mems[w.scales], &e.bufs.mems[ws], &e.stream[0]))?;
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+/// _prefill_cublaslt_bf16: out[:count] = x[:count] W^T for a BF16 Linear, the rows rounded to bfloat16
+/// by bf16_rows.
+fn lt_bf16(e : &mut Engine, w : Bf16, x : i32, x_width : i64, out : i32, count : i64) -> Result<i32, Vec<u8>> {
+  let rows = w.rows;
+  let cols = w.cols;
+  let padded = bucket(count);
+  let br = e.pf[0].buffer_rows;
+  let x_bits = rows_of(e, lit("lt_bf16" as *const u8, 7), cols, U16)?;
+  let mut a = Args::new();
+  a.t2(x_bits, 0i64, br, cols);
+  a.t2(x, 0i64, br, x_width);
+  a.i(count as i32);
+  a.i(cols as i32);
+  let k = e.pf[0].bf16_rows;
+  e.spawn_args(k, &a)?;
+  let m = lt_matmul(e, 1, padded, rows, cols)?;
+  let ws = e.bufs.find(&lit("_prefill_workspace" as *const u8, 18));
+  let mut line = lit("M bf16 m" as *const u8, 8);
+  push_dec(&mut line, padded);
+  push_lit(&mut line, " n" as *const u8, 2);
+  push_dec(&mut line, rows);
+  push_lit(&mut line, " k" as *const u8, 2);
+  push_dec(&mut line, cols);
+  push_lit(&mut line, " : ws=" as *const u8, 6);
+  place(e, &mut line, ws, 0i64, e.bufs.bytes[ws]);
+  push_lit(&mut line, " out=" as *const u8, 5);
+  place(e, &mut line, out, 0i64, padded * rows * 4i64);
+  push_lit(&mut line, " x=" as *const u8, 3);
+  place(e, &mut line, x_bits, 0i64, padded * cols * 2i64);
+  push_lit(&mut line, " w=" as *const u8, 3);
+  place(e, &mut line, w.buf, 0i64, rows * cols * 2i64);
+  e.lk.note(&line);
+  if e.live {
+    cu<i32>(e.pf[0].lts[m].run_bf16(&e.bufs.mems[out], &e.bufs.mems[x_bits], &e.bufs.mems[w.buf], &e.bufs.mems[ws],
+                                    &e.stream[0]))?;
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// ---- The chunk ----
+
+// The f32 rows of the embedding table for `tokens` (model.embed_tokens, BF16 widened), read from its
+// shard: ResidentGLM's model._embeddings.
+fn embeddings(e : &Engine, model : &Folder, tokens : &Vec<i64>) -> Result<Vec<u8>, Vec<u8>> {
+  let t = e.tensor(&lit("model.embed_tokens.weight" as *const u8, 25))?;
+  let info = e.info(t);
+  if info.dtype != 2 || info.rank != 2 || info.d1 != e.hidden {
+    return err<Vec<u8>>(lit("the embedding table is not BF16 [vocab, hidden]" as *const u8, 47));
+  }
+  let shard = e.table.tensors[t].shard;
+  let name = match String::from_utf8(&e.table.shards[shard].name) {
+    Result<String, Utf8Error>::Ok(n) => { n }
+    Result<String, Utf8Error>::Err(_e) => { return err<Vec<u8>>(lit("a shard name that is not UTF-8" as *const u8, 30)); }
+  };
+  let f = match model.open_file(&name) {
+    Result<File, FileError>::Ok(f) => { f }
+    Result<File, FileError>::Err(_e) => { return err<Vec<u8>>(lit("cannot open a shard" as *const u8, 19)); }
+  };
+  let map = match f.map() {
+    Result<Mapping, FileError>::Ok(m) => { m }
+    Result<Mapping, FileError>::Err(_e) => { return err<Vec<u8>>(lit("cannot map a shard" as *const u8, 18)); }
+  };
+  if map.len() != e.table.shards[shard].size {
+    return err<Vec<u8>>(lit("a shard changed size since the reader read it" as *const u8, 45));
+  }
+  let base = e.table.shards[shard].data_start + e.table.tensors[t].start;
+  let row = e.hidden * 2i64;
+  let mut out = Vec<u8>::with_capacity((tokens.len() as i64 * row * 2i64) as i32);
+  for i in 0..tokens.len() {
+    let token = tokens[i];
+    if token < 0i64 || token >= info.d0 {
+      return err<Vec<u8>>(lit("a token past the vocabulary" as *const u8, 27));
+    }
+    let from = base + token * row;
+    let mut j = 0i64;
+    while j + 1i64 < row {
+      out.push(0u8);
+      out.push(0u8);
+      out.push(map.byte(from + j));
+      out.push(map.byte(from + j + 1i64));
+      j = j + 2i64;
+    }
+  }
+  return Result<Vec<u8>, Vec<u8>>::Ok(out);
+}
+
+// Each token's RoPE row and step buffer (_prefill_upload_steps): cos and sin of its position (the
+// float32 inverse frequencies theta ** (-2i / rot), times the position, as decode_inputs' table), then
+// [position, position + 1, selected count, splits], padded to the block.
+fn step_rows(e : &Engine, start : i64, count : i64) -> Vec<u8> {
+  let half = e.rot / 2i64;
+  let block = e.pf[0].block;
+  let mut inverse = Vec<f32>::new();
+  let theta = e.theta as f32;
+  for i in 0..half {
+    let x = 0.0f32 - ((2i64 * i) as f32) / (e.rot as f32);
+    inverse.push(theta.powf(x));
+  }
+  let mut out = Vec<u8>::with_capacity((count * block * 4i64) as i32);
+  for r in 0..count {
+    let p = start + r;
+    let position = p as f32;
+    for i in 0..half {
+      le32(&mut out, (position * inverse[i as i32]).cos().to_bits());
+    }
+    for i in 0..half {
+      le32(&mut out, (position * inverse[i as i32]).sin().to_bits());
+    }
+    let selects = min64(e.index_topk, p + 1i64);
+    let splits = min64(e.splits_max, max64(1i64, ceil_div(selects, 32i64)));
+    le32(&mut out, p as u32);
+    le32(&mut out, (p + 1i64) as u32);
+    le32(&mut out, selects as u32);
+    le32(&mut out, splits as u32);
+    for _z in (2i64 * half + 4i64)..block {
+      le32(&mut out, 0u32);
+    }
+  }
+  return out;
+}
+
+/// The token-major [capacity, block] rows of _prefill_inputs.
+fn steps_arg(e : &Engine, a : &mut Args, inputs : i32) -> void {
+  a.t2(inputs, 0i64, e.pf[0].capacity, e.pf[0].block);
+}
+
+// _prefill_select: a full indexer's selection for each query past index_topk, into
+// _prefill_buffers[selected_rows]: its queries (wq_b, RoPE by iq_rows_prefill), its head weights
+// (weights_proj times heads^-0.5), each query's scores over the keys up to its position on the tensor
+// cores (gpu/index_chunk.py: q and the key rows to bf16 words, index_scores_chunk_at), and
+// topk_select_rows.
+fn select(e : &mut Engine, l : i32, norm : i32, q_res : i32, inputs : i32, start : i64, count : i64) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  let lw = lw_of(e, l);
+  let heads = e.index_heads;
+  let dim = e.index_dim;
+  let br = e.pf[0].buffer_rows;
+  let kr = e.pf[0].key_rows;
+  let iq = rows_of(e, lit("iq" as *const u8, 2), heads * dim, F32)?;
+  let raw = rows_of(e, lit("head_weights_raw" as *const u8, 16), heads, F32)?;
+  lt_linear(e, lw.wq_b, q_res, iq, count)?;
+  let hidden = e.hidden;
+  lt_bf16(e, la.wproj, norm, hidden, raw, count)?;
+  let weights = rows_of(e, lit("head_weights_rows" as *const u8, 17), heads, F32)?;
+  let mut a = Args::new();
+  a.p(weights, 0i64, count * heads * 4i64);
+  a.p(raw, 0i64, count * heads * 4i64);
+  a.f((heads as f64).powf(-0.5f64) as f32);
+  a.i((count * heads) as i32);
+  let scale_k = e.k.scale;
+  e.hand_args(scale_k, grid_of(count * heads), 256, &a)?;
+  let q = rows_of(e, lit("iq_heads" as *const u8, 8), heads * dim, F32)?;
+  let mut a2 = Args::new();
+  a2.t3(q, 0i64, br, heads, dim);
+  a2.t2(iq, 0i64, br, heads * dim);
+  steps_arg(e, &mut a2, inputs);
+  a2.i(count as i32);
+  a2.i(heads as i32);
+  a2.i(dim as i32);
+  a2.i(e.rot as i32);
+  let iq_k = e.pf[0].iq_rows;
+  e.spawn_args(iq_k, &a2)?;
+  let scores = rows_of(e, lit("index_scores_rows" as *const u8, 17), kr, F32)?;
+  let keys = la.index_keys;
+  let cap32 = ceil_div(e.cap, 32i64) * 32i64;
+  let words = key_rows_of(e, lit("index_key_words" as *const u8, 15), 64i64, I32)?;
+  let blocks = ceil_div(start + count, 32i64);
+  let mut a3 = Args::new();
+  a3.t1(words, 0i64, kr * 64i64);
+  a3.t2(keys, 0i64, cap32 / 32i64, 32i64 * dim);
+  a3.i(blocks as i32);
+  let q_bf16 = e.pf[0].q_bf16;
+  e.spawn_args(q_bf16, &a3)?;
+  let q_words = rows_of(e, lit("iq_words" as *const u8, 8), 2048i64, I32)?;
+  let mut a4 = Args::new();
+  a4.t1(q_words, 0i64, br * 2048i64);
+  a4.t2(q, 0i64, br, heads * dim);
+  a4.i(count as i32);
+  e.spawn_args(q_bf16, &a4)?;
+  let mut a5 = Args::new();
+  a5.t2(scores, 0i64, br, kr);
+  a5.t2(q_words, 0i64, br, 2048i64);
+  a5.t2(words, 0i64, kr, 64i64);
+  a5.t2(weights, 0i64, br, heads);
+  a5.i(count as i32);
+  a5.i(start as i32);
+  a5.i(cap32 as i32);
+  a5.i(ceil_div(count, 64i64) as i32);
+  a5.i(ceil_div(start + count, 256i64) as i32);
+  a5.i(heads as i32);
+  a5.i(dim as i32);
+  a5.f((dim as f64).powf(-0.5f64) as f32);
+  let scores_k = e.pf[0].chunk_scores;
+  e.spawn_args(scores_k, &a5)?;
+  let topk = e.index_topk;
+  let selected = rows_of(e, lit("selected_rows" as *const u8, 13), topk, I32)?;
+  let mut a6 = Args::new();
+  a6.t2(selected, 0i64, br, topk);
+  a6.t2(scores, 0i64, br, kr);
+  a6.i(start as i32);
+  a6.i(count as i32);
+  a6.i(e.index_topk as i32);
+  let topk_k = e.pf[0].topk_rows;
+  e.spawn_args(topk_k, &a6)?;
+  e.pf[0].selected_layer = l as i64;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// _prefill_mha: the projections over the rows, the chunk's cache rows, the indexer's key rows (and its
+// selection past index_topk), the queries with RoPE, kv_b_proj over every cached latent, then
+// mha_prefill_tc (or mha_prefill_sparse) and o_proj. Returns attn_out.
+fn attention(e : &mut Engine, l : i32, norm : i32, inputs : i32, start : i64, count : i64) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  let lw = lw_of(e, l);
+  let br = e.pf[0].buffer_rows;
+  let kr = e.pf[0].key_rows;
+  let qk = e.nope + e.rot;
+  let heads = e.heads;
+  let q_rank = e.q_rank;
+  let rank = e.rank;
+  let rot = e.rot;
+  let index_dim = e.index_dim;
+  let topk = e.index_topk;
+  let value = e.value;
+  let hidden = e.hidden;
+  let q_a = rows_of(e, lit("q_a" as *const u8, 3), q_rank, F32)?;
+  let q_res = rows_of(e, lit("q_res" as *const u8, 5), q_rank, F32)?;
+  let query = rows_of(e, lit("query" as *const u8, 5), heads * qk, F32)?;
+  let compressed = rows_of(e, lit("compressed" as *const u8, 10), rank + rot, F32)?;
+  lt_linear(e, lw.q_a, norm, q_a, count)?;
+  rmsnorm_rows(e, q_res, q_a, la.q_a_norm, count, q_rank, 0.000001f32)?;
+  lt_linear(e, lw.q_b, q_res, query, count)?;
+  lt_linear(e, lw.kv_a, norm, compressed, count)?;
+  let mut a = Args::new();
+  a.t2(la.latents, 0i64, e.cap, e.rank);
+  a.t2(la.rope_keys, 0i64, e.cap, e.rot);
+  a.t2(compressed, 0i64, br, e.rank + e.rot);
+  a.t1(la.kv_a_norm, 0i64, e.rank);
+  steps_arg(e, &mut a, inputs);
+  a.i(start as i32);
+  a.i(count as i32);
+  a.i(e.rank as i32);
+  a.i(e.rot as i32);
+  a.f(0.000001f32);
+  a.i(1024);
+  let kv_k = e.pf[0].kv_rows;
+  e.spawn_args(kv_k, &a)?;
+  let long = start + count > e.index_topk;
+  if la.full {
+    let ik = rows_of(e, lit("ik" as *const u8, 2), index_dim, F32)?;
+    lt_linear(e, lw.wk, norm, ik, count)?;
+    let mut a2 = Args::new();
+    a2.t2(la.index_keys, 0i64, ceil_div(e.cap, 32i64) * 32i64, e.index_dim);
+    a2.t2(ik, 0i64, br, e.index_dim);
+    a2.t1(la.k_norm_w, 0i64, e.index_dim);
+    a2.t1(la.k_norm_b, 0i64, e.index_dim);
+    steps_arg(e, &mut a2, inputs);
+    a2.i(start as i32);
+    a2.i(count as i32);
+    a2.i(e.index_dim as i32);
+    a2.i(e.rot as i32);
+    a2.f(0.000001f32);
+    a2.i(256);
+    let ik_k = e.pf[0].index_key_rows;
+    e.spawn_args(ik_k, &a2)?;
+    if long {
+      select(e, l, norm, q_res, inputs, start, count)?;
+    }
+  } else if long && e.pf[0].selected_layer < 0i64 {
+    return err<i32>(lit("a shared DSA layer has no preceding full indexer selection" as *const u8, 58));
+  }
+  let q = rows_of(e, lit("q_heads" as *const u8, 7), heads * qk, F32)?;
+  let mut a3 = Args::new();
+  a3.t3(q, 0i64, br, heads, qk);
+  a3.t2(query, 0i64, br, heads * qk);
+  steps_arg(e, &mut a3, inputs);
+  a3.i(count as i32);
+  a3.i(heads as i32);
+  a3.i(e.nope as i32);
+  a3.i(e.rot as i32);
+  let q_k = e.pf[0].q_rows;
+  e.spawn_args(q_k, &a3)?;
+  let keys = start + count;
+  let latent = key_rows_of(e, lit("latent_f32" as *const u8, 10), rank, F32)?;
+  let rope = key_rows_of(e, lit("rope_f32" as *const u8, 8), rot, F32)?;
+  let mut a4 = Args::new();
+  a4.t2(latent, 0i64, kr, e.rank);
+  a4.t2(la.latents, 0i64, e.cap, e.rank);
+  a4.i(keys as i32);
+  a4.i(e.rank as i32);
+  let widen_k = e.pf[0].rows_bf16_f32;
+  e.spawn_args(widen_k, &a4)?;
+  let mut a5 = Args::new();
+  a5.t2(rope, 0i64, kr, e.rot);
+  a5.t2(la.rope_keys, 0i64, e.cap, e.rot);
+  a5.i(keys as i32);
+  a5.i(e.rot as i32);
+  e.spawn_args(widen_k, &a5)?;
+  let width = e.nope + e.value;
+  let kv = key_rows_of(e, lit("kv_heads" as *const u8, 8), heads * width, F32)?;
+  lt_linear(e, lw.kv_b, latent, kv, keys)?;
+  let out = rows_of(e, lit("heads_out" as *const u8, 9), heads * value, F32)?;
+  let scale = (qk as f64).powf(-0.5f64) as f32;
+  let mut a6 = Args::new();
+  if long {
+    a6.t3(out, 0i64, br, heads, e.value);
+  } else {
+    a6.t2(out, 0i64, br, heads * e.value);
+  }
+  a6.t3(q, 0i64, br, heads, qk);
+  a6.t3(kv, 0i64, kr, heads, width);
+  a6.t2(rope, 0i64, kr, e.rot);
+  if long {
+    let selected = rows_of(e, lit("selected_rows" as *const u8, 13), topk, I32)?;
+    a6.t2(selected, 0i64, br, e.index_topk);
+  }
+  a6.i(start as i32);
+  a6.i(count as i32);
+  a6.i(heads as i32);
+  a6.i(e.nope as i32);
+  a6.i(e.rot as i32);
+  a6.i(e.value as i32);
+  if long {
+    a6.i(e.index_topk as i32);
+  }
+  a6.f(scale);
+  let kernel = if long { e.pf[0].mha_sparse } else { e.pf[0].mha_tc };
+  e.spawn_args(kernel, &a6)?;
+  let attended = rows_of(e, lit("attn_out" as *const u8, 8), hidden, F32)?;
+  lt_linear(e, lw.o, out, attended, count)?;
+  return Result<i32, Vec<u8>>::Ok(attended);
+}
+
+// _prefill_route: each row's experts and weights on the device, [rows, k + 1] (the shared expert last,
+// fold_shared): the router's logits from cuBLASLt's bfloat16 matmul, then router_topk_rows.
+fn route(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  let kk = e.top_k + 1i64;
+  let br = e.pf[0].buffer_rows;
+  let mut ids_name = lit("_route_rows[route:" as *const u8, 18);
+  push_dec(&mut ids_name, kk);
+  let mut w_name = dup(&ids_name);
+  push_lit(&mut ids_name, "][0]" as *const u8, 4);
+  push_lit(&mut w_name, "][1]" as *const u8, 4);
+  if e.bufs.find(&ids_name) < 0 {
+    let ids = e.buf(dup(&ids_name), br * kk * 4i64)?;
+    let mut ids0 = Vec<u8>::new();
+    for _i in 0..(br * kk) {
+      le32(&mut ids0, e.experts as u32);
+    }
+    upload(e, ids, 0i64, ids0)?;
+    let w = e.buf(dup(&w_name), br * kk * 4i64)?;
+    let mut w0 = Vec<u8>::new();
+    for _i in 0..(br * kk) {
+      le32(&mut w0, (1.0f32).to_bits());
+    }
+    upload(e, w, 0i64, w0)?;
+  }
+  let ids = e.bufs.find(&ids_name);
+  let w = e.bufs.find(&w_name);
+  let experts = e.experts;
+  let hidden = e.hidden;
+  let logits = rows_of(e, lit("router_logits" as *const u8, 13), experts, F32)?;
+  lt_bf16(e, la.router, norm, hidden, logits, count)?;
+  let mut a = Args::new();
+  a.t2(ids, 0i64, br, kk);
+  a.t2(w, 0i64, br, kk);
+  a.t2(logits, 0i64, br, e.experts);
+  a.t1(la.router_bias, 0i64, e.experts);
+  a.i(count as i32);
+  a.i(e.experts as i32);
+  a.i(e.top_k as i32);
+  a.f(e.router_scale);
+  let topk_k = e.pf[0].router_topk;
+  e.spawn_args(topk_k, &a)?;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// gpu/fp8_gemm.py's FP8GroupedGEMM: the plan (the tile table from the device offsets), the two tensor
+// maps (made once for each pair of matrices), then the GEMM: out[r] = W[e] a[r] for the grouped rows
+// of each expert, float32 or (bf16) bfloat16 bits.
+fn grouped_gemm(e : &mut Engine, a : i32, a_scales : i32, w : Fp8, out : i32, bf16 : bool, starts : i32, n : i64, k : i64,
+                experts : i64) -> Result<i32, Vec<u8>> {
+  let capacity = grouped_capacity(e);
+  let tiles_max = ceil_div(capacity, 64i64) + experts;
+  let mut tiles_name = lit("_grouped_tiles[" as *const u8, 15);
+  push_dec(&mut tiles_name, experts);
+  tiles_name.push(93u8);
+  let tiles = named(e, dup(&tiles_name), (1i64 + 3i64 * tiles_max) * 4i64)?;
+  let mut ranges_name = lit("_grouped.ranges[" as *const u8, 16);
+  push_text(&mut ranges_name, &tiles_name);
+  ranges_name.push(58u8);
+  push_dec(&mut ranges_name, tiles_max);
+  ranges_name.push(93u8);
+  if e.bufs.find(&ranges_name) < 0 {
+    let r = e.buf(dup(&ranges_name), tiles_max * 2i64 * 4i64)?;
+    upload(e, r, 0i64, zeros(tiles_max * 2i64 * 4i64))?;
+  }
+  let ranges = e.bufs.find(&ranges_name);
+  let mut p = Args::new();
+  p.t1(tiles, 0i64, 1i64 + 3i64 * tiles_max);
+  p.t2(ranges, 0i64, tiles_max, 2i64);
+  p.t1(starts, 0i64, experts + 1i64);
+  p.i(experts as i32);
+  p.i(tiles_max as i32);
+  let plan_k = e.pf[0].grouped_plan;
+  e.spawn_args(plan_k, &p)?;
+  let mut maps_name = lit("_grouped.maps[" as *const u8, 14);
+  push_text(&mut maps_name, &e.bufs.names[a]);
+  maps_name.push(58u8);
+  push_text(&mut maps_name, &e.bufs.names[w.codes]);
+  maps_name.push(58u8);
+  push_dec(&mut maps_name, capacity);
+  maps_name.push(58u8);
+  push_dec(&mut maps_name, n);
+  maps_name.push(58u8);
+  push_dec(&mut maps_name, k);
+  maps_name.push(58u8);
+  push_dec(&mut maps_name, experts);
+  maps_name.push(93u8);
+  let mut maps = e.bufs.find_maps(&maps_name);
+  if maps < 0 {
+    let a_tiles = MatrixTiles { rows : capacity as u64, cols : k as u64, row_stride : k as u64, box_rows : 64u32,
+                                box_cols : 128u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
+    let b_tiles = MatrixTiles { rows : (experts * n) as u64, cols : k as u64, row_stride : k as u64, box_rows : 128u32,
+                                box_cols : 128u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
+    let mut ta = lit("T " as *const u8, 2);
+    push_text(&mut ta, &e.bufs.names[a]);
+    push_lit(&mut ta, "@0 " as *const u8, 3);
+    push_dec(&mut ta, capacity);
+    ta.push(120u8);
+    push_dec(&mut ta, k);
+    push_lit(&mut ta, " s" as *const u8, 2);
+    push_dec(&mut ta, k);
+    push_lit(&mut ta, " b64x128 e1" as *const u8, 11);
+    e.lk.note(&ta);
+    let mut tb = lit("T " as *const u8, 2);
+    push_text(&mut tb, &e.bufs.names[w.codes]);
+    push_lit(&mut tb, "@0 " as *const u8, 3);
+    push_dec(&mut tb, experts * n);
+    tb.push(120u8);
+    push_dec(&mut tb, k);
+    push_lit(&mut tb, " s" as *const u8, 2);
+    push_dec(&mut tb, k);
+    push_lit(&mut tb, " b128x128 e1" as *const u8, 12);
+    e.lk.note(&tb);
+    maps = e.bufs.add_maps(&e.gpu, dup(&maps_name), a, a_tiles, w.codes, b_tiles)?;
+    let mut um = lit("U " as *const u8, 2);
+    push_text(&mut um, &maps_name);
+    push_lit(&mut um, "@0+256 maps" as *const u8, 11);
+    e.lk.note(&um);
+  }
+  // The output the launch does not write: [1, 2] of the other type, zeros.
+  let dummy_name = if bf16 { lit("_grouped.dummy[float32]" as *const u8, 23) } else { lit("_grouped.dummy[uint16]" as *const u8, 22) };
+  let dummy_bytes = if bf16 { 8i64 } else { 4i64 };
+  if e.bufs.find(&dummy_name) < 0 {
+    let d = e.buf(dup(&dummy_name), dummy_bytes)?;
+    upload(e, d, 0i64, zeros(dummy_bytes))?;
+  }
+  let dummy = e.bufs.find(&dummy_name);
+  let mut g = Args::new();
+  g.maps(maps);
+  g.t1(a_scales, 0i64, capacity * k / 128i64);
+  g.t1(w.scales, 0i64, experts * ceil_div(n, 128i64) * ceil_div(k, 128i64));
+  if bf16 {
+    g.t2(dummy, 0i64, 1i64, 2i64);
+    g.t2(out, 0i64, capacity, n);
+  } else {
+    g.t2(out, 0i64, capacity, n);
+    g.t2(dummy, 0i64, 1i64, 2i64);
+  }
+  g.t1(tiles, 0i64, 1i64 + 3i64 * tiles_max);
+  g.t2(ranges, 0i64, tiles_max, 2i64);
+  g.i(capacity as i32);
+  g.i(n as i32);
+  g.i(k as i32);
+  g.i(tiles_max as i32);
+  g.i(if bf16 { 1 } else { 0 });
+  let gemm_k = e.pf[0].grouped_gemm;
+  e.spawn_args(gemm_k, &g)?;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// _prefill_moe_grouped: the routed experts of the rows grouped by expert (the shared one folded in
+// last): route, group (moe_group_count / offsets / place / finish), gather and quantize the rows,
+// gate and up as grouped GEMMs, SwiGLU, quantize, down in bfloat16, and each token's rows weighted and
+// added (moe_combine_rows_bf16). Returns moe_sum.
+fn moe(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  let kk = e.top_k + 1i64;
+  let total = e.experts + 1i64;
+  let inter = la.gate.rows;
+  let hidden = la.gate.cols;
+  let br = e.pf[0].buffer_rows;
+  route(e, l, norm, count)?;
+  let mut ids_name = lit("_route_rows[route:" as *const u8, 18);
+  push_dec(&mut ids_name, kk);
+  let mut w_name = dup(&ids_name);
+  push_lit(&mut ids_name, "][0]" as *const u8, 4);
+  push_lit(&mut w_name, "][1]" as *const u8, 4);
+  let ids = e.bufs.find(&ids_name);
+  let route_w = e.bufs.find(&w_name);
+  let rows = count * kk;
+  let y = grouped_of(e, lit("y" as *const u8, 1), hidden, U16)?;
+  let capacity = grouped_capacity(e);
+  let blocks = ceil_div(capacity, 256i64);
+  let mut meta = Vec<i32>::new();
+  for i in 0..8 {
+    let mut name = lit("_group_meta[" as *const u8, 12);
+    push_dec(&mut name, total);
+    push_lit(&mut name, "][" as *const u8, 2);
+    push_dec(&mut name, i as i64);
+    name.push(93u8);
+    let bytes = if i < 2 { blocks * total * 4i64 } else if i == 2 { (total + 1i64) * 4i64 } else { capacity * 4i64 };
+    let b = named(e, name, bytes)?;
+    meta.push(b);
+  }
+  let mut a = Args::new();
+  a.t2(meta[0], 0i64, blocks, total);
+  a.t1(ids, 0i64, rows);
+  a.i(rows as i32);
+  a.i(total as i32);
+  let count_k = e.pf[0].group_count;
+  e.spawn_args(count_k, &a)?;
+  let mut a2 = Args::new();
+  a2.t2(meta[1], 0i64, blocks, total);
+  a2.t1(meta[2], 0i64, total + 1i64);
+  a2.t1(meta[4], 0i64, rows);
+  a2.t1(meta[3], 0i64, rows);
+  a2.t2(meta[0], 0i64, blocks, total);
+  a2.i(rows as i32);
+  a2.i(total as i32);
+  a2.i(1);
+  let offsets_k = e.pf[0].group_offsets;
+  e.spawn_args(offsets_k, &a2)?;
+  let mut a3 = Args::new();
+  a3.t1(meta[3], 0i64, rows);
+  a3.t1(meta[7], 0i64, rows);
+  a3.t1(ids, 0i64, rows);
+  a3.t2(meta[1], 0i64, blocks, total);
+  a3.i(rows as i32);
+  let place_k = e.pf[0].group_place;
+  e.spawn_args(place_k, &a3)?;
+  let mut a4 = Args::new();
+  a4.t2(meta[5], 0i64, capacity / kk, kk);
+  a4.t2(meta[6], 0i64, capacity / kk, kk);
+  a4.t1(meta[7], 0i64, rows);
+  a4.t1(ids, 0i64, rows);
+  a4.i(count as i32);
+  a4.i(kk as i32);
+  let finish_k = e.pf[0].group_finish;
+  e.spawn_args(finish_k, &a4)?;
+  let a_codes = grouped_of(e, lit("a_codes" as *const u8, 7), hidden, U8)?;
+  let a_scales = grouped_of(e, lit("a_scales" as *const u8, 8), hidden / 128i64, F32)?;
+  let mut a5 = Args::new();
+  a5.t2(a_codes, 0i64, capacity, hidden);
+  a5.t2(a_scales, 0i64, capacity, hidden / 128i64);
+  a5.t2(norm, 0i64, br, hidden);
+  a5.t1(meta[3], 0i64, capacity);
+  a5.i(rows as i32);
+  a5.i(hidden as i32);
+  a5.i(kk as i32);
+  let quant_k = e.pf[0].quant_rows;
+  e.spawn_args(quant_k, &a5)?;
+  let g = grouped_of(e, lit("gate" as *const u8, 4), inter, F32)?;
+  let u = grouped_of(e, lit("up" as *const u8, 2), inter, F32)?;
+  let act = grouped_of(e, lit("act" as *const u8, 3), inter, F32)?;
+  grouped_gemm(e, a_codes, a_scales, la.gate, g, false, meta[2], inter, hidden, total)?;
+  grouped_gemm(e, a_codes, a_scales, la.up, u, false, meta[2], inter, hidden, total)?;
+  let swiglu_k = e.pf[0].swiglu;
+  elementwise(e, swiglu_k, act, g, u, rows * inter)?;
+  let q_codes = grouped_of(e, lit("q_codes" as *const u8, 7), inter, U8)?;
+  let q_scales = grouped_of(e, lit("q_scales" as *const u8, 8), inter / 128i64, F32)?;
+  let mut a6 = Args::new();
+  a6.t2(q_codes, 0i64, capacity, inter);
+  a6.t2(q_scales, 0i64, capacity, inter / 128i64);
+  a6.t2(act, 0i64, capacity, inter);
+  a6.t1(meta[3], 0i64, capacity);
+  a6.i(rows as i32);
+  a6.i(inter as i32);
+  a6.i(0);
+  e.spawn_args(quant_k, &a6)?;
+  grouped_gemm(e, q_codes, q_scales, la.down, y, true, meta[2], hidden, inter, total)?;
+  let model_hidden = e.hidden;
+  let sum = rows_of(e, lit("moe_sum" as *const u8, 7), model_hidden, F32)?;
+  let mut a7 = Args::new();
+  a7.t2(sum, 0i64, br, e.hidden);
+  a7.t2(y, 0i64, capacity, hidden);
+  a7.t2(meta[5], 0i64, capacity / kk, kk);
+  a7.t2(meta[6], 0i64, capacity / kk, kk);
+  a7.t2(route_w, 0i64, br, kk);
+  a7.i(count as i32);
+  a7.i(hidden as i32);
+  a7.i(kk as i32);
+  let combine_k = e.pf[0].combine;
+  e.spawn_args(combine_k, &a7)?;
+  return Result<i32, Vec<u8>>::Ok(sum);
+}
+
+// _prefill_feed_forward: the dense MLP over the rows (_prefill_mlp on cuBLASLt), or the grouped
+// experts. Returns the FFN's rows.
+fn feed_forward(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  if !la.dense {
+    return moe(e, l, norm, count);
+  }
+  let lw = lw_of(e, l);
+  let width = lw.gate.rows;
+  let hidden = e.hidden;
+  let out = rows_of(e, lit("ffn_out" as *const u8, 7), hidden, F32)?;
+  let gate = rows_of(e, lit("gate" as *const u8, 4), width, F32)?;
+  let up = rows_of(e, lit("up" as *const u8, 2), width, F32)?;
+  let act = rows_of(e, lit("act" as *const u8, 3), width, F32)?;
+  lt_linear(e, lw.gate, norm, gate, count)?;
+  lt_linear(e, lw.up, norm, up, count)?;
+  let swiglu_k = e.pf[0].swiglu;
+  elementwise(e, swiglu_k, act, gate, up, count * width)?;
+  lt_linear(e, lw.down, act, out, count)?;
+  return Result<i32, Vec<u8>>::Ok(out);
+}
+
+/// prefill_chunk: append `tokens` (1 to the capacity) at the current position in one pass, leaving the
+/// caches that a decode step of each would, and the last row in the decode step's inputs.
+fn prefill_chunk(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result<i32, Vec<u8>> {
+  let start = e.position;
+  let count = tokens.len() as i64;
+  if count < 1i64 || count > e.pf[0].capacity || start + count > e.cap {
+    return err<i32>(lit("prefill_chunk takes 1 to capacity tokens within max_tokens" as *const u8, 58));
+  }
+  e.device_position = -1i64;
+  let hidden = e.hidden;
+  let x = rows_of(e, lit("x" as *const u8, 1), hidden, F32)?;
+  let rows = embeddings(e, model, tokens)?;
+  upload(e, x, 0i64, rows)?;
+  let inputs_bytes = e.pf[0].capacity * e.pf[0].block * 4i64;
+  let inputs = named(e, lit("_prefill_inputs" as *const u8, 15), inputs_bytes)?;
+  let steps = step_rows(e, start, count);
+  upload(e, inputs, 0i64, steps)?;
+  let x_next = rows_of(e, lit("x_next" as *const u8, 6), hidden, F32)?;
+  let norm = rows_of(e, lit("norm" as *const u8, 4), hidden, F32)?;
+  e.pf[0].selected_layer = -1i64;
+  let n = e.layers.len();
+  for l in 0..n {
+    let la = e.layers[l];
+    let eps = e.eps;
+    rmsnorm_rows(e, norm, x, la.input_norm, count, hidden, eps)?;
+    let attended = attention(e, l, norm, inputs, start, count)?;
+    // With tensor parallelism, each rank's partial rows summed by NCCL (prefill_sum='nccl').
+    if e.tp_ranks > 1i64 {
+      e.lk.all_reduce_sum(&e.bufs, &e.stream, attended, 0i64, count * hidden)?;
+    }
+    let whole = e.pf[0].buffer_rows * hidden * 4i64;
+    let mut a = Args::new();
+    a.p(norm, 0i64, whole);
+    a.p(x_next, 0i64, whole);
+    a.p(attended, 0i64, whole);
+    a.p(x, 0i64, whole);
+    a.p(la.post_norm, 0i64, hidden * 4i64);
+    a.i(count as i32);
+    a.i(hidden as i32);
+    a.f(e.eps);
+    let residual_k = e.pf[0].residual_rmsnorm;
+    e.hand_args(residual_k, count as i32, 1024, &a)?;
+    let ffn = feed_forward(e, l, norm, count)?;
+    if e.tp_ranks > 1i64 {
+      e.lk.all_reduce_sum(&e.bufs, &e.stream, ffn, 0i64, count * hidden)?;
+    }
+    let add_k = e.k.add;
+    elementwise(e, add_k, x, x_next, ffn, count * hidden)?;
+  }
+  e.position = start + count;
+  let mut c = Args::new();
+  c.p(e.inputs, 0i64, hidden * 4i64);
+  c.p(x, (count - 1i64) * hidden * 4i64, hidden * 4i64);
+  c.i(hidden as i32);
+  let copy_k = e.k.copy;
+  e.hand_args(copy_k, grid_of(hidden), 256, &c)?;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+/// ResidentSequenceModel's prefill_tokens: `tokens` (a prompt's before its last) as prefill_chunk calls
+/// of up to prefill_rows tokens each, from the current position. Each chunk is logged ("P chunk start
+/// count").
+pub fn prefill(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result<i32, Vec<u8>> {
+  if e.pf.len() == 0 {
+    return err<i32>(lit("prefill is not enabled" as *const u8, 22));
+  }
+  let rows = e.pf[0].rows;
+  let n = tokens.len() as i64;
+  let mut start = 0i64;
+  while start < n {
+    let end = min64(start + rows, n);
+    let mut chunk = Vec<i64>::new();
+    for i in start..end {
+      chunk.push(tokens[i as i32]);
+    }
+    let mut note = lit("P chunk " as *const u8, 8);
+    push_dec(&mut note, e.position);
+    note.push(32u8);
+    push_dec(&mut note, end - start);
+    e.lk.note(&note);
+    prefill_chunk(e, model, &chunk)?;
+    start = end;
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+/// The bytes of a dry run's chunk uploads, in the order of their `U` lines.
+pub fn prefill_uploads(e : &Engine) -> &Vec<u8> {
+  return &e.pf[0].uploads;
+}

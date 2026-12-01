@@ -1,12 +1,16 @@
 # GLM-Vx
 
-GLM-5.3 inference with its GPU kernels written in [Vx](https://vxlang.org). The host is Python: it reads the
-checkpoint, launches the kernels through the CUDA driver API, runs one process per GPU for tensor parallelism and
-serves an OpenAI-style `/v1/completions` API. No PyTorch, vLLM, SGLang or Transformers on the serving path.
+GLM-5.3 inference written in [Vx](https://vxlang.org): the GPU kernels and, since #71, the host that serves them.
+`host/build/glm-vx-serve` reads the checkpoint, launches the kernels through the CUDA driver API, runs one process
+per GPU for tensor parallelism and serves an OpenAI-style `/v1/completions` API through the Vx front end. No Python,
+PyTorch, vLLM, SGLang or Transformers runs when it serves. The Python host (`glm_vx/`, `gpu/`) stays: the Vx host is
+checked against it, and the tests and benchmarks use it.
 
 **Status (2026-11-20).** GLM-5.3 in block FP8 serves on 8x H200 with `--tp 8`. At batch 1 it decodes faster than
 SGLang on two of three workloads; time to first token is still well behind. One request at a time: there is no
-batched decode yet.
+batched decode yet. These numbers are the Python host's. The Vx host gives its tokens on the 4-layer proxy at 1 and 8
+GPUs ([evidence/h200-20261201-engine](evidence/h200-20261201-engine/README.md)); on GLM-5.3 itself it is not checked
+or timed yet.
 
 ## Numbers
 
@@ -35,11 +39,11 @@ flowchart TB
     vxc --> ptx["PTX + a manifest a kernel<br/>(parameters, launch shape)"]
     vxc --> emu["CPU builds of the same kernels<br/>(tests on a CPU emulator)"]
   end
-  subgraph host ["Run time: Python, one process per GPU"]
-    api["glm_vx.server<br/>/v1/completions"] --> sched["scheduler"]
-    sched --> r0["rank 0: ResidentGLM"]
-    r0 -- "the same command each step" --> rn["ranks 1-7: ResidentGLM"]
-    r0 --> rt["gpu/runtime.py<br/>CUDA driver API, CUDA graphs"]
+  subgraph host ["Run time: Vx, one process per GPU (host/build/glm-vx-serve)"]
+    api["glm-vx-front<br/>HTTP, the tokenizer"] -- "frames on pipes" --> sched["rank 0: scheduler, sampling<br/>(host/glm_serve)"]
+    sched --> r0["rank 0: the model<br/>(host/glm_decode)"]
+    r0 -- "the same command each step" --> rn["ranks 1-7: the model"]
+    r0 --> rt["host/gpu_sys<br/>CUDA driver API, CUDA graphs"]
     rn --> rt
   end
   ckpt[("GLM-5.3 checkpoint<br/>block FP8")] --> r0
@@ -100,17 +104,28 @@ export VXC=/path/to/vxc PTXAS=$(command -v ptxas) PTXAS_ARCH=sm_90
 gpu/build.sh && gpu/spawn/build.sh && gpu/spawn/fp8_gemm/build.sh      # PTX + manifests in gpu/build/
 
 export VX_DISPATCH_LIB=/path/to/libvx_cuda_dispatch.so   # from the vxc build: Vx's CUDA runtime and collectives
-.venv/bin/python -m glm_vx.server --backend vx-gpu-resident --checkpoint /models/GLM-5.3 \
+front/build.sh && host/serve/build.sh                    # glm-vx-front, and glm-vx-serve (Vx 8b955de6e)
+host/build/glm-vx-serve --checkpoint /models/GLM-5.3 --build gpu/build --front front/build/glm-vx-front \
   --tokenizer /models/GLM-5.3/tokenizer.json --tp 8 --max-context 33280 --token-budget 34000 --prefill-chunk 2048 \
+  --prefill-rows 2048
+```
+
+glm-vx-serve runs the options of the numbers above, the only ones it has ([host/serve/README.md](host/serve/README.md));
+Python is used to build (`gpu/spawn/build.py` checks each PTX against its manifest) and for the tests. The Python
+engine, with the same options, is
+
+```sh
+.venv/bin/python -m glm_vx.server --backend vx-gpu-resident --checkpoint /models/GLM-5.3 \
+  --front front/build/glm-vx-front --tokenizer /models/GLM-5.3/tokenizer.json --tp 8 --max-context 33280 \
+  --token-budget 34000 --prefill-chunk 2048 \
   --tp-option moe_down2=true --tp-option fuse_router=true --tp-option device_decode=true --tp-option moe_mma=true \
   --tp-option fuse_mla_q=true --tp-option topk_bitmap=true --tp-option prefill_rows=2048 \
   --tp-option 'prefill_gemm="cublaslt"' --tp-option 'prefill_sum="nccl"' --tp-option 'prefill_moe="grouped"' \
   --tp-option 'prefill_attention="mha_tc"'
 ```
 
-These are the options of the numbers above ([evidence/h200-20261119-z35](evidence/h200-20261119-z35/README.md),
-[z36](evidence/h200-20261119-z36/README.md)); `gpu/tp_serve.py`'s `OPTIONS` are the decode kernels' defaults.
-Each option is described in `gpu/resident.py`.
+([evidence/h200-20261119-z35](evidence/h200-20261119-z35/README.md), [z36](evidence/h200-20261119-z36/README.md));
+`gpu/tp_serve.py`'s `OPTIONS` are the decode kernels' defaults. Each option is described in `gpu/resident.py`.
 
 **CPU, a tiny random model (no GPU).**
 
@@ -128,7 +143,9 @@ binds loopback and has no authentication or TLS.
 
 | path | what |
 |---|---|
-| `glm_vx/` | the server, the scheduler, the checkpoint reader and a NumPy reference model |
+| `host/` | the Vx host: `glm_serve` (the engine: scheduler, sampling, followers), `glm_decode` (the model on the GPUs), `gpu_sys` (CUDA), `proc_sys` (processes); [host/README.md](host/README.md) |
+| `front/`, `reader/` | the Vx front end (HTTP, the tokenizer) and the model folder's reader |
+| `glm_vx/` | the Python engine (the reference): the server, the scheduler, the checkpoint reader and a NumPy model |
 | `gpu/resident.py` | `ResidentGLM`, the GPU model: weights, caches and activations on the device |
 | `gpu/tp.py`, `gpu/tp_serve.py` | tensor parallelism: the sharded weights, the rank processes, the sums |
 | `gpu/runtime.py` | the CUDA driver API through ctypes, CUDA graphs |

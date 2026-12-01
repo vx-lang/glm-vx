@@ -1,0 +1,917 @@
+// glm-vx-serve's program (#71, steps 5 and 6): `server.py --backend vx-gpu-resident --front ...` with
+// no Python. Rank 0 starts the followers (ranks 1..N-1, this program with --follower) and the front
+// end, and serves the link (glm_vx/link.py's FrontEnd and EngineLink); a follower replays rank 0's
+// model calls (gpu/tp_serve.py's follower_main).
+//
+// Rank 0's tasks, one OS thread each:
+// - the model loop (this function's body): the scheduler and the GPU, and every frame's answer;
+// - a reader of the front end's standard output: whole frames, to the model loop;
+// - a writer of the front end's standard input: the model loop's frames, counted as written;
+// - with followers, a watchdog that stops the server when one exits, as Lockstep's.
+// A front end that stops (a panic, a signal, a malformed frame) loses its requests, and a new one
+// binds the same address after a pause, at most 5 times in 60 s (FrontEnd's policy).
+import core::sync::atomic;
+import core::time;
+import front::bytes;
+import glm_decode::engine;
+import glm_decode::prefill;
+import glm_serve::device;
+import glm_serve::link;
+import glm_serve::sched;
+import proc_sys::proc;
+import std::fs;
+import std::io;
+import std::net;
+import std::process;
+import std::rand;
+import std::string;
+import std::sync::arc;
+import std::sync::channel;
+import std::time;
+import std::vec;
+
+/// The command line.
+struct Options {
+  follower : bool,
+  rank : i64,
+  ranks : i64,
+  checkpoint : String,
+  build : String,
+  front : String,
+  tokenizer : String,
+  host : String,
+  port : i64,
+  heartbeat_ms : i64,
+  max_context : i64,
+  token_budget : i64,
+  max_waiting : i64,
+  max_pending_events : i64,
+  prefill_chunk : i64,
+  prefill_rows : i64,
+  test_vocab : i64,
+  test_eos : Vec<i64>,
+  command_log : String,
+  name : Vec<u8>,
+}
+
+enum Inbox {
+  // A payload from front end `gen`.
+  Frame(i64, Vec<u8>),
+  // Front end `gen`'s output ended: what was wrong with it, or nothing.
+  Ended(i64, Vec<u8>),
+}
+
+fn text(v : &Vec<u8>) -> String {
+  return String::from_utf8(v).unwrap_or(String::new());
+}
+
+fn flag_is(s : &String, p : *const u8, n : i32) -> bool
+requires valid(p, n)
+requires initialized(p, n)
+{
+  // lit first: the prover knows p's bytes only until the next call.
+  let b = lit(p, n);
+  let a = s.to_bytes();
+  if a.len() != b.len() {
+    return false;
+  }
+  for i in 0..a.len() {
+    if a[i] != b[i] {
+      return false;
+    }
+  }
+  return true;
+}
+
+fn number(s : &String) -> i64 {
+  let t = s.to_bytes();
+  if t.len() == 0 || t.len() > 12 {
+    return -1i64;
+  }
+  let mut v = 0i64;
+  for i in 0..t.len() {
+    if t[i] < 48u8 || t[i] > 57u8 {
+      return -1i64;
+    }
+    v = v * 10i64 + ((t[i] - 48u8) as i64);
+  }
+  return v;
+}
+
+fn numbers(s : &String) -> Vec<i64> {
+  let t = s.to_bytes();
+  let mut out = Vec<i64>::new();
+  let mut v = -1i64;
+  for i in 0..t.len() {
+    if t[i] >= 48u8 && t[i] <= 57u8 {
+      v = (if v < 0i64 { 0i64 } else { v * 10i64 }) + ((t[i] - 48u8) as i64);
+    } else {
+      if v >= 0i64 {
+        out.push(v);
+      }
+      v = -1i64;
+    }
+  }
+  if v >= 0i64 {
+    out.push(v);
+  }
+  return out;
+}
+
+fn usage() -> void {
+  eprintln!("usage: glm-vx-serve --checkpoint DIR --build gpu/build --front BINARY [--tokenizer tokenizer.json]");
+  eprintln!("         [--host 127.0.0.1] [--port 8000] [--tp N] [--max-context 8192] [--token-budget 8192]");
+  eprintln!("         [--max-waiting 32] [--max-pending-events 64] [--prefill-chunk 16] [--prefill-rows 2048]");
+  eprintln!("       glm-vx-serve --test-model VOCAB [--test-eos ID,..] ... (the CPU test model, no GPU)");
+  eprintln!("       --front - : the link is this program's own standard input and output");
+}
+
+fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
+  let mut o = Options {
+    follower : false, rank : 0i64, ranks : 1i64, checkpoint : String::new(), build : String::new(),
+    front : String::new(), tokenizer : String::new(), host : text(&lit("127.0.0.1" as *const u8, 9)),
+    port : 8000i64, heartbeat_ms : -1i64, max_context : 8192i64, token_budget : 8192i64, max_waiting : 32i64,
+    max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, test_vocab : 0i64,
+    test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
+  };
+  let mut i = 1;
+  while i < args.len() {
+    let a = &args[i];
+    let has = i + 1 < args.len();
+    if flag_is(a, "--follower" as *const u8, 10) {
+      o.follower = true;
+      i = i + 1;
+      continue;
+    }
+    if !has {
+      let mut m = lit("a flag without its value: " as *const u8, 26);
+      append(&mut m, &a.to_bytes());
+      return Result<Options, Vec<u8>>::Err(m);
+    }
+    let v = &args[i + 1];
+    if flag_is(a, "--checkpoint" as *const u8, 12) { o.checkpoint = text(&v.to_bytes()); }
+    else if flag_is(a, "--build" as *const u8, 7) { o.build = text(&v.to_bytes()); }
+    else if flag_is(a, "--front" as *const u8, 7) { o.front = text(&v.to_bytes()); }
+    else if flag_is(a, "--tokenizer" as *const u8, 11) { o.tokenizer = text(&v.to_bytes()); }
+    else if flag_is(a, "--host" as *const u8, 6) { o.host = text(&v.to_bytes()); }
+    else if flag_is(a, "--port" as *const u8, 6) { o.port = number(v); }
+    else if flag_is(a, "--heartbeat-ms" as *const u8, 14) { o.heartbeat_ms = number(v); }
+    else if flag_is(a, "--tp" as *const u8, 4) || flag_is(a, "--ranks" as *const u8, 7) { o.ranks = number(v); }
+    else if flag_is(a, "--rank" as *const u8, 6) { o.rank = number(v); }
+    else if flag_is(a, "--max-context" as *const u8, 13) { o.max_context = number(v); }
+    else if flag_is(a, "--token-budget" as *const u8, 14) { o.token_budget = number(v); }
+    else if flag_is(a, "--max-waiting" as *const u8, 13) { o.max_waiting = number(v); }
+    else if flag_is(a, "--max-pending-events" as *const u8, 20) { o.max_pending_events = number(v); }
+    else if flag_is(a, "--prefill-chunk" as *const u8, 15) { o.prefill_chunk = number(v); }
+    else if flag_is(a, "--prefill-rows" as *const u8, 14) { o.prefill_rows = number(v); }
+    else if flag_is(a, "--test-model" as *const u8, 12) { o.test_vocab = number(v); }
+    else if flag_is(a, "--test-eos" as *const u8, 10) { o.test_eos = numbers(v); }
+    else if flag_is(a, "--command-log" as *const u8, 13) { o.command_log = text(&v.to_bytes()); }
+    else {
+      let mut m = lit("unknown argument " as *const u8, 17);
+      append(&mut m, &a.to_bytes());
+      return Result<Options, Vec<u8>>::Err(m);
+    }
+    i = i + 2;
+  }
+  if o.ranks < 1i64 || o.rank < 0i64 || o.rank >= o.ranks || o.max_context < 1i64 || o.token_budget < 1i64
+     || o.max_waiting < 0i64 || o.max_pending_events < 2i64 || o.prefill_chunk < 1i64 || o.prefill_rows < 1i64
+     || o.port < 0i64 || o.port > 65535i64 || o.test_vocab < 0i64 {
+    return Result<Options, Vec<u8>>::Err(lit("a number out of range" as *const u8, 21));
+  }
+  if o.test_vocab == 0i64 && (o.checkpoint.len() == 0 || o.build.len() == 0) {
+    return Result<Options, Vec<u8>>::Err(lit("--checkpoint and --build are needed (or --test-model)" as *const u8, 53));
+  }
+  if !o.follower && o.front.len() == 0 {
+    return Result<Options, Vec<u8>>::Err(lit("--front is needed: the engine serves HTTP through the Vx front end" as *const u8, 66));
+  }
+  if !o.follower && o.port == 0i64 {
+    return Result<Options, Vec<u8>>::Err(lit("--front needs a fixed --port" as *const u8, 28));
+  }
+  if o.test_vocab > 0i64 {
+    o.name = lit("glm-vx-test-hash" as *const u8, 16);
+  }
+  return Result<Options, Vec<u8>>::Ok(o);
+}
+
+/// This rank's device, and (vocab, max_position_embeddings or 0, eos ids).
+fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device, i64, i64, Vec<i64>), Vec<u8>> {
+  if o.test_vocab > 0i64 {
+    let mut eos = Vec<i64>::new();
+    for k in 0..o.test_eos.len() {
+      eos.push(o.test_eos[k]);
+    }
+    return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((hash_device(o.test_vocab, o.max_context), o.test_vocab, 0i64, eos));
+  }
+  let model = match Folder::open(files, &o.checkpoint) {
+    Result<Folder, FileError>::Ok(f) => { f }
+    Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the model folder" as *const u8, 28)); }
+  };
+  let build = match Folder::open(files, &o.build) {
+    Result<Folder, FileError>::Ok(f) => { f }
+    Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the build folder" as *const u8, 28)); }
+  };
+  let mut e = new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks)?;
+  e.join(files, network)?;
+  enable_prefill(&mut e, &build, o.prefill_rows)?;
+  let vocab = e.vocab;
+  let positions = match e.table.config_int("max_position_embeddings" as *const u8, 23) {
+    Result<i64, Vec<u8>>::Ok(v) => { v }
+    Result<i64, Vec<u8>>::Err(_m) => { 0i64 }
+  };
+  let eos = e.table.config_int_list("eos_token_id" as *const u8, 12)?;
+  return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((gpu_device(e, model), vocab, positions, eos));
+}
+
+/// A follower: rank 0's command lines on standard input, until Q or the end of the input.
+/// Whether the command line is a follower's (`--follower`, read where options() reads flags, never in a value).
+pub fn is_follower(args : &Vec<String>) -> bool {
+  match options(args) {
+    Result<Options, Vec<u8>>::Ok(o) => { return o.follower; }
+    Result<Options, Vec<u8>>::Err(_m) => { return false; }
+  }
+}
+
+pub fn follow(stdin : Stdin, files : &Files, network : &Network, args : &Vec<String>) -> i32 {
+  let o = match options(args) {
+    Result<Options, Vec<u8>>::Ok(o) => { o }
+    Result<Options, Vec<u8>>::Err(m) => { eprintln!("glm-vx-serve: {}", text(&m)); return 2; }
+  };
+  let (mut dev, _vocab, _positions, _eos) = match device_of(&o, files, network) {
+    Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok(d) => { d }
+    Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(m) => { eprintln!("glm-vx-serve rank {}: {}", o.rank, text(&m)); return 1; }
+  };
+  let mut log = Option<File>::None;
+  if o.command_log.len() > 0 {
+    match File::open(files, &o.command_log, OpenMode::Write) {
+      Result<File, FileError>::Ok(f) => { log = Option<File>::Some(f); }
+      Result<File, FileError>::Err(_e) => { eprintln!("glm-vx-serve rank {}: cannot write the command log", o.rank); return 1; }
+    }
+  }
+  let mut input = stdin;
+  let mut buf = Vec<u8>::new();
+  for _k in 0..65536 {
+    buf.push(0u8);
+  }
+  let mut line = Vec<u8>::new();
+  while true {
+    let n = match input.read(&mut buf) {
+      Result<u64, StdioError>::Ok(n) => { n as i32 }
+      Result<u64, StdioError>::Err(_e) => { 0 }
+    };
+    if n == 0 {
+      return 0;
+    }
+    for k in 0..n {
+      if buf[k] != 10u8 {
+        line.push(buf[k]);
+        continue;
+      }
+      match &mut log {
+        Option<File>::Some(f) => {
+          let mut l = Vec<u8>::new();
+          append(&mut l, &line);
+          l.push(10u8);
+          let _w = f.write(&l);
+        }
+        Option<File>::None => {}
+      }
+      match obey(&mut dev, &line) {
+        Result<bool, Vec<u8>>::Ok(more) => {
+          if !more {
+            return 0;
+          }
+        }
+        Result<bool, Vec<u8>>::Err(m) => {
+          eprintln!("glm-vx-serve rank {}: {}: {}", o.rank, text(&m), text(&line));
+          return 1;
+        }
+      }
+      line = Vec<u8>::new();
+    }
+  }
+  return 0;
+}
+
+// Fill `out` from `p`: Ok(true), Ok(false) at the end of the input before any byte, or Err with
+// the count read before the end.
+fn read_exact(p : &mut Pipe, out : &mut Vec<u8>, n : i64) -> Result<bool, i64> {
+  let mut have = 0i64;
+  while have < n {
+    let mut chunk = Vec<u8>::new();
+    let want = if n - have < 1048576i64 { n - have } else { 1048576i64 };
+    for _k in 0..want {
+      chunk.push(0u8);
+    }
+    let got = match p.read(&mut chunk) {
+      Result<i64, i32>::Ok(g) => { g }
+      Result<i64, i32>::Err(_e) => { 0i64 }
+    };
+    if got == 0i64 {
+      if have == 0i64 {
+        return Result<bool, i64>::Ok(false);
+      }
+      return Result<bool, i64>::Err(have);
+    }
+    for k in 0..(got as i32) {
+      out.push(chunk[k]);
+    }
+    have = have + got;
+  }
+  return Result<bool, i64>::Ok(true);
+}
+
+fn u32_le(b : &Vec<u8>) -> i64 {
+  return (b[0] as i64) | ((b[1] as i64) << 8) | ((b[2] as i64) << 16) | ((b[3] as i64) << 24);
+}
+
+// The reader of front end `gen`'s standard output (link.py's read_frame): each payload, then Ended.
+fn read_front(output : Pipe, gen : i64, inbox : Sender<Inbox>) -> void {
+  let mut p = output;
+  while true {
+    let mut head = Vec<u8>::new();
+    match read_exact(&mut p, &mut head, 4i64) {
+      Result<bool, i64>::Ok(full) => {
+        if !full {
+          let _s = inbox.send(Inbox::Ended(gen, Vec<u8>::new()));
+          return;
+        }
+      }
+      Result<bool, i64>::Err(have) => {
+        let mut m = lit("the stream ended inside a frame (" as *const u8, 33);
+        dec(&mut m, have);
+        append(&mut m, &lit(" of 4 bytes)" as *const u8, 12));
+        let _s = inbox.send(Inbox::Ended(gen, m));
+        return;
+      }
+    }
+    let n = u32_le(&head);
+    if n < 1i64 || n > max_payload() {
+      let mut m = lit("payload length " as *const u8, 15);
+      dec(&mut m, n);
+      append(&mut m, &lit(" is not in 1..4194304" as *const u8, 21));
+      let _s = inbox.send(Inbox::Ended(gen, m));
+      return;
+    }
+    let mut payload = Vec<u8>::with_capacity(n as i32);
+    match read_exact(&mut p, &mut payload, n) {
+      Result<bool, i64>::Ok(full) => {
+        if !full {
+          let mut m = lit("the stream ended inside a frame (0 of " as *const u8, 38);
+          dec(&mut m, n);
+          append(&mut m, &lit(" bytes)" as *const u8, 7));
+          let _s = inbox.send(Inbox::Ended(gen, m));
+          return;
+        }
+      }
+      Result<bool, i64>::Err(have) => {
+        let mut m = lit("the stream ended inside a frame (" as *const u8, 33);
+        dec(&mut m, have);
+        append(&mut m, &lit(" of " as *const u8, 4));
+        dec(&mut m, n);
+        append(&mut m, &lit(" bytes)" as *const u8, 7));
+        let _s = inbox.send(Inbox::Ended(gen, m));
+        return;
+      }
+    }
+    match inbox.send(Inbox::Frame(gen, payload)) {
+      Result<void, SendError<Inbox>>::Ok(_u) => {}
+      Result<void, SendError<Inbox>>::Err(_e) => { return; }
+    }
+  }
+}
+
+// The writer of the front end's standard input: frames in order until the model loop drops its end;
+// a write that fails (the front end has gone) drops the rest, still counted.
+fn write_front(input : Pipe, frames : Receiver<Vec<u8>>, written : Arc<AtomicI64>) -> void {
+  let mut p = input;
+  let mut failed = false;
+  let mut count = 0i64;
+  while true {
+    match frames.recv() {
+      Result<Vec<u8>, RecvError>::Ok(f) => {
+        if !failed {
+          match p.write_all(&f) {
+            Result<i64, i32>::Ok(_n) => {}
+            Result<i64, i32>::Err(_e) => { failed = true; }
+          }
+        }
+        count = count + 1i64;
+        written.get().store(count, AtomicOrdering::Release);
+      }
+      Result<Vec<u8>, RecvError>::Err(_e) => { return; }
+    }
+  }
+}
+
+// Lockstep's watchdog: a follower that exits leaves rank 0 waiting in a collective, so stop.
+fn watch(followers : Vec<Child>, closing : Arc<AtomicBool>) -> void {
+  let mut f = followers;
+  while !closing.get().load(AtomicOrdering::Acquire) {
+    for r in 0..f.len() {
+      match f[r].poll() {
+        Option<i32>::Some(code) => {
+          if !closing.get().load(AtomicOrdering::Acquire) {
+            eprintln!("{{\"error\": \"tensor-parallel rank {} exited ({}); stopping the server\"}}", r + 1, code);
+            exit_now(1);
+          }
+        }
+        Option<i32>::None => {}
+      }
+    }
+    let _s = sleep(Duration::from_millis(100u64));
+  }
+  for r in 0..f.len() {
+    let _c = f[r].wait();
+  }
+}
+
+fn json_text(out : &mut Vec<u8>, t : &Vec<u8>) -> void {
+  out.push(34u8);
+  for i in 0..t.len() {
+    let c = t[i];
+    if c == 34u8 || c == 92u8 {
+      out.push(92u8);
+      out.push(c);
+    } else if c < 32u8 {
+      append(out, &lit("\\u00" as *const u8, 4));
+      let h = c >> 4;
+      let l = c & 15u8;
+      out.push(48u8 + h);
+      out.push(if l < 10u8 { 48u8 + l } else { 87u8 + l });
+    } else {
+      out.push(c);
+    }
+  }
+  out.push(34u8);
+}
+
+// The front end's command line, as link.py's FrontEnd builds it.
+fn front_args(o : &Options) -> Vec<String> {
+  let mut a = Vec<String>::new();
+  let mut address = o.host.to_bytes();
+  address.push(58u8);
+  dec(&mut address, o.port);
+  a.push(text(&address));
+  a.push(text(&o.name));
+  if o.heartbeat_ms >= 0i64 || o.tokenizer.len() > 0 {
+    let mut b = Vec<u8>::new();
+    dec(&mut b, if o.heartbeat_ms >= 0i64 { o.heartbeat_ms } else { 10000i64 });
+    a.push(text(&b));
+  }
+  if o.tokenizer.len() > 0 {
+    a.push(text(&o.tokenizer.to_bytes()));
+  }
+  return a;
+}
+
+fn nccl_id_path() -> String {
+  let mut r = Rng::seeded((Instant::now().as_nanos_i64() as u64) ^ unix_timestamp().to_bits());
+  let mut p = lit("/tmp/glm-vx-tp-" as *const u8, 15);
+  for _k in 0..16 {
+    let d = (r.next_u64() >> 60) as u8;
+    p.push(if d < 10u8 { 48u8 + d } else { 87u8 + d });
+  }
+  append(&mut p, &lit(".nccl-id" as *const u8, 8));
+  return text(&p);
+}
+
+/// Rank 0: the followers, the model, the front end, and the link until the front end stops too often.
+pub fn serve(processes : &Processes, files : &Files, network : &Network, stdin : Stdin, stdout : Stdout, self_path : &String,
+             args : &Vec<String>) -> i32 {
+  ignore_broken_pipes();
+  let o = match options(args) {
+    Result<Options, Vec<u8>>::Ok(o) => { o }
+    Result<Options, Vec<u8>>::Err(m) => { eprintln!("glm-vx-serve: {}", text(&m)); usage(); return 2; }
+  };
+  // The followers first, as tp_serve.start: each builds its slice while this rank builds its own.
+  let mut follower_inputs = Vec<Pipe>::new();
+  let mut follower_children = Vec<Child>::new();
+  if o.ranks > 1i64 {
+    let _set = set_env(processes, &text(&lit("VX_NCCL_ID_FILE" as *const u8, 15)), &nccl_id_path());
+    for r in 1..o.ranks {
+      let mut fa = Vec<String>::new();
+      fa.push(text(&lit("--follower" as *const u8, 10)));
+      let mut skip = false;
+      for i in 1..args.len() {
+        if skip {
+          skip = false;
+          continue;
+        }
+        if flag_is(&args[i], "--rank" as *const u8, 6) || flag_is(&args[i], "--command-log" as *const u8, 13) {
+          skip = true;
+          continue;
+        }
+        fa.push(text(&args[i].to_bytes()));
+      }
+      fa.push(text(&lit("--rank" as *const u8, 6)));
+      let mut rb = Vec<u8>::new();
+      dec(&mut rb, r);
+      fa.push(text(&rb));
+      if o.command_log.len() > 0 {
+        fa.push(text(&lit("--command-log" as *const u8, 13)));
+        let mut lb = o.command_log.to_bytes();
+        lb.push(46u8);
+        dec(&mut lb, r);
+        fa.push(text(&lb));
+      }
+      match start(processes, self_path, &fa, true, false) {
+        Result<Started, Vec<u8>>::Ok(s) => {
+          let (child, input, _output) = s.parts();
+          follower_inputs.push(input);
+          follower_children.push(child);
+        }
+        Result<Started, Vec<u8>>::Err(m) => { eprintln!("glm-vx-serve: {}", text(&m)); return 1; }
+      }
+    }
+  }
+  let (dev, vocab, positions, eos) = match device_of(&o, files, network) {
+    Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok(d) => { d }
+    Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(m) => {
+      eprintln!("glm-vx-serve: {}", text(&m));
+      for r in 0..follower_children.len() {
+        follower_children[r].signal(9);
+      }
+      return 1;
+    }
+  };
+  let context = if positions > 0i64 && positions < o.max_context { positions } else { o.max_context };
+  let lim = Limits { max_pending_events : o.max_pending_events, max_waiting : o.max_waiting,
+                     token_budget : o.token_budget, context : context, prefill_chunk : o.prefill_chunk,
+                     prefill_rows : o.prefill_rows, vocab : vocab, eos : eos };
+  let stdio = flag_is(&o.front, "-" as *const u8, 1);
+  let mut sched = new_scheduler(lim, new_resident(dev, follower_inputs, o.max_context));
+  // Every layer and expert up front, as server.py's preloaded().
+  let t0 = Instant::now();
+  match sched.preload() {
+    Result<i64, Vec<u8>>::Ok(bytes) => {
+      let secs = seconds_of(t0.elapsed());
+      if stdio {
+        eprintln!("{{\"preloaded_weight_bytes\": {}, \"preload_seconds\": {}}}", bytes, secs);
+      } else {
+        println!("{{\"preloaded_weight_bytes\": {}, \"preload_seconds\": {}}}", bytes, secs);
+      }
+    }
+    Result<i64, Vec<u8>>::Err(m) => {
+      eprintln!("error: {}", text(&m));
+      for r in 0..follower_children.len() {
+        follower_children[r].signal(9);
+      }
+      return 1;
+    }
+  }
+  let closing = Arc<AtomicBool>::new(AtomicBool::new(false));
+  let (inbox_tx, inbox_rx) = channel<Inbox>(1024);
+  let mut result = 0;
+  tasks {
+    if follower_children.len() > 0 {
+      let c = closing.clone();
+      let kids = follower_children;
+      spawn {
+        watch(kids, c);
+      };
+    }
+    let mut gen = 0i64;
+    let mut restarts = Vec<Instant>::new();
+    let mut child = Option<Child>::None;
+    let written0 = Arc<AtomicI64>::new(AtomicI64::new(0i64));
+    let (tx0, rx0) = channel<Vec<u8>>(65536);
+    let mut out = new_out(tx0, gen, written0.clone());
+    if stdio {
+      let ti = inbox_tx.clone();
+      let si = stdin;
+      let so = stdout;
+      spawn {
+        read_stdin(si, ti);
+      };
+      spawn {
+        write_stdout(so, rx0, written0);
+      };
+    } else {
+      match start(processes, &o.front, &front_args(&o), true, true) {
+        Result<Started, Vec<u8>>::Ok(s) => {
+          let (c, input, output) = s.parts();
+          child = Option<Child>::Some(c);
+          let ti = inbox_tx.clone();
+          spawn {
+            read_front(output, 0i64, ti);
+          };
+          spawn {
+            write_front(input, rx0, written0);
+          };
+          let mut line = lit("{\"listening\": \"http://" as *const u8, 22);
+          append(&mut line, &o.host.to_bytes());
+          line.push(58u8);
+          dec(&mut line, o.port);
+          append(&mut line, &lit("\", \"model\": " as *const u8, 12));
+          json_text(&mut line, &o.name);
+          append(&mut line, &lit(", \"backend\": \"vx-gpu-resident\", \"front\": " as *const u8, 41));
+          json_text(&mut line, &o.front.to_bytes());
+          line.push(125u8);
+          println!("{}", text(&line));
+        }
+        Result<Started, Vec<u8>>::Err(m) => {
+          eprintln!("glm-vx-serve: {}", text(&m));
+          result = 1;
+        }
+      }
+    }
+    let mut running = result == 0;
+    // The current front end's link ended: its error, if any.
+    let mut ended = false;
+    let mut error = Vec<u8>::new();
+    while running {
+      // Idle: wait for the next frame. Busy: take what has come, between model steps.
+      if !sched.busy() && !ended {
+        match inbox_rx.recv() {
+          Result<Inbox, RecvError>::Ok(m) => { handle(&mut sched, &mut out, gen, m, &mut ended, &mut error, restarts.len() as i64, &o.name); }
+          Result<Inbox, RecvError>::Err(_e) => { running = false; }
+        }
+      }
+      let mut more = true;
+      while more && !ended {
+        match inbox_rx.try_recv() {
+          Result<Inbox, TryRecvError>::Ok(m) => { handle(&mut sched, &mut out, gen, m, &mut ended, &mut error, restarts.len() as i64, &o.name); }
+          Result<Inbox, TryRecvError>::Err(_e) => { more = false; }
+        }
+      }
+      if ended {
+        // link.py's EngineLink.run's end, then FrontEnd._run: its requests cancelled (their last frames
+        // go nowhere), the front end stopped and waited for, and a new one after a pause.
+        let old = out.gen;
+        out.gen = -1i64;
+        sched.cancel_all(&mut out, old);
+        while sched.busy() {
+          sched.turn(&mut out);
+        }
+        if stdio {
+          if error.len() > 0 {
+            // EngineLink.run raises and the link ends, though our standard input may stay open: the
+            // frames sent so far are written, then the program ends (the reader is still in a read).
+            let start = Instant::now();
+            while out.written() < out.sent && seconds_of(start.elapsed()) < 5.0f64 {
+              let _s = sleep(Duration::from_millis(5u64));
+            }
+            eprintln!("glm-vx-serve: the link ended: {}", text(&error));
+            closing.get().store(true, AtomicOrdering::Release);
+            sched.close();
+            exit_now(1);
+          }
+          running = false;
+          continue;
+        }
+        let (dead_tx, _dead_rx) = channel<Vec<u8>>(1);
+        out = new_out(dead_tx, -1i64, Arc<AtomicI64>::new(AtomicI64::new(0i64)));
+        let mut code = 0;
+        match &mut child {
+          Option<Child>::Some(c) => {
+            if error.len() > 0 {
+              c.signal(9);
+            }
+            let deadline = Instant::now();
+            let mut waiting = true;
+            while waiting {
+              match c.poll() {
+                Option<i32>::Some(k) => { code = k; waiting = false; }
+                Option<i32>::None => {
+                  if seconds_of(deadline.elapsed()) > 10.0f64 {
+                    c.signal(9);
+                    code = c.wait();
+                    waiting = false;
+                  } else {
+                    let _s = sleep(Duration::from_millis(10u64));
+                  }
+                }
+              }
+            }
+          }
+          Option<Child>::None => {}
+        }
+        let mut recent = 0;
+        for k in 0..restarts.len() {
+          if seconds_of(restarts[k].elapsed()) < 60.0f64 {
+            recent = recent + 1;
+          }
+        }
+        if recent >= 5 {
+          if error.len() > 0 {
+            eprintln!("error: the front end stopped with {}: {}", code, text(&error));
+          } else {
+            eprintln!("error: the front end stopped with {}: the front end stopped {} times in 60 s, the last with {}", code, recent + 1, code);
+          }
+          result = 1;
+          running = false;
+          continue;
+        }
+        restarts.push(Instant::now());
+        let mut line = lit("{\"front_end_stopped\": " as *const u8, 22);
+        dec(&mut line, code as i64);
+        append(&mut line, &lit(", \"error\": " as *const u8, 11));
+        if error.len() > 0 {
+          json_text(&mut line, &error);
+        } else {
+          append(&mut line, &lit("null" as *const u8, 4));
+        }
+        append(&mut line, &lit(", \"restart\": " as *const u8, 13));
+        dec(&mut line, restarts.len() as i64);
+        line.push(125u8);
+        eprintln!("{}", text(&line));
+        let mut pause = 50u64;
+        for _k in 0..recent {
+          pause = pause * 2u64;
+        }
+        let _s = sleep(Duration::from_millis(if pause < 2000u64 { pause } else { 2000u64 }));
+        gen = gen + 1i64;
+        match start(processes, &o.front, &front_args(&o), true, true) {
+          Result<Started, Vec<u8>>::Ok(s) => {
+            let (c, input, output) = s.parts();
+            child = Option<Child>::Some(c);
+            let written = Arc<AtomicI64>::new(AtomicI64::new(0i64));
+            let (tx, rx) = channel<Vec<u8>>(65536);
+            out = new_out(tx, gen, written.clone());
+            let ti = inbox_tx.clone();
+            let g = gen;
+            spawn {
+              read_front(output, g, ti);
+            };
+            spawn {
+              write_front(input, rx, written);
+            };
+          }
+          Result<Started, Vec<u8>>::Err(m) => {
+            eprintln!("glm-vx-serve: {}", text(&m));
+            result = 1;
+            running = false;
+          }
+        }
+        ended = false;
+        error = Vec<u8>::new();
+        continue;
+      }
+      sched.turn(&mut out);
+    }
+    // Stop: the front end's input closes with the writer, the followers get Q.
+    let (dead_tx, _dead_rx) = channel<Vec<u8>>(1);
+    out = new_out(dead_tx, -1i64, Arc<AtomicI64>::new(AtomicI64::new(0i64)));
+    match &mut child {
+      Option<Child>::Some(c) => {
+        c.signal(15);
+        let _w = c.wait();
+      }
+      Option<Child>::None => {}
+    }
+    closing.get().store(true, AtomicOrdering::Release);
+    sched.close();
+    drop(inbox_tx);
+  };
+  return result;
+}
+
+fn seconds_of(d : Duration) -> f64 {
+  return (d.as_secs() as f64) + (d.subsec_nanos() as f64) * 0.000000001f64;
+}
+
+// One message for the model loop.
+fn handle(sched : &mut Scheduler, out : &mut Out, gen : i64, m : Inbox, ended : &mut bool, error : &mut Vec<u8>,
+          restarts : i64, name : &Vec<u8>) -> void {
+  match m {
+    Inbox::Ended(g, why) => {
+      if g == gen && !*ended {
+        *ended = true;
+        *error = why;
+      }
+      return;
+    }
+    Inbox::Frame(g, payload) => {
+      if g != gen || *ended {
+        return;
+      }
+      match parse_request(&payload) {
+        Result<FromFront, Vec<u8>>::Err(why) => {
+          *ended = true;
+          *error = why;
+        }
+        Result<FromFront, Vec<u8>>::Ok(f) => {
+          match f {
+            FromFront::Submit(s) => {
+              if sched.holds(gen, s.rid) {
+                let mut why = lit("request id " as *const u8, 11);
+                dec(&mut why, s.rid as i64);
+                append(&mut why, &lit(" is in use" as *const u8, 10));
+                *ended = true;
+                *error = why;
+                return;
+              }
+              sched.submit(out, gen, s);
+            }
+            FromFront::Cancel(rid) => { sched.cancel(out, gen, rid); }
+            FromFront::Status(rid) => {
+              // FrontEnd.health: server.py's /health with the restarts, then the scheduler's status.
+              let mut j = lit("{\"status\": \"ok\", \"model\": " as *const u8, 26);
+              json_text(&mut j, name);
+              append(&mut j, &lit(", \"backend\": \"vx-gpu-resident\", \"front_end_restarts\": " as *const u8, 54));
+              dec(&mut j, restarts);
+              append(&mut j, &lit(", " as *const u8, 2));
+              sched.status_fields(&mut j);
+              j.push(125u8);
+              let _n = out.send(gen, status_frame(rid, &j));
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// The link on this program's own standard input and output (--front -), for tests driving the
+// engine's frames directly: payloads, then Ended at the end of the input.
+fn stdin_exact(p : &mut Stdin, out : &mut Vec<u8>, n : i64) -> Result<bool, i64> {
+  let mut have = 0i64;
+  while have < n {
+    let want = if n - have < 1048576i64 { n - have } else { 1048576i64 };
+    let mut chunk = Vec<u8>::new();
+    for _k in 0..want {
+      chunk.push(0u8);
+    }
+    let got = match p.read(&mut chunk) {
+      Result<u64, StdioError>::Ok(g) => { g as i64 }
+      Result<u64, StdioError>::Err(_e) => { 0i64 }
+    };
+    if got == 0i64 {
+      if have == 0i64 {
+        return Result<bool, i64>::Ok(false);
+      }
+      return Result<bool, i64>::Err(have);
+    }
+    for k in 0..(got as i32) {
+      out.push(chunk[k]);
+    }
+    have = have + got;
+  }
+  return Result<bool, i64>::Ok(true);
+}
+
+fn read_stdin(stdin : Stdin, inbox : Sender<Inbox>) -> void {
+  let mut p = stdin;
+  while true {
+    let mut head = Vec<u8>::new();
+    match stdin_exact(&mut p, &mut head, 4i64) {
+      Result<bool, i64>::Ok(full) => {
+        if !full {
+          let _s = inbox.send(Inbox::Ended(0i64, Vec<u8>::new()));
+          return;
+        }
+      }
+      Result<bool, i64>::Err(_have) => {
+        let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame" as *const u8, 31)));
+        return;
+      }
+    }
+    let n = u32_le(&head);
+    if n < 1i64 || n > max_payload() {
+      let mut m = lit("payload length " as *const u8, 15);
+      dec(&mut m, n);
+      append(&mut m, &lit(" is not in 1..4194304" as *const u8, 21));
+      let _s = inbox.send(Inbox::Ended(0i64, m));
+      return;
+    }
+    let mut payload = Vec<u8>::with_capacity(n as i32);
+    match stdin_exact(&mut p, &mut payload, n) {
+      Result<bool, i64>::Ok(full) => {
+        if !full {
+          let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame" as *const u8, 31)));
+          return;
+        }
+      }
+      Result<bool, i64>::Err(_have) => {
+        let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame" as *const u8, 31)));
+        return;
+      }
+    }
+    match inbox.send(Inbox::Frame(0i64, payload)) {
+      Result<void, SendError<Inbox>>::Ok(_u) => {}
+      Result<void, SendError<Inbox>>::Err(_e) => { return; }
+    }
+  }
+}
+
+fn write_stdout(stdout : Stdout, frames : Receiver<Vec<u8>>, written : Arc<AtomicI64>) -> void {
+  let mut p = stdout;
+  let mut failed = false;
+  let mut count = 0i64;
+  while true {
+    match frames.recv() {
+      Result<Vec<u8>, RecvError>::Ok(f) => {
+        if !failed {
+          match p.write_all(&f) {
+            Result<u64, StdioError>::Ok(_n) => {}
+            Result<u64, StdioError>::Err(_e) => { failed = true; }
+          }
+        }
+        count = count + 1i64;
+        written.get().store(count, AtomicOrdering::Release);
+      }
+      Result<Vec<u8>, RecvError>::Err(_e) => { return; }
+    }
+  }
+}

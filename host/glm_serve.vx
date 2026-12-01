@@ -1,0 +1,18 @@
+// host/build/glm-vx-serve (#71, steps 5 and 6): serve GLM over HTTP with no Python. `main` keeps the
+// program's rights and hands each part what it needs (glm_serve/serve.vx says which task gets what):
+// - rank 0 gets `processes` (to start the front end and the followers), `files` (the model folder,
+//   the kernels, the NCCL id file), `network` (NCCL, for more than one rank) and its standard input
+//   and output only with `--front -`;
+// - a follower (`--follower`) gets its standard input (rank 0's commands), `files` and `network`.
+// The packages glm_serve, glm_decode, reader and front build with `--no-trusted-code`; the trusted
+// code is gpu_sys (CUDA) and proc_sys (pipes and processes).
+import glm_serve::serve;
+import std::string;
+import std::vec;
+
+fn main(root : Root, args : Vec<String>) -> i32 {
+  if is_follower(&args) {
+    return follow(root.stdin, &root.files, &root.network, &args);
+  }
+  return serve(&root.processes, &root.files, &root.network, root.stdin, root.stdout, &args[0], &args);
+}

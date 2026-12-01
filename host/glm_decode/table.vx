@@ -1,0 +1,412 @@
+// The model folder's table (docs/MODEL-TABLE.md), as reader::model::read_model writes it, decoded:
+// config.json as a tree, the shards, and each tensor's dtype, shape and byte range. The engine maps
+// each tensor's bytes at these offsets and parses nothing else from the folder (#71, step 3).
+import front::bytes;
+import std::string;
+import std::vec;
+
+enum Tree {
+  Null,
+  Bool(bool),
+  Int(i64),
+  Float(f64),
+  Text(Vec<u8>),
+  List(Vec<Tree>),
+  Object(Vec<Entry>),
+}
+
+struct Entry {
+  key : Vec<u8>,
+  value : Tree,
+}
+
+struct ShardInfo {
+  name : Vec<u8>,
+  size : i64,
+  data_start : i64,
+}
+
+// dtype: 0 F32, 1 F16, 2 BF16, 3 F8_E4M3, 4 F8_E4M3FN, 5 I32, 6 I64.
+struct TensorInfo {
+  name : Vec<u8>,
+  shard : i32,
+  dtype : i32,
+  dims : Vec<i64>,
+  start : i64,
+  end : i64,
+}
+
+struct Table {
+  config : Tree,
+  shards : Vec<ShardInfo>,
+  tensors : Vec<TensorInfo>,
+}
+
+struct Cursor {
+  at : i32,
+}
+
+fn bad<T>(what : Vec<u8>) -> Result<T, Vec<u8>> {
+  return Result<T, Vec<u8>>::Err(what);
+}
+
+fn short_table<T>() -> Result<T, Vec<u8>> {
+  return bad<T>(lit("the model table is cut short" as *const u8, 28));
+}
+
+fn take_u8(b : &Vec<u8>, c : &mut Cursor) -> Result<u8, Vec<u8>> {
+  if c.at + 1 > b.len() {
+    return short_table<u8>();
+  }
+  let v = b[c.at];
+  c.at = c.at + 1;
+  return Result<u8, Vec<u8>>::Ok(v);
+}
+
+fn take_u32(b : &Vec<u8>, c : &mut Cursor) -> Result<u32, Vec<u8>> {
+  if c.at + 4 > b.len() {
+    return short_table<u32>();
+  }
+  let mut v = 0u32;
+  for k in 0..4 {
+    v = v | ((b[c.at + k] as u32) << ((8 * k) as u32));
+  }
+  c.at = c.at + 4;
+  return Result<u32, Vec<u8>>::Ok(v);
+}
+
+fn take_u64(b : &Vec<u8>, c : &mut Cursor) -> Result<u64, Vec<u8>> {
+  if c.at + 8 > b.len() {
+    return short_table<u64>();
+  }
+  let mut v = 0u64;
+  for k in 0..8 {
+    v = v | ((b[c.at + k] as u64) << ((8 * k) as u64));
+  }
+  c.at = c.at + 8;
+  return Result<u64, Vec<u8>>::Ok(v);
+}
+
+// A count that the rest of the table must be able to hold: each item takes a byte at least.
+fn take_count(b : &Vec<u8>, c : &mut Cursor) -> Result<i32, Vec<u8>> {
+  let n = take_u32(b, c)?;
+  if n as i64 > (b.len() - c.at) as i64 {
+    return short_table<i32>();
+  }
+  return Result<i32, Vec<u8>>::Ok(n as i32);
+}
+
+fn take_text(b : &Vec<u8>, c : &mut Cursor) -> Result<Vec<u8>, Vec<u8>> {
+  let n = take_count(b, c)?;
+  let mut out = Vec<u8>::with_capacity(n);
+  for k in 0..n {
+    out.push(b[c.at + k]);
+  }
+  c.at = c.at + n;
+  return Result<Vec<u8>, Vec<u8>>::Ok(out);
+}
+
+fn take_tree(b : &Vec<u8>, c : &mut Cursor, depth : i32) -> Result<Tree, Vec<u8>> {
+  if depth > 64 {
+    return bad<Tree>(lit("the model table nests too deep" as *const u8, 30));
+  }
+  let tag = take_u8(b, c)?;
+  if tag == 0u8 {
+    return Result<Tree, Vec<u8>>::Ok(Tree::Null);
+  }
+  if tag == 1u8 {
+    return Result<Tree, Vec<u8>>::Ok(Tree::Bool(false));
+  }
+  if tag == 2u8 {
+    return Result<Tree, Vec<u8>>::Ok(Tree::Bool(true));
+  }
+  if tag == 3u8 {
+    let v = take_u64(b, c)?;
+    return Result<Tree, Vec<u8>>::Ok(Tree::Int(v as i64));
+  }
+  if tag == 4u8 {
+    let v = take_u64(b, c)?;
+    return Result<Tree, Vec<u8>>::Ok(Tree::Float(f64::from_bits(v)));
+  }
+  if tag == 5u8 {
+    let t = take_text(b, c)?;
+    return Result<Tree, Vec<u8>>::Ok(Tree::Text(t));
+  }
+  if tag == 6u8 {
+    let n = take_count(b, c)?;
+    let mut items = Vec<Tree>::new();
+    for _k in 0..n {
+      let item = take_tree(b, c, depth + 1)?;
+      items.push(item);
+    }
+    return Result<Tree, Vec<u8>>::Ok(Tree::List(items));
+  }
+  if tag == 7u8 {
+    let n = take_count(b, c)?;
+    let mut entries = Vec<Entry>::new();
+    for _k in 0..n {
+      let key = take_text(b, c)?;
+      let value = take_tree(b, c, depth + 1)?;
+      entries.push(Entry { key : key, value : value });
+    }
+    return Result<Tree, Vec<u8>>::Ok(Tree::Object(entries));
+  }
+  return bad<Tree>(lit("the model table has an unknown tag" as *const u8, 34));
+}
+
+// The table that read_model wrote, or what is wrong with it.
+pub fn decode_table(b : &Vec<u8>) -> Result<Table, Vec<u8>> {
+  let magic = lit("glm-vx-table 1\n" as *const u8, 15);
+  if b.len() < 15 {
+    return short_table<Table>();
+  }
+  for k in 0..15 {
+    if b[k] != magic[k] {
+      return bad<Table>(lit("not a model table" as *const u8, 17));
+    }
+  }
+  let mut c = Cursor { at : 15 };
+  let config = take_tree(b, &mut c, 0)?;
+  let shard_count = take_count(b, &mut c)?;
+  let mut shards = Vec<ShardInfo>::new();
+  for _k in 0..shard_count {
+    let name = take_text(b, &mut c)?;
+    let size = take_u64(b, &mut c)?;
+    let start = take_u64(b, &mut c)?;
+    shards.push(ShardInfo { name : name, size : size as i64, data_start : start as i64 });
+  }
+  let tensor_count = take_count(b, &mut c)?;
+  let mut tensors = Vec<TensorInfo>::new();
+  for _k in 0..tensor_count {
+    let name = take_text(b, &mut c)?;
+    let shard = take_u32(b, &mut c)?;
+    let dtype = take_u8(b, &mut c)?;
+    let rank = take_u8(b, &mut c)?;
+    let mut dims = Vec<i64>::new();
+    for _d in 0..(rank as i32) {
+      let n = take_u64(b, &mut c)?;
+      dims.push(n as i64);
+    }
+    let start = take_u64(b, &mut c)?;
+    let end = take_u64(b, &mut c)?;
+    if shard as i32 >= shard_count || shard as i64 >= 2147483647i64 {
+      return bad<Table>(lit("a tensor names a shard the table lacks" as *const u8, 38));
+    }
+    tensors.push(TensorInfo { name : name, shard : shard as i32, dtype : dtype as i32, dims : dims,
+                              start : start as i64, end : end as i64 });
+  }
+  if c.at != b.len() {
+    return bad<Table>(lit("the model table has bytes after its end" as *const u8, 39));
+  }
+  return Result<Table, Vec<u8>>::Ok(Table { config : config, shards : shards, tensors : tensors });
+}
+
+pub fn same_bytes(a : &Vec<u8>, b : &Vec<u8>) -> bool {
+  if a.len() != b.len() {
+    return false;
+  }
+  for i in 0..a.len() {
+    if a[i] != b[i] {
+      return false;
+    }
+  }
+  return true;
+}
+
+impl Table {
+  /// The index of the tensor `name`, or -1.
+  pub fn find(self : &Table, name : &Vec<u8>) -> i32 {
+    for i in 0..self.tensors.len() {
+      if same_bytes(&self.tensors[i].name, name) {
+        return i;
+      }
+    }
+    return -1;
+  }
+}
+
+fn missing(key : &Vec<u8>) -> Vec<u8> {
+  let mut what = lit("config.json lacks or mistypes " as *const u8, 30);
+  for i in 0..key.len() {
+    what.push(key[i]);
+  }
+  return what;
+}
+
+fn entry_of(tree : &Tree, key : &Vec<u8>) -> i32 {
+  match tree {
+    Tree::Object(entries) => {
+      for i in 0..entries.len() {
+        if same_bytes(&entries[i].key, key) {
+          return i;
+        }
+      }
+    }
+    _ => {}
+  }
+  return -1;
+}
+
+fn int_value(tree : &Tree) -> Result<i64, i32> {
+  match tree {
+    Tree::Int(v) => { return Result<i64, i32>::Ok(*v); }
+    _ => { return Result<i64, i32>::Err(0); }
+  }
+}
+
+fn float_value(tree : &Tree) -> Result<f64, i32> {
+  match tree {
+    Tree::Int(v) => { return Result<f64, i32>::Ok(*v as f64); }
+    Tree::Float(v) => { return Result<f64, i32>::Ok(*v); }
+    _ => { return Result<f64, i32>::Err(0); }
+  }
+}
+
+impl Table {
+  /// config.json's integer at `key`.
+  pub fn config_int(self : &Table, p : *const u8, n : i32) -> Result<i64, Vec<u8>>
+  requires valid(p, n)
+  requires initialized(p, n)
+  {
+    let key = lit(p, n);
+    let i = entry_of(&self.config, &key);
+    match &self.config {
+      Tree::Object(entries) => {
+        if i >= 0 {
+          match int_value(&entries[i].value) {
+            Result<i64, i32>::Ok(v) => { return Result<i64, Vec<u8>>::Ok(v); }
+            Result<i64, i32>::Err(_e) => {}
+          }
+        }
+      }
+      _ => {}
+    }
+    return Result<i64, Vec<u8>>::Err(missing(&key));
+  }
+
+  /// config.json's number at `key` (an integer or not).
+  pub fn config_float(self : &Table, p : *const u8, n : i32) -> Result<f64, Vec<u8>>
+  requires valid(p, n)
+  requires initialized(p, n)
+  {
+    let key = lit(p, n);
+    let i = entry_of(&self.config, &key);
+    match &self.config {
+      Tree::Object(entries) => {
+        if i >= 0 {
+          match float_value(&entries[i].value) {
+            Result<f64, i32>::Ok(v) => { return Result<f64, Vec<u8>>::Ok(v); }
+            Result<f64, i32>::Err(_e) => {}
+          }
+        }
+      }
+      _ => {}
+    }
+    return Result<f64, Vec<u8>>::Err(missing(&key));
+  }
+
+  /// rope_parameters.rope_theta, else rope_theta, else 10000 (glm_vx/model.py's order).
+  pub fn rope_theta(self : &Table) -> f64 {
+    let params = lit("rope_parameters" as *const u8, 15);
+    let theta = lit("rope_theta" as *const u8, 10);
+    let i = entry_of(&self.config, &params);
+    match &self.config {
+      Tree::Object(entries) => {
+        if i >= 0 {
+          let j = entry_of(&entries[i].value, &theta);
+          match &entries[i].value {
+            Tree::Object(inner) => {
+              if j >= 0 {
+                match float_value(&inner[j].value) {
+                  Result<f64, i32>::Ok(v) => { return v; }
+                  Result<f64, i32>::Err(_e) => {}
+                }
+              }
+            }
+            _ => {}
+          }
+        }
+        let k = entry_of(&self.config, &theta);
+        if k >= 0 {
+          match float_value(&entries[k].value) {
+            Result<f64, i32>::Ok(v) => { return v; }
+            Result<f64, i32>::Err(_e) => {}
+          }
+        }
+      }
+      _ => {}
+    }
+    return 10000.0f64;
+  }
+
+  /// config.json's integer or list of integers at `key`, as a list (eos_token_id; absent: empty).
+  pub fn config_int_list(self : &Table, p : *const u8, n : i32) -> Result<Vec<i64>, Vec<u8>>
+  requires valid(p, n)
+  requires initialized(p, n)
+  {
+    let key = lit(p, n);
+    let i = entry_of(&self.config, &key);
+    let mut out = Vec<i64>::new();
+    match &self.config {
+      Tree::Object(entries) => {
+        if i < 0 {
+          return Result<Vec<i64>, Vec<u8>>::Ok(out);
+        }
+        match &entries[i].value {
+          Tree::Int(v) => {
+            out.push(*v);
+            return Result<Vec<i64>, Vec<u8>>::Ok(out);
+          }
+          Tree::List(items) => {
+            for k in 0..items.len() {
+              match int_value(&items[k]) {
+                Result<i64, i32>::Ok(v) => { out.push(v); }
+                Result<i64, i32>::Err(_e) => { return Result<Vec<i64>, Vec<u8>>::Err(missing(&key)); }
+              }
+            }
+            return Result<Vec<i64>, Vec<u8>>::Ok(out);
+          }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+    return Result<Vec<i64>, Vec<u8>>::Err(missing(&key));
+  }
+
+  /// config.json's list of texts at `key` (indexer_types, mlp_layer_types).
+  pub fn config_texts(self : &Table, p : *const u8, n : i32) -> Result<Vec<Vec<u8>>, Vec<u8>>
+  requires valid(p, n)
+  requires initialized(p, n)
+  {
+    let key = lit(p, n);
+    let i = entry_of(&self.config, &key);
+    let mut out = Vec<Vec<u8>>::new();
+    match &self.config {
+      Tree::Object(entries) => {
+        if i >= 0 {
+          match &entries[i].value {
+            Tree::List(items) => {
+              for k in 0..items.len() {
+                match &items[k] {
+                  Tree::Text(t) => {
+                    let mut c = Vec<u8>::new();
+                    for b in 0..t.len() {
+                      c.push(t[b]);
+                    }
+                    out.push(c);
+                  }
+                  _ => { return Result<Vec<Vec<u8>>, Vec<u8>>::Err(missing(&key)); }
+                }
+              }
+              return Result<Vec<Vec<u8>>, Vec<u8>>::Ok(out);
+            }
+            _ => {}
+          }
+        }
+      }
+      _ => {}
+    }
+    return Result<Vec<Vec<u8>>, Vec<u8>>::Err(missing(&key));
+  }
+}

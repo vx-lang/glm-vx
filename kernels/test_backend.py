@@ -110,4 +110,22 @@ def test_rope_rows_are_each_positions_coefficients_bitwise():
             np.testing.assert_array_equal(cosines[row].view(np.uint32),cosine.view(np.uint32),err_msg=f'cos d={d} at {position}')
             np.testing.assert_array_equal(sines[row].view(np.uint32),sine.view(np.uint32),err_msg=f'sin d={d} at {position}')
 
+def test_rope_coefficients_are_float64_rounded_once():
+    # Each inverse frequency is float32(pow(float32 theta, exponent)), and each cosine and sine float32(cos(angle))
+    # of the float32 angle, with Python's math in float64: the table the Vx decode engine makes with correctly
+    # rounded float32 powf, cosf and sinf (host/glm_decode). GLM-5.3's rope dim 64 and theta, across its 2**20
+    # positions. (numpy's float32 power, cos and sin, used before, are not correctly rounded.)
+    import math
+    from kernels.backend import _make_rope_coefficients
+    d,theta=64,8000000.0
+    exponent=-np.arange(0,d,2,dtype=np.float32)/d
+    inverse=np.array([math.pow(float(np.float32(theta)),float(e)) for e in exponent],np.float32)
+    for position in (0,1,7,2047,2048,65535,300001,(1<<20)-1):
+        angles=np.float32(position)*inverse
+        cosine,sine=_make_rope_coefficients(d,float(position),theta)
+        want_cos=np.array([math.cos(float(a)) for a in angles],np.float32)
+        want_sin=np.array([math.sin(float(a)) for a in angles],np.float32)
+        np.testing.assert_array_equal(cosine.view(np.uint32),want_cos.view(np.uint32),err_msg=f'cos at {position}')
+        np.testing.assert_array_equal(sine.view(np.uint32),want_sin.view(np.uint32),err_msg=f'sin at {position}')
+
 if __name__=='__main__':unittest.main()

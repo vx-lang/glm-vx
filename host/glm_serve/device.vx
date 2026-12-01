@@ -1,0 +1,287 @@
+// One rank's model for the engine (#71, step 5): the GPU's (glm_decode's Engine on this rank's
+// slice) or the CPU test model (glm_serve/hash.vx), and rank 0's lockstep with the followers.
+//
+// `Resident` is gpu/tp_serve.py's Lockstep over ResidentGLM: each call is first written to every
+// follower's standard input as one line, the same lines Lockstep writes, then made here, so every
+// collective of a step has all its ranks:
+//   D <token>   device_step(token)            S   device_step() from the token the device chose
+//   F <token> 1 forward(token, logits=True)   C 0 <tokens>  prefill_chunk(tokens)
+//   W <position> rewind(position)             R   reset()      P   preload()      Q   close
+import front::bytes;
+import glm_decode::engine;
+import glm_decode::prefill;
+import glm_serve::hash;
+import proc_sys::proc;
+import std::fs;
+import std::string;
+import std::vec;
+
+/// This rank's slice of the model on its GPU, and the model folder its weights and prefill
+/// embeddings come from.
+struct GpuDevice {
+  e : Engine,
+  model : Folder,
+}
+
+enum Device {
+  Gpu(GpuDevice),
+  Hash(HashModel),
+}
+
+pub fn gpu_device(e : Engine, model : Folder) -> Device {
+  return Device::Gpu(GpuDevice { e : e, model : model });
+}
+
+pub fn hash_device(vocab : i64, cap : i64) -> Device {
+  return Device::Hash(new_hash_model(vocab, cap));
+}
+
+fn ok() -> Result<i32, Vec<u8>> {
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+impl Device {
+  pub fn reset(self : &mut Device) -> Result<i32, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => { g.e.seek(0i64); }
+      Device::Hash(m) => { m.reset(); }
+    }
+    return ok();
+  }
+
+  pub fn rewind(self : &mut Device, position : i64) -> Result<i32, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => { return g.e.rewind(position); }
+      Device::Hash(m) => { return m.rewind(position); }
+    }
+  }
+
+  /// device_step: a greedy step from `token`, or from the token the step before chose (-1).
+  pub fn step(self : &mut Device, token : i32) -> Result<i64, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => { return g.e.step(token); }
+      Device::Hash(m) => { return m.step(token); }
+    }
+  }
+
+  pub fn token_of(self : &mut Device, ticket : i64) -> Result<i32, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => { return g.e.token_of(ticket); }
+      Device::Hash(m) => { return m.token_of(ticket); }
+    }
+  }
+
+  /// The last step's logits on rank 0 (every rank calls it: under tensor parallelism it gathers the
+  /// ranks' vocabulary rows); empty on a follower.
+  pub fn logits(self : &mut Device) -> Result<Vec<f32>, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => {
+        let b = g.e.all_logits()?;
+        let n = b.len() / 4;
+        let mut out = Vec<f32>::with_capacity(n);
+        for i in 0..n {
+          let w = b[4 * i] as u32 | ((b[4 * i + 1] as u32) << 8) | ((b[4 * i + 2] as u32) << 16)
+                  | ((b[4 * i + 3] as u32) << 24);
+          out.push(f32::from_bits(w));
+        }
+        return Result<Vec<f32>, Vec<u8>>::Ok(out);
+      }
+      Device::Hash(m) => { return Result<Vec<f32>, Vec<u8>>::Ok(m.logits()); }
+    }
+  }
+
+  /// One prefill chunk: `tokens` from the current position, with no logits.
+  pub fn prefill(self : &mut Device, tokens : &Vec<i32>) -> Result<i32, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => {
+        let mut t = Vec<i64>::with_capacity(tokens.len());
+        for i in 0..tokens.len() {
+          t.push(tokens[i] as i64);
+        }
+        return prefill(&mut g.e, &g.model, &t);
+      }
+      Device::Hash(m) => { return m.prefill(tokens); }
+    }
+  }
+
+  /// Upload every weight; the bytes uploaded.
+  pub fn preload(self : &mut Device) -> Result<i64, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => { return g.e.upload(&g.model); }
+      Device::Hash(_m) => { return Result<i64, Vec<u8>>::Ok(0i64); }
+    }
+  }
+}
+
+/// Rank 0's model: its device, and the followers' standard inputs, which get each call first.
+struct Resident {
+  dev : Device,
+  followers : Vec<Pipe>,
+  // The device's position, as ResidentGLM.position.
+  position : i64,
+  // max_tokens: the device caches' length.
+  cap : i64,
+}
+
+pub fn new_resident(dev : Device, followers : Vec<Pipe>, cap : i64) -> Resident {
+  return Resident { dev : dev, followers : followers, position : 0i64, cap : cap };
+}
+
+fn dec(out : &mut Vec<u8>, v : i64) -> void {
+  let t = v.to_string().to_bytes();
+  for i in 0..t.len() {
+    out.push(t[i]);
+  }
+}
+
+impl Resident {
+  fn tell(self : &mut Resident, line : Vec<u8>) -> Result<i32, Vec<u8>> {
+    let mut l = line;
+    l.push(10u8);
+    for f in 0..self.followers.len() {
+      match self.followers[f].write_all(&l) {
+        Result<i64, i32>::Ok(_n) => {}
+        Result<i64, i32>::Err(_e) => {
+          return Result<i32, Vec<u8>>::Err(lit("a tensor-parallel follower stopped reading its commands" as *const u8, 55));
+        }
+      }
+    }
+    return ok();
+  }
+
+  pub fn reset(self : &mut Resident) -> Result<i32, Vec<u8>> {
+    self.tell(lit("R" as *const u8, 1))?;
+    self.position = 0i64;
+    return self.dev.reset();
+  }
+
+  pub fn rewind(self : &mut Resident, position : i64) -> Result<i32, Vec<u8>> {
+    let mut l = lit("W " as *const u8, 2);
+    dec(&mut l, position);
+    self.tell(l)?;
+    self.dev.rewind(position)?;
+    self.position = position;
+    return ok();
+  }
+
+  /// device_step(token), or device_step() with token -1; its ticket.
+  pub fn device_step(self : &mut Resident, token : i32) -> Result<i64, Vec<u8>> {
+    if token < 0 {
+      self.tell(lit("S" as *const u8, 1))?;
+    } else {
+      let mut l = lit("D " as *const u8, 2);
+      dec(&mut l, token as i64);
+      self.tell(l)?;
+    }
+    let ticket = self.dev.step(token)?;
+    self.position = self.position + 1i64;
+    return Result<i64, Vec<u8>>::Ok(ticket);
+  }
+
+  pub fn device_token(self : &mut Resident, ticket : i64) -> Result<i32, Vec<u8>> {
+    let t = self.dev.token_of(ticket)?;
+    if t < 0 {
+      return Result<i32, Vec<u8>>::Err(lit("nonfinite logits" as *const u8, 16));
+    }
+    return Result<i32, Vec<u8>>::Ok(t);
+  }
+
+  /// forward(token, logits=True): one step from `token`, and its logits.
+  pub fn forward(self : &mut Resident, token : i32) -> Result<Vec<f32>, Vec<u8>> {
+    let mut l = lit("F " as *const u8, 2);
+    dec(&mut l, token as i64);
+    l.push(32u8);
+    l.push(49u8);
+    self.tell(l)?;
+    let ticket = self.dev.step(token)?;
+    self.position = self.position + 1i64;
+    let _t = self.dev.token_of(ticket)?;
+    return self.dev.logits();
+  }
+
+  /// prefill_chunk(tokens): `tokens` from the current position, with no logits.
+  pub fn prefill_chunk(self : &mut Resident, tokens : &Vec<i32>) -> Result<i32, Vec<u8>> {
+    let mut l = lit("C 0" as *const u8, 3);
+    for i in 0..tokens.len() {
+      l.push(32u8);
+      dec(&mut l, tokens[i] as i64);
+    }
+    self.tell(l)?;
+    self.dev.prefill(tokens)?;
+    self.position = self.position + tokens.len() as i64;
+    return ok();
+  }
+
+  pub fn preload(self : &mut Resident) -> Result<i64, Vec<u8>> {
+    self.tell(lit("P" as *const u8, 1))?;
+    return self.dev.preload();
+  }
+
+  /// Tell the followers to stop, and close their inputs.
+  pub fn close(self : &mut Resident) -> void {
+    let _q = self.tell(lit("Q" as *const u8, 1));
+    for f in 0..self.followers.len() {
+      self.followers[f].close();
+    }
+  }
+}
+
+/// A follower's side of one command line (without its newline); Err for a line it does not know.
+pub fn obey(dev : &mut Device, line : &Vec<u8>) -> Result<bool, Vec<u8>> {
+  if line.len() == 0 {
+    return Result<bool, Vec<u8>>::Err(lit("an empty command" as *const u8, 16));
+  }
+  let mut words = Vec<i64>::new();
+  let mut i = 1;
+  while i < line.len() {
+    while i < line.len() && line[i] == 32u8 {
+      i = i + 1;
+    }
+    if i >= line.len() {
+      break;
+    }
+    let mut v = 0i64;
+    let start = i;
+    while i < line.len() && line[i] != 32u8 {
+      let c = line[i];
+      if c < 48u8 || c > 57u8 || i - start > 10 {
+        return Result<bool, Vec<u8>>::Err(lit("a command with a bad number" as *const u8, 27));
+      }
+      v = v * 10i64 + ((c - 48u8) as i64);
+      i = i + 1;
+    }
+    words.push(v);
+  }
+  let op = line[0];
+  let n = words.len();
+  if op == 68u8 && n == 1 {
+    // D <token>
+    dev.step(words[0] as i32)?;
+  } else if op == 83u8 && n == 0 {
+    // S
+    dev.step(-1)?;
+  } else if op == 70u8 && n == 2 && words[1] == 1i64 {
+    // F <token> 1: the step, then the logits' gather.
+    let ticket = dev.step(words[0] as i32)?;
+    let _t = dev.token_of(ticket)?;
+    let _l = dev.logits()?;
+  } else if op == 67u8 && n >= 1 && words[0] == 0i64 {
+    // C 0 <tokens>
+    let mut t = Vec<i32>::with_capacity(n - 1);
+    for k in 1..n {
+      t.push(words[k] as i32);
+    }
+    dev.prefill(&t)?;
+  } else if op == 87u8 && n == 1 {
+    dev.rewind(words[0])?;
+  } else if op == 82u8 && n == 0 {
+    dev.reset()?;
+  } else if op == 80u8 && n == 0 {
+    dev.preload()?;
+  } else if op == 81u8 && n == 0 {
+    return Result<bool, Vec<u8>>::Ok(false);
+  } else {
+    return Result<bool, Vec<u8>>::Err(lit("an unknown command" as *const u8, 18));
+  }
+  return Result<bool, Vec<u8>>::Ok(true);
+}

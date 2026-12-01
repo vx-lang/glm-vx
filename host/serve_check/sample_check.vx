@@ -1,0 +1,79 @@
+// host/build/sample_check CASES OUT (#71, step 5): glm_serve::sample on each case of CASES, for
+// tests/test_vx_engine.py to compare with numpy. CASES: a u32 count, then for each case a u64 seed,
+// an f64 temperature, a u32 n, n f32 logits, and a u32 draws (how many tokens to draw in a row
+// from the one generator), all little-endian. OUT: a line a case, the drawn tokens.
+import front::bytes;
+import glm_serve::sample;
+import std::fs;
+import std::string;
+import std::vec;
+
+fn u32_at(b : &Vec<u8>, at : i32) -> u32 {
+  return b[at] as u32 | ((b[at + 1] as u32) << 8u32) | ((b[at + 2] as u32) << 16u32) | ((b[at + 3] as u32) << 24u32);
+}
+
+fn u64_at(b : &Vec<u8>, at : i32) -> u64 {
+  return (u32_at(b, at) as u64) | ((u32_at(b, at + 4) as u64) << 32u64);
+}
+
+fn push_dec(out : &mut Vec<u8>, v : i64) -> void {
+  let t = v.to_string().to_bytes();
+  for i in 0..t.len() {
+    out.push(t[i]);
+  }
+}
+
+fn main(root : Root, args : Vec<String>) -> i32 {
+  if args.len() != 3 {
+    println!("usage: sample_check CASES OUT");
+    return 2;
+  }
+  let f = match File::open(&root.files, &args[1], OpenMode::Read) {
+    Result<File, FileError>::Ok(f) => { f }
+    Result<File, FileError>::Err(_e) => { println!("cannot read CASES"); return 1; }
+  };
+  let m = match f.map() {
+    Result<Mapping, FileError>::Ok(m) => { m }
+    Result<Mapping, FileError>::Err(_e) => { println!("cannot map CASES"); return 1; }
+  };
+  let mut b = Vec<u8>::with_capacity(m.len() as i32);
+  for i in 0..m.len() {
+    b.push(m.byte(i));
+  }
+  let count = u32_at(&b, 0) as i32;
+  let mut at = 4;
+  let mut out = Vec<u8>::new();
+  for _c in 0..count {
+    let seed = u64_at(&b, at);
+    let temperature = f64::from_bits(u64_at(&b, at + 8));
+    let n = u32_at(&b, at + 16) as i32;
+    at = at + 20;
+    let mut logits = Vec<f32>::with_capacity(n);
+    for i in 0..n {
+      logits.push(f32::from_bits(u32_at(&b, at + 4 * i)));
+    }
+    at = at + 4 * n;
+    let draws = u32_at(&b, at) as i32;
+    at = at + 4;
+    let mut rng = pcg64_seeded(seed);
+    for d in 0..draws {
+      if d > 0 {
+        out.push(32u8);
+      }
+      match sample(&logits, temperature, &mut rng) {
+        Result<i32, Vec<u8>>::Ok(t) => { push_dec(&mut out, t as i64); }
+        Result<i32, Vec<u8>>::Err(_m) => { push_dec(&mut out, -1i64); }
+      }
+    }
+    out.push(10u8);
+  }
+  let mut o = match File::open(&root.files, &args[2], OpenMode::Write) {
+    Result<File, FileError>::Ok(f) => { f }
+    Result<File, FileError>::Err(_e) => { println!("cannot write OUT"); return 1; }
+  };
+  match o.write(&out) {
+    Result<u64, FileError>::Ok(_n) => {}
+    Result<u64, FileError>::Err(_e) => { println!("cannot write OUT"); return 1; }
+  }
+  return 0;
+}

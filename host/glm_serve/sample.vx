@@ -1,0 +1,247 @@
+// Seeded sampling (#71, step 5): the token glm_vx/scheduler.py's Scheduler._sample picks for a request
+// with temperature > 0, with numpy:
+//
+//   rng = numpy.random.default_rng(seed)              PCG64, seeded through SeedSequence(seed)
+//   scaled = (logits.astype(float64) - float(max(logits))) / temperature
+//   probs = exp(scaled); probs /= probs.sum()          numpy's pairwise sum
+//   rng.choice(len(probs), p=probs)                   cdf = cumsum(probs); cdf /= cdf[-1];
+//                                                     searchsorted(cdf, rng.random(), 'right')
+//
+// Every step is numpy's but `exp`: this one is correctly rounded (core's libm_exp), and numpy's on a
+// CPU with AVX-512 is its own vector code, which differs in the last bit for about 5% of arguments. So
+// the probabilities can differ from numpy's in their last bits, and the token only when the uniform
+// draw falls within about 1e-16 of a boundary of the cumulative sums.
+import front::bytes;
+import std::vec;
+
+/// numpy's PCG64 bit generator: a 128-bit LCG with the XSL-RR output, as two 64-bit halves.
+struct Pcg64 {
+  hi : u64,
+  lo : u64,
+  inc_hi : u64,
+  inc_lo : u64,
+}
+
+fn mask32() -> u64 {
+  return 4294967295u64;
+}
+
+// The high 64 bits of a * b.
+fn mul_hi(a : u64, b : u64) -> u64 {
+  let m = mask32();
+  let a0 = a & m;
+  let a1 = a >> 32;
+  let b0 = b & m;
+  let b1 = b >> 32;
+  let p00 = a0 * b0;
+  let p01 = a0 * b1;
+  let p10 = a1 * b0;
+  let p11 = a1 * b1;
+  let mid = (p00 >> 32) + (p01 & m) + (p10 & m);
+  return p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
+
+impl Pcg64 {
+  // state = state * PCG_DEFAULT_MULTIPLIER_128 + inc (mod 2^128); the multiplier is
+  // 0x2360ED051FC65DA4_4385DF649FCCF645.
+  fn step(self : &mut Pcg64) -> void {
+    let m_hi = 2549297995355413924u64;
+    let m_lo = 4865540595714422341u64;
+    let lo = self.lo * m_lo;
+    let hi = mul_hi(self.lo, m_lo) + self.lo * m_hi + self.hi * m_lo;
+    let sum_lo = lo + self.inc_lo;
+    let carry = if sum_lo < lo { 1u64 } else { 0u64 };
+    self.lo = sum_lo;
+    self.hi = hi + self.inc_hi + carry;
+  }
+
+  /// numpy's PCG64.random_raw(): step, then XSL-RR.
+  pub fn next_u64(self : &mut Pcg64) -> u64 {
+    self.step();
+    let x = self.hi ^ self.lo;
+    let r = self.hi >> 58;
+    if r == 0u64 {
+      return x;
+    }
+    return (x >> r) | (x << (64u64 - r));
+  }
+
+  /// Generator.random(): the top 53 bits times 2^-53.
+  pub fn random(self : &mut Pcg64) -> f64 {
+    return ((self.next_u64() >> 11) as f64) * f64::from_bits(4368491638549381120u64);
+  }
+}
+
+// SeedSequence's hashmix, with its running constant.
+fn hashmix(value : u32, hash_const : &mut u32) -> u32 {
+  let mut v = value ^ *hash_const;
+  *hash_const = *hash_const * 2468251765u32;
+  v = v * *hash_const;
+  return v ^ (v >> 16);
+}
+
+fn mix(x : u32, y : u32) -> u32 {
+  let r = 3389127133u32 * x - 1232336661u32 * y;
+  return r ^ (r >> 16);
+}
+
+/// numpy.random.default_rng(seed)'s bit generator: SeedSequence(seed)'s pool of 4 words, its
+/// generate_state(4, uint64), and PCG64's seeding (state = words 0 and 1, increment = words 2 and 3).
+pub fn pcg64_seeded(seed : u64) -> Pcg64 {
+  // The seed as little-endian 32-bit words, at least one.
+  let mut entropy = Vec<u32>::new();
+  let mut rest = seed;
+  if rest == 0u64 {
+    entropy.push(0u32);
+  }
+  while rest > 0u64 {
+    entropy.push((rest & mask32()) as u32);
+    rest = rest >> 32;
+  }
+  let mut hash_const = 1135663077u32;
+  let mut pool = Vec<u32>::new();
+  for i in 0..4 {
+    let word = if i < entropy.len() { entropy[i] } else { 0u32 };
+    pool.push(hashmix(word, &mut hash_const));
+  }
+  for src in 0..4 {
+    for dst in 0..4 {
+      if src != dst {
+        let h = hashmix(pool[src], &mut hash_const);
+        pool[dst] = mix(pool[dst], h);
+      }
+    }
+  }
+  // A seed has at most 2 words, fewer than the pool's 4: no entropy is left to mix in.
+  let mut out_const = 2337405405u32;
+  let mut words = Vec<u64>::new();
+  for k in 0..4 {
+    let mut pair = 0u64;
+    for half in 0..2 {
+      let mut v = pool[(2 * k + half) % 4] ^ out_const;
+      out_const = out_const * 1492356589u32;
+      v = v * out_const;
+      v = v ^ (v >> 16);
+      pair = pair | ((v as u64) << (32 * half) as u64);
+    }
+    words.push(pair);
+  }
+  // pcg_setseq_128_srandom_r: inc = (initseq << 1) | 1; state = 0; step; state += initstate; step.
+  let mut g = Pcg64 {
+    hi : 0u64,
+    lo : 0u64,
+    inc_hi : (words[2] << 1) | (words[3] >> 63),
+    inc_lo : (words[3] << 1) | 1u64,
+  };
+  g.step();
+  let lo = g.lo + words[1];
+  let carry = if lo < g.lo { 1u64 } else { 0u64 };
+  g.lo = lo;
+  g.hi = g.hi + words[0] + carry;
+  g.step();
+  return g;
+}
+
+// numpy's pairwise_sum_DOUBLE: below 8, in order; up to 128, eight running sums; else halves split
+// at a multiple of 8.
+fn pairwise(a : &Vec<f64>, lo : i32, n : i32) -> f64 {
+  if n < 8 {
+    let mut res = 0.0f64;
+    for i in 0..n {
+      res = res + a[lo + i];
+    }
+    return res;
+  }
+  if n <= 128 {
+    let mut r0 = a[lo];
+    let mut r1 = a[lo + 1];
+    let mut r2 = a[lo + 2];
+    let mut r3 = a[lo + 3];
+    let mut r4 = a[lo + 4];
+    let mut r5 = a[lo + 5];
+    let mut r6 = a[lo + 6];
+    let mut r7 = a[lo + 7];
+    let end = n - n % 8;
+    let mut i = 8;
+    while i < end {
+      r0 = r0 + a[lo + i];
+      r1 = r1 + a[lo + i + 1];
+      r2 = r2 + a[lo + i + 2];
+      r3 = r3 + a[lo + i + 3];
+      r4 = r4 + a[lo + i + 4];
+      r5 = r5 + a[lo + i + 5];
+      r6 = r6 + a[lo + i + 6];
+      r7 = r7 + a[lo + i + 7];
+      i = i + 8;
+    }
+    let mut res = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7));
+    while i < n {
+      res = res + a[lo + i];
+      i = i + 1;
+    }
+    return res;
+  }
+  let mut n2 = n / 2;
+  n2 = n2 - n2 % 8;
+  return pairwise(a, lo, n2) + pairwise(a, lo + n2, n - n2);
+}
+
+/// Whether every logit is finite (scheduler.py's `np.all(np.isfinite(logits))`).
+pub fn all_finite(logits : &Vec<f32>) -> bool {
+  for i in 0..logits.len() {
+    if ((logits[i].to_bits() >> 23) & 255u32) == 255u32 {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// The token Scheduler._sample draws from `logits` at `temperature` (> 0) with `rng`, which it
+/// advances by one draw. Err for an empty or nonfinite vector, as _sample's ValueError.
+pub fn sample(logits : &Vec<f32>, temperature : f64, rng : &mut Pcg64) -> Result<i32, Vec<u8>> {
+  let n = logits.len();
+  if n == 0 || !all_finite(logits) {
+    return Result<i32, Vec<u8>>::Err(nonfinite());
+  }
+  let mut top = logits[0];
+  for i in 1..n {
+    if logits[i] > top {
+      top = logits[i];
+    }
+  }
+  let m = top as f64;
+  let mut p = Vec<f64>::with_capacity(n);
+  for i in 0..n {
+    p.push((((logits[i] as f64) - m) / temperature).exp());
+  }
+  let total = pairwise(&p, 0, n);
+  // probs /= probs.sum(), then cdf = probs.cumsum(), in place.
+  let mut running = 0.0f64;
+  for i in 0..n {
+    let q = p[i] / total;
+    running = if i == 0 { q } else { running + q };
+    p[i] = running;
+  }
+  let last = p[n - 1];
+  for i in 0..n {
+    p[i] = p[i] / last;
+  }
+  let u = rng.random();
+  // searchsorted(cdf, u, side='right'): the first index whose value is above u.
+  let mut lo = 0;
+  let mut hi = n;
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    if p[mid] <= u {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return Result<i32, Vec<u8>>::Ok(lo);
+}
+
+// scheduler.py's message.
+fn nonfinite() -> Vec<u8> {
+  return lit("nonfinite or invalid logits" as *const u8, 27);
+}

@@ -12,8 +12,11 @@ class NumpyBackend:
         x = np.asarray(x, dtype=np.float32)
         d = x.shape[-1]
         if d % 2: raise ValueError("RoPE dimension must be even")
-        angles = position * np.power(float(theta), -np.arange(0,d,2,dtype=np.float32)/d)
-        c, s = np.cos(angles), np.sin(angles)
+        # Float32 angles, with power, cos and sin correctly rounded to float32: each in float64, rounded once.
+        exponent = (-np.arange(0,d,2,dtype=np.float32)/d).astype(np.float64)
+        inverse = np.power(float(np.float32(theta)), exponent).astype(np.float32)
+        angles = (np.float32(position) * inverse).astype(np.float64)
+        c, s = np.cos(angles).astype(np.float32), np.sin(angles).astype(np.float32)
         # Official GLM interleaved input, half-split output layout.
         return np.concatenate((x[...,0::2]*c - x[...,1::2]*s,
                                x[...,1::2]*c + x[...,0::2]*s), axis=-1)
