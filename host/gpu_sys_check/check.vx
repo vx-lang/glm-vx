@@ -54,12 +54,13 @@ fn direct(stream : &Stream, scale_out : &mut DeviceMemory, x : &mut DeviceMemory
 
 
 fn usage() -> i32 {
-  say("usage: gpu_sys_check direct DIR FP8_MATVEC_CVT_TILES_PTX | lifetimes SCALE_PTX | mixed-view | fp8-gemm DIR FP8_GEMM_DIR | peer | bf16-matmul DIR" as *const u8, 144);
+  say("usage: gpu_sys_check direct DIR FP8_MATVEC_CVT_TILES_PTX [ORDINAL] | lifetimes SCALE_PTX | mixed-view | fp8-gemm DIR FP8_GEMM_DIR | peer | bf16-matmul DIR" as *const u8, 154);
   return 2;
 }
 
 // The checks, one a mode (host/check_gpu_sys.py runs each):
-// - direct: the direct calls, the PTX path and their graph;
+// - direct: the direct calls, the PTX path and their graph, on device 0 or on ORDINAL's primary
+//   context (a declared GPU's spawn must run on the GPU current on the calling thread, Vx #4424);
 // - lifetimes: a graph keeps the memory and the kernel it was captured with after they drop, and
 //   memory or a kernel of another Gpu value is refused in a capture;
 // - mixed-view: a view of another Gpu value's memory in a capture stops the program;
@@ -73,7 +74,13 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mode = args[1].to_bytes();
   let mut result = Result<i32, i32>::Err(-1);
   if same(&mode, &text("direct" as *const u8, 6)) && args.len() == 4 {
-    result = direct_check(files, &args[2], &args[3]);
+    result = direct_check(files, &args[2], &args[3], 0);
+  }
+  if same(&mode, &text("direct" as *const u8, 6)) && args.len() == 5 {
+    let ordinal = ordinal_of(&args[4]);
+    if ordinal >= 0 {
+      result = direct_check(files, &args[2], &args[3], ordinal);
+    }
   }
   if same(&mode, &text("lifetimes" as *const u8, 9)) && args.len() == 3 {
     result = lifetimes_check(files, &args[2]);
@@ -101,6 +108,23 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   }
 }
 
+// A device ordinal: decimal digits, below 1000; -1 for anything else.
+fn ordinal_of(s : &String) -> i32 {
+  let b = s.to_bytes();
+  if b.len() == 0 || b.len() > 3 {
+    return -1;
+  }
+  let mut n = 0;
+  for i in 0..b.len() {
+    let c = b[i];
+    if c < 48u8 || c > 57u8 {
+      return -1;
+    }
+    n = n * 10 + ((c - 48u8) as i32);
+  }
+  return n;
+}
+
 fn same(a : &Vec<u8>, b : &String) -> bool {
   let bytes = b.to_bytes();
   if a.len() != bytes.len() {
@@ -117,21 +141,21 @@ fn same(a : &Vec<u8>, b : &String) -> bool {
 // DIR holds scale_x.bin (f32), cvt_weight.bin (FP8 codes, rows x cols), cvt_scales.bin (f32, one a
 // 128 x 128 tile) and cvt_x.bin (f32, cols); the results go there too. PTX is
 // gpu/build/spawn/fp8_matvec_cvt_tiles.ptx.
-fn direct_check(files : &Files, dir : &String, ptx_path : &String) -> Result<i32, i32> {
-  let code = direct_run(files, dir, ptx_path);
+fn direct_check(files : &Files, dir : &String, ptx_path : &String, ordinal : i32) -> Result<i32, i32> {
+  let code = direct_run(files, dir, ptx_path, ordinal);
   if code != 0 {
     return Result<i32, i32>::Err(code);
   }
   return Result<i32, i32>::Ok(0);
 }
 
-fn direct_run(files : &Files, dir : &String, ptx_path : &String) -> i32 {
-  let gpu = match Gpu::primary(0) {
+fn direct_run(files : &Files, dir : &String, ptx_path : &String, ordinal : i32) -> i32 {
+  let gpu = match Gpu::primary(ordinal) {
     Result<Gpu, CuError>::Ok(g) => { g }
     Result<Gpu, CuError>::Err(e) => { return fail(e); }
   };
   match gpu.name() {
-    Result<String, CuError>::Ok(name) => { println!("device 0: {}", name); }
+    Result<String, CuError>::Ok(name) => { println!("device {}: {}", ordinal, name); }
     Result<String, CuError>::Err(e) => { return fail(e); }
   }
   match gpu.compute_capability() {

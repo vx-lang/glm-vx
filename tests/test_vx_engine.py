@@ -10,6 +10,7 @@ import http.client
 import json
 import math
 import os
+import re
 import signal
 import socket
 import struct
@@ -23,7 +24,7 @@ import pytest
 
 from glm_vx import link as L
 from tests.front_server import FRONT, free_port, listening
-from tests.vx_engine import (SAMPLE_CHECK, SERVE, PyLink, VxLink, python_engine, serve_args)
+from tests.vx_engine import (ROOT, SAMPLE_CHECK, SERVE, PyLink, VxLink, python_engine, serve_args)
 
 pytestmark = pytest.mark.skipif(not SERVE.exists(), reason='needs host/serve/build.sh')
 
@@ -363,3 +364,30 @@ def test_a_front_end_that_stops_is_restarted(engines):
     assert status == 200 and json.loads(data)['front_end_restarts'] == 1
     status, data = _request(port_vx, 'POST', '/v1/completions', {'prompt': [1, 2], 'max_tokens': 3})
     assert status == 200 and json.loads(data)['usage']['completion_tokens'] == 3
+
+
+def _package_of(path):
+    """The package an audit line's file is in: host/gpu_sys, host/build/decode_kernels, ..., or `Vx stdlib`."""
+    p = Path(path)
+    try:
+        parts = p.resolve().relative_to(ROOT).parts
+    except ValueError:
+        return 'Vx stdlib' if 'stdlib' in p.parts else str(p)
+    return '/'.join(parts[:3] if parts[:2] == ('host', 'build') else parts[:2])
+
+
+def test_trusted_code_is_only_in_gpu_sys_proc_sys_and_the_kernels_helpers():
+    """host/serve/build.sh's `vxc --audit`: glm_serve, glm_decode, reader and front build with --no-trusted-code, so
+    the trusted code is gpu_sys (CUDA), proc_sys (pipes and processes), the device helpers that glm_kernels pastes in
+    (host/build/decode_kernels, as glm_decode's audit) and Vx's own std."""
+    audit = SERVE.parent / 'glm-vx-serve-audit.txt'
+    if not audit.exists():
+        pytest.skip('no host/build/glm-vx-serve-audit.txt')
+    places = {}
+    for line in audit.read_text().splitlines():
+        m = re.match(r'(/[^:]+):\d+:\d+: (trusted code|an `assume` trusts)', line)
+        if m:
+            package = _package_of(m.group(1))
+            places[package] = places.get(package, 0) + 1
+    assert {'host/gpu_sys', 'host/proc_sys'} <= set(places), places
+    assert set(places) <= {'host/gpu_sys', 'host/proc_sys', 'host/build/decode_kernels', 'Vx stdlib'}, places

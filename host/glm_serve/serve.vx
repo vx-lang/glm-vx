@@ -224,6 +224,14 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
 }
 
 /// A follower: rank 0's command lines on standard input, until Q or the end of the input.
+/// Whether the command line is a follower's (`--follower`, read where options() reads flags, never in a value).
+pub fn is_follower(args : &Vec<String>) -> bool {
+  match options(args) {
+    Result<Options, Vec<u8>>::Ok(o) => { return o.follower; }
+    Result<Options, Vec<u8>>::Err(_m) => { return false; }
+  }
+}
+
 pub fn follow(stdin : Stdin, files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let o = match options(args) {
     Result<Options, Vec<u8>>::Ok(o) => { o }

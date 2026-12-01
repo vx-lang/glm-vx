@@ -14,7 +14,8 @@ GPU part, one mode of the program each (`--modes`, all by default):
 - direct: scale and fp8_matvec_cvt_tiles by direct calls, the PTX path and a graph of the three,
   against gpu/spawn/launch.py (SpawnKernel), gpu/spawn/vx_launch.py (VxKernel), NumPy and the
   `_ref` build; the graph holds 3 nodes, so Vx's runtime launched both direct calls on the
-  gpu_sys stream;
+  gpu_sys stream; `--device N` runs it on device N's primary context (Vx #4424: Vx up to 8b955de6e
+  launches a direct call on device 0 whatever the calling thread's GPU, so N > 0 fails there);
 - lifetimes: memory dropped after a capture stays allocated while the graph lives, the replay
   works, and the graph's drop frees it; a graph of a PTX launch replays after its Kernel drops;
   another Gpu value's memory and kernel are refused in a capture;
@@ -230,7 +231,8 @@ def check_direct(args, failures, report):
     x, codes, scales, cx = inputs(np.random.default_rng(71))
     for name, array in (('scale_x', x), ('cvt_weight', codes), ('cvt_scales', scales), ('cvt_x', cx)):
         (args.work / f'{name}.bin').write_bytes(array.tobytes())
-    code, out = run_mode(args, 'direct', args.work, args.spawn / 'fp8_matvec_cvt_tiles.ptx')
+    extra = (args.device,) if args.device else ()  # the Python results stay on device 0: the same bits on any H200
+    code, out = run_mode(args, 'direct', args.work, args.spawn / 'fp8_matvec_cvt_tiles.ptx', *extra)
     if code:
         failures.append(f'direct: gpu_sys_check exited {code}')
         return
@@ -436,6 +438,9 @@ def main():
     parser.add_argument('--work', type=Path, required=True, help='a folder for the inputs and results')
     parser.add_argument('--modes', default=','.join(MODES), help=f'comma-separated, of {", ".join(MODES)}')
     parser.add_argument('--static-only', action='store_true', help='only the checks that need no GPU')
+    parser.add_argument('--device', type=int, default=0,
+                        help="direct mode on this device's primary context (Vx #4424: a direct call runs on the "
+                             "calling thread's GPU)")
     args = parser.parse_args()
     failures = static_checks(args.spawn, args.binary) + fp8_static_checks(args.fp8_gemm)
     print(f'static: {"ok" if not failures else "FAILED"}')

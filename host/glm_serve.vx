@@ -11,15 +11,7 @@ import std::string;
 import std::vec;
 
 fn main(root : Root, args : Vec<String>) -> i32 {
-  let mut follower = false;
-  for i in 1..args.len() {
-    let a = args[i].to_bytes();
-    if a.len() == 10 && a[0] == 45u8 && a[2] == 102u8 && a[9] == 114u8 {
-      // --follower
-      follower = true;
-    }
-  }
-  if follower {
+  if is_follower(&args) {
     return follow(root.stdin, &root.files, &root.network, &args);
   }
   return serve(&root.processes, &root.files, &root.network, root.stdin, root.stdout, &args[0], &args);
