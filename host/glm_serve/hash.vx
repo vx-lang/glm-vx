@@ -1,0 +1,147 @@
+// The engine's CPU test model (#71, step 5): `glm-vx-serve --test-model VOCAB` serves it in place of
+// the GPUs, so the scheduler, the link, the followers' commands and the front end's restarts run
+// on a machine with no GPU. tests/vx_engine.py's HashResident is the same model in Python, behind
+// ResidentGLM's interface, for the Python engine those tests compare with. Its tokens mean nothing.
+//
+// With mix64 SplitMix64's finalizer and K = 0x9E3779B97F4A7C15, all in wrapping u64:
+//   h[0] = 0;  feeding token t at position p:  h[p + 1] = mix64(h[p] + (t + 1) * K + (p + 1))
+//   the logits after it:  logit[v] = f32(mix64(h[p + 1] ^ (v * K)) >> 40) * 2^-21 - 4   (exact in f32)
+//   a step's token: the first largest logit (numpy.argmax).
+import front::bytes;
+import std::vec;
+
+fn golden() -> u64 {
+  return 11400714819323198485u64;
+}
+
+pub fn mix64(x : u64) -> u64 {
+  let mut z = x;
+  z = (z ^ (z >> 30)) * 13787848793156543929u64;
+  z = (z ^ (z >> 27)) * 10723151780598845931u64;
+  return z ^ (z >> 31);
+}
+
+struct HashModel {
+  vocab : i64,
+  cap : i64,
+  // h[p]: the state after the tokens before position p.
+  h : Vec<u64>,
+  position : i64,
+  // The position after the last step, while its token is the next step's input (-1 otherwise).
+  device_position : i64,
+  // The token the last step chose: the device state a step with no token starts from.
+  chosen : i32,
+  tickets : i64,
+  slots : Vec<i32>,
+}
+
+pub fn new_hash_model(vocab : i64, cap : i64) -> HashModel {
+  let mut h = Vec<u64>::with_capacity((cap + 1i64) as i32);
+  for _p in 0..(cap + 1i64) {
+    h.push(0u64);
+  }
+  let mut slots = Vec<i32>::new();
+  for _s in 0..4 {
+    slots.push(-1);
+  }
+  return HashModel { vocab : vocab, cap : cap, h : h, position : 0i64, device_position : -1i64, chosen : -1,
+                     tickets : 0i64, slots : slots };
+}
+
+fn fail<T>(p : *const u8, n : i32) -> Result<T, Vec<u8>>
+requires valid(p, n)
+requires initialized(p, n)
+{
+  return Result<T, Vec<u8>>::Err(lit(p, n));
+}
+
+impl HashModel {
+  fn feed(self : &mut HashModel, token : i32) -> void {
+    let p = self.position;
+    let t = token as u64;
+    self.h[(p + 1i64) as i32] = mix64(self.h[p as i32] + (t + 1u64) * golden() + (p as u64 + 1u64));
+    self.position = p + 1i64;
+  }
+
+  /// The logits after the last token fed.
+  pub fn logits(self : &HashModel) -> Vec<f32> {
+    let state = self.h[self.position as i32];
+    let scale = f32::from_bits(889192448u32);  // 2^-21
+    let mut out = Vec<f32>::with_capacity(self.vocab as i32);
+    for v in 0..self.vocab {
+      let bits = mix64(state ^ ((v as u64) * golden())) >> 40;
+      out.push((bits as f32) * scale - 4.0f32);
+    }
+    return out;
+  }
+
+  fn argmax(self : &HashModel) -> i32 {
+    let l = self.logits();
+    let mut best = 0;
+    for v in 1..l.len() {
+      if l[v] > l[best] {
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  pub fn reset(self : &mut HashModel) -> void {
+    self.position = 0i64;
+    self.device_position = -1i64;
+  }
+
+  pub fn rewind(self : &mut HashModel, position : i64) -> Result<i32, Vec<u8>> {
+    if position < 0i64 || position > self.position {
+      return fail<i32>("cannot rewind past the position" as *const u8, 31);
+    }
+    self.position = position;
+    self.device_position = -1i64;
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// A greedy step from `token`, or from the token the last step chose (-1); a ticket for token_of.
+  pub fn step(self : &mut HashModel, token : i32) -> Result<i64, Vec<u8>> {
+    if self.position >= self.cap {
+      return fail<i64>("the sequence exceeds max_tokens" as *const u8, 31);
+    }
+    let mut input = token;
+    if token < 0 {
+      if self.device_position != self.position {
+        return fail<i64>("a step without a token must follow a step" as *const u8, 41);
+      }
+      input = self.chosen;
+    } else if token as i64 >= self.vocab {
+      return fail<i64>("a token past the vocabulary" as *const u8, 27);
+    }
+    self.feed(input);
+    self.chosen = self.argmax();
+    self.device_position = self.position;
+    let number = self.tickets;
+    self.tickets = number + 1i64;
+    self.slots[(number % 4i64) as i32] = self.chosen;
+    return Result<i64, Vec<u8>>::Ok(number);
+  }
+
+  pub fn token_of(self : &HashModel, number : i64) -> Result<i32, Vec<u8>> {
+    if number < self.tickets - 4i64 || number >= self.tickets {
+      return fail<i32>("a ticket that is no longer held" as *const u8, 31);
+    }
+    return Result<i32, Vec<u8>>::Ok(self.slots[(number % 4i64) as i32]);
+  }
+
+  /// Feed `tokens` with no logits (a prefill chunk).
+  pub fn prefill(self : &mut HashModel, tokens : &Vec<i32>) -> Result<i32, Vec<u8>> {
+    if self.position + tokens.len() as i64 > self.cap {
+      return fail<i32>("the sequence exceeds max_tokens" as *const u8, 31);
+    }
+    for i in 0..tokens.len() {
+      if tokens[i] < 0 || tokens[i] as i64 >= self.vocab {
+        return fail<i32>("a token past the vocabulary" as *const u8, 27);
+      }
+      self.feed(tokens[i]);
+    }
+    self.device_position = -1i64;
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+}

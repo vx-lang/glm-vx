@@ -1,0 +1,560 @@
+// The engine's scheduler (#71, step 5): glm_vx/scheduler.py's Scheduler as server.py runs it for
+// --backend vx-gpu-resident (one sequence at a time, FIFO waiting, no prefix cache, no batched
+// prefill), over gpu/resident.py's ResidentSequenceModel (a greedy request's tokens chosen on the
+// device one step ahead; a sampled one's logits drawn from on the host, glm_serve/sample.vx).
+//
+// The same requests admitted, refused and ended, with the same messages, the same model calls in
+// the same order (so the followers get Lockstep's lines), and the same tokens. Its frames go to
+// the front end's writer (glm_serve/serve.vx), which counts what it has written: a request whose
+// frames the front end has not read reaches the bound of the Python engine (its link's queue of
+// 1024 frames and the request's own queue of max_pending_events) and ends with `backpressure`.
+import core::sync::atomic;
+import core::time;
+import front::bytes;
+import glm_serve::device;
+import glm_serve::link;
+import glm_serve::sample;
+import std::rand;
+import std::sync::arc;
+import std::sync::channel;
+import std::time;
+import std::vec;
+
+/// server.py's limits for the resident backend.
+struct Limits {
+  // Unread frames a request may have before it ends with `backpressure` (link.py's 1024 queued
+  // frames plus scheduler.py's event queue, at most max_pending_events).
+  max_pending_events : i64,
+  max_waiting : i64,
+  token_budget : i64,
+  // config max_position_embeddings, clamped to max_context (ResidentSequenceModel).
+  context : i64,
+  prefill_chunk : i64,
+  // ResidentGLM's prefill_rows: a prefill_chunk call takes at most this many tokens.
+  prefill_rows : i64,
+  vocab : i64,
+  eos : Vec<i64>,
+}
+
+struct Request {
+  rid : u64,
+  // The front end it came from (serve.vx counts them).
+  gen : i64,
+  tokens : Vec<i32>,
+  max_tokens : i64,
+  temperature : f64,
+  ignore_eos : bool,
+  rng : Pcg64,
+  name : Vec<u8>,
+  created : Instant,
+  admitted : bool,
+  admitted_at : Instant,
+  // scheduler.py's req.cache: the model holds its sequence.
+  started : bool,
+  cursor : i64,
+  generated : i64,
+  next_token : i32,
+  reservation : i64,
+  max_events : i64,
+  cancelled : bool,
+  prefill_seconds : f64,
+  decode_seconds : f64,
+  prefix_seconds : f64,
+  // The writer's numbers of its frames sent and maybe not yet written.
+  frames : Vec<i64>,
+}
+
+/// The current front end's writer: frames go out in order, and `written` counts those written.
+struct Out {
+  tx : Sender<Vec<u8>>,
+  gen : i64,
+  sent : i64,
+  written : Arc<AtomicI64>,
+}
+
+pub fn new_out(tx : Sender<Vec<u8>>, gen : i64, written : Arc<AtomicI64>) -> Out {
+  return Out { tx : tx, gen : gen, sent : 0i64, written : written };
+}
+
+impl Out {
+  /// Send a frame of a request from front end `gen`; its number, or -1 when that front end is gone.
+  pub fn send(self : &mut Out, gen : i64, frame : Vec<u8>) -> i64 {
+    if gen != self.gen {
+      return -1i64;
+    }
+    let n = self.sent;
+    match self.tx.send(frame) {
+      Result<void, SendError<Vec<u8>>>::Ok(_u) => { self.sent = n + 1i64; return n; }
+      Result<void, SendError<Vec<u8>>>::Err(_e) => { return -1i64; }
+    }
+  }
+
+  pub fn written(self : &Out) -> i64 {
+    return self.written.get().load(AtomicOrdering::Acquire);
+  }
+}
+
+struct Scheduler {
+  lim : Limits,
+  // The admitted request (max_sequences is 1), then the ones waiting for it, in order.
+  active : Vec<Request>,
+  waiting : Vec<Request>,
+  reserved : i64,
+  res : Resident,
+  // ResidentSequenceModel._ahead: the token a step launched ahead starts from, and its ticket.
+  has_ahead : bool,
+  ahead_token : i32,
+  ahead_ticket : i64,
+  names : Rng,
+}
+
+pub fn new_scheduler(lim : Limits, res : Resident) -> Scheduler {
+  let seed = (Instant::now().as_nanos_i64() as u64) ^ unix_timestamp().to_bits();
+  return Scheduler { lim : lim, active : Vec<Request>::new(), waiting : Vec<Request>::new(), reserved : 0i64,
+                     res : res, has_ahead : false, ahead_token : -1, ahead_ticket : -1i64,
+                     names : Rng::seeded(seed) };
+}
+
+fn seconds(d : Duration) -> f64 {
+  return (d.as_secs() as f64) + (d.subsec_nanos() as f64) * 0.000000001f64;
+}
+
+fn since(t : &Instant) -> f64 {
+  return seconds(t.elapsed());
+}
+
+// The element `i` of `v`, out of it; the rest keep their order.
+fn take_at(v : &mut Vec<Request>, i : i32) -> Request {
+  let mut after = Vec<Request>::new();
+  while v.len() > i + 1 {
+    match v.pop() {
+      Option<Request>::Some(r) => { after.push(r); }
+      Option<Request>::None => {}
+    }
+  }
+  let mut taken = match v.pop() {
+    Option<Request>::Some(r) => { r }
+    Option<Request>::None => { panic("take_at past the end"); }
+  };
+  while after.len() > 0 {
+    match after.pop() {
+      Option<Request>::Some(r) => { v.push(r); }
+      Option<Request>::None => {}
+    }
+  }
+  return taken;
+}
+
+fn finite(x : f64) -> bool {
+  return ((x.to_bits() >> 52) & 2047u64) != 2047u64;
+}
+
+impl Scheduler {
+  /// Requests of front end `gen` with id `rid`, admitted or waiting.
+  pub fn holds(self : &Scheduler, gen : i64, rid : u64) -> bool {
+    for i in 0..self.active.len() {
+      if self.active[i].gen == gen && self.active[i].rid == rid {
+        return true;
+      }
+    }
+    for i in 0..self.waiting.len() {
+      if self.waiting[i].gen == gen && self.waiting[i].rid == rid {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  pub fn busy(self : &Scheduler) -> bool {
+    return self.active.len() > 0;
+  }
+
+  fn fits(self : &Scheduler, amount : i64) -> bool {
+    return self.active.len() == 0 && self.reserved + amount <= self.lim.token_budget;
+  }
+
+  fn name(self : &mut Scheduler) -> Vec<u8> {
+    let mut n = lit("cmpl-" as *const u8, 5);
+    for _k in 0..32 {
+      let d = (self.names.next_u64() >> 60) as u8;
+      n.push(if d < 10u8 { 48u8 + d } else { 87u8 + d });
+    }
+    return n;
+  }
+
+  /// A SUBMIT of front end `gen`: refused with ERROR (busy or invalid) or ACCEPTED, as
+  /// EngineLink._submit and Scheduler.submit.
+  pub fn submit(self : &mut Scheduler, out : &mut Out, gen : i64, s : Submission) -> void {
+    let rid = s.rid;
+    if s.text {
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("text needs --tokenizer; tiny demo accepts token IDs" as *const u8, 51)));
+      return;
+    }
+    let mut valid = s.tokens.len() > 0;
+    for i in 0..s.tokens.len() {
+      if s.tokens[i] < 0i64 || s.tokens[i] >= self.lim.vocab {
+        valid = false;
+      }
+    }
+    if !valid {
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("prompt must be a nonempty array of valid token IDs" as *const u8, 50)));
+      return;
+    }
+    if s.max_tokens < 1i64 {
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("max_tokens must be a positive integer" as *const u8, 37)));
+      return;
+    }
+    if !finite(s.temperature) || s.temperature < 0.0f64 {
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("temperature must be finite and nonnegative" as *const u8, 42)));
+      return;
+    }
+    let amount = s.tokens.len() as i64 + s.max_tokens;
+    if amount > self.lim.context {
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("request exceeds context limit" as *const u8, 29)));
+      return;
+    }
+    let wait = self.waiting.len() > 0 || !self.fits(amount);
+    if wait && (amount > self.lim.token_budget || self.waiting.len() as i64 >= self.lim.max_waiting) {
+      let _n = out.send(gen, error_frame(rid, 1u8, &lit("admission capacity exhausted" as *const u8, 28)));
+      return;
+    }
+    let mut tokens = Vec<i32>::with_capacity(s.tokens.len());
+    for i in 0..s.tokens.len() {
+      tokens.push(s.tokens[i] as i32);
+    }
+    let events = if s.max_tokens + 2i64 < self.lim.max_pending_events { s.max_tokens + 2i64 } else { self.lim.max_pending_events };
+    let now = Instant::now();
+    let mut req = Request {
+      rid : rid, gen : gen, tokens : tokens, max_tokens : s.max_tokens, temperature : s.temperature,
+      ignore_eos : s.ignore_eos, rng : pcg64_seeded(s.seed), name : self.name(), created : now, admitted : false,
+      admitted_at : now, started : false, cursor : 0i64, generated : 0i64, next_token : -1, reservation : amount,
+      max_events : events, cancelled : false, prefill_seconds : 0.0f64, decode_seconds : 0.0f64,
+      prefix_seconds : 0.0f64, frames : Vec<i64>::new(),
+    };
+    let created = unix_timestamp() as u64;
+    let accepted = accepted_frame(rid, created, &req.name);
+    if wait {
+      let _n = out.send(gen, accepted);
+      self.waiting.push(req);
+      return;
+    }
+    self.admit(&mut req);
+    let _n = out.send(gen, accepted);
+    self.active.push(req);
+  }
+
+  fn admit(self : &mut Scheduler, req : &mut Request) -> void {
+    req.admitted = true;
+    req.admitted_at = Instant::now();
+    self.reserved = self.reserved + req.reservation;
+  }
+
+  // FIFO: the head of the queue first, and a large head is not overtaken.
+  fn promote(self : &mut Scheduler) -> void {
+    while self.waiting.len() > 0 {
+      let amount = self.waiting[0].reservation;
+      if !self.fits(amount) {
+        return;
+      }
+      let mut req = take_at(&mut self.waiting, 0);
+      self.admit(&mut req);
+      self.active.push(req);
+    }
+  }
+
+  fn unused(self : &Scheduler) -> void {
+  }
+}
+
+fn send_done(req : &Request, reason : u8, out : &mut Out) -> void {
+  let mut t = Vec<f64>::new();
+  t.push(req.prefill_seconds);
+  t.push(req.decode_seconds);
+  t.push(req.prefix_seconds);
+  t.push(if req.admitted { seconds(req.admitted_at.duration_since(&req.created)) } else { since(&req.created) });
+  let _n = out.send(req.gen, done_frame(req.rid, reason, req.tokens.len() as i64, req.generated, 0i64, &t));
+}
+impl Scheduler {
+
+  // _finish of the active request: reason 1 length, 2 stop, 3 cancelled; 0 an error, with `error`
+  // (ERROR code 3, as link.py's pump sends for `error` and `backpressure`).
+  fn finish(self : &mut Scheduler, out : &mut Out, reason : u8, error : Vec<u8>) -> void {
+    let req = take_at(&mut self.active, 0);
+    self.reserved = self.reserved - req.reservation;
+    self.promote();
+    if reason == 0u8 {
+      let _n = out.send(req.gen, error_frame(req.rid, 3u8, &error));
+    } else {
+      send_done(&req, reason, out);
+    }
+  }
+
+  /// CANCEL of front end `gen`'s request `rid` (Scheduler.cancel): a waiting request ends at once,
+  /// the active one at its next model boundary. An id not in use is ignored.
+  pub fn cancel(self : &mut Scheduler, out : &mut Out, gen : i64, rid : u64) -> void {
+    for i in 0..self.active.len() {
+      let hit = self.active[i].gen == gen && self.active[i].rid == rid;
+      if hit {
+        self.active[i].cancelled = true;
+      }
+    }
+    let mut i = 0;
+    while i < self.waiting.len() {
+      let hit = self.waiting[i].gen == gen && self.waiting[i].rid == rid;
+      if hit {
+        let req = take_at(&mut self.waiting, i);
+        send_done(&req, 3u8, out);
+        self.promote();
+      } else {
+        i = i + 1;
+      }
+    }
+  }
+
+  /// Every request of front end `gen`, cancelled: that front end has stopped.
+  pub fn cancel_all(self : &mut Scheduler, out : &mut Out, gen : i64) -> void {
+    let mut ids = Vec<u64>::new();
+    for i in 0..self.active.len() {
+      if self.active[i].gen == gen {
+        ids.push(self.active[i].rid);
+      }
+    }
+    for i in 0..self.waiting.len() {
+      if self.waiting[i].gen == gen {
+        ids.push(self.waiting[i].rid);
+      }
+    }
+    for i in 0..ids.len() {
+      self.cancel(out, gen, ids[i]);
+    }
+  }
+
+  /// scheduler.py's status(), as server.py's /health holds it after its own fields.
+  pub fn status_fields(self : &Scheduler, out : &mut Vec<u8>) -> void {
+    append(out, &lit("\"active_requests\": " as *const u8, 19));
+    dec(out, self.active.len() as i64);
+    append(out, &lit(", \"waiting_requests\": " as *const u8, 22));
+    dec(out, self.waiting.len() as i64);
+    append(out, &lit(", \"reserved_tokens\": " as *const u8, 21));
+    dec(out, self.reserved);
+    append(out, &lit(", \"max_sequences\": 1, \"token_budget\": " as *const u8, 38));
+    dec(out, self.lim.token_budget);
+    append(out, &lit(", \"max_pending_events\": " as *const u8, 24));
+    dec(out, self.lim.max_pending_events);
+    append(out, &lit(", \"batched_prefill\": false, \"prefix_cache\": {\"budget_bytes\": 0, \"retained_bytes\": 0, \"entries\": 0, \"hits\": 0, \"misses\": 0, \"evictions\": 0, \"rejected\": 0}" as *const u8, 153));
+  }
+
+  // --- ResidentSequenceModel -----------------------------------------------------------------
+
+  fn new_cache(self : &mut Scheduler) -> Result<i32, Vec<u8>> {
+    self.has_ahead = false;
+    return self.res.reset();
+  }
+
+  // Rewind the step launched ahead, before a step that does not start from its token.
+  fn settle(self : &mut Scheduler) -> Result<i32, Vec<u8>> {
+    if self.has_ahead {
+      self.has_ahead = false;
+      let p = self.res.position - 1i64;
+      self.res.rewind(p)?;
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  fn prefill_tokens(self : &mut Scheduler, from : i64, to : i64) -> Result<i32, Vec<u8>> {
+    self.settle()?;
+    let rows = self.lim.prefill_rows;
+    let mut start = from;
+    while start < to {
+      let end = if start + rows < to { start + rows } else { to };
+      let mut chunk = Vec<i32>::with_capacity((end - start) as i32);
+      for k in start..end {
+        chunk.push(self.active[0].tokens[k as i32]);
+      }
+      self.res.prefill_chunk(&chunk)?;
+      start = end;
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  fn forward_greedy(self : &mut Scheduler, token : i32, last : bool) -> Result<i32, Vec<u8>> {
+    let had = self.has_ahead;
+    self.has_ahead = false;
+    let mut ticket = self.ahead_ticket;
+    if had && self.ahead_token != token {
+      let p = self.res.position - 1i64;
+      self.res.rewind(p)?;
+    }
+    if !had || self.ahead_token != token {
+      ticket = self.res.device_step(token)?;
+    }
+    let mut following = -1i64;
+    if !last && self.res.position < self.lim.context {
+      following = self.res.device_step(-1)?;
+    }
+    match self.res.device_token(ticket) {
+      Result<i32, Vec<u8>>::Ok(t) => {
+        if following >= 0i64 {
+          self.has_ahead = true;
+          self.ahead_token = t;
+          self.ahead_ticket = following;
+        }
+        return Result<i32, Vec<u8>>::Ok(t);
+      }
+      Result<i32, Vec<u8>>::Err(m) => {
+        if following >= 0i64 {
+          let p = self.res.position - 1i64;
+          let _r = self.res.rewind(p);
+        }
+        return Result<i32, Vec<u8>>::Err(m);
+      }
+    }
+  }
+
+  // Scheduler._forward then _sample: the next token after `token`.
+  fn next(self : &mut Scheduler, token : i32) -> Result<i32, Vec<u8>> {
+    let greedy = self.active[0].temperature == 0.0f64;
+    if greedy {
+      let cursor = self.active[0].cursor;
+      let n = self.active[0].tokens.len() as i64;
+      let generated = self.active[0].generated;
+      let max_tokens = self.active[0].max_tokens;
+      let last = cursor < n - 1i64 || generated + 1i64 >= max_tokens;
+      return self.forward_greedy(token, last);
+    }
+    self.settle()?;
+    let logits = self.res.forward(token)?;
+    let t = self.active[0].temperature;
+    return sample(&logits, t, &mut self.active[0].rng);
+  }
+
+  // Frames of the active request not yet written.
+  fn unread(self : &mut Scheduler, out : &Out) -> i64 {
+    let w = out.written();
+    if self.active[0].gen != out.gen {
+      return 0i64;
+    }
+    let mut keep = Vec<i64>::new();
+    for i in 0..self.active[0].frames.len() {
+      let f = self.active[0].frames[i];
+      if f >= w {
+        keep.push(f);
+      }
+    }
+    let n = keep.len() as i64;
+    self.active[0].frames = keep;
+    return n;
+  }
+
+  /// One turn of the active request (Scheduler._run's reap, then _step): a prefill chunk, or one
+  /// token. Nothing without an active request.
+  pub fn turn(self : &mut Scheduler, out : &mut Out) -> void {
+    if self.active.len() == 0 {
+      return;
+    }
+    match self.step(out) {
+      Result<i32, Vec<u8>>::Ok(_z) => {}
+      Result<i32, Vec<u8>>::Err(m) => { self.finish(out, 0u8, m); }
+    }
+  }
+
+  fn step(self : &mut Scheduler, out : &mut Out) -> Result<i32, Vec<u8>> {
+    let cancelled = self.active[0].cancelled;
+    if cancelled {
+      self.finish(out, 3u8, Vec<u8>::new());
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    let bound = 1024i64 + self.active[0].max_events - 1i64;
+    if self.unread(out) >= bound {
+      self.finish(out, 0u8, lit("client output queue is full" as *const u8, 27));
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    let started = self.active[0].started;
+    if !started {
+      self.active[0].started = true;
+      self.new_cache()?;
+    }
+    let n = self.active[0].tokens.len() as i64;
+    let mut token = -1;
+    let cursor = self.active[0].cursor;
+    if cursor < n {
+      let chunk = self.lim.prefill_chunk;
+      let end = if cursor + chunk < n { cursor + chunk } else { n };
+      let bulk = if end < n - 1i64 { end } else { n - 1i64 };
+      if bulk > cursor {
+        let t0 = Instant::now();
+        self.prefill_tokens(cursor, bulk)?;
+        let dt = since(&t0);
+        self.active[0].prefill_seconds = self.active[0].prefill_seconds + dt;
+        self.active[0].cursor = bulk;
+      }
+      let mut at = self.active[0].cursor;
+      while at < end {
+        let stop = self.active[0].cancelled;
+        if stop {
+          self.finish(out, 3u8, Vec<u8>::new());
+          return Result<i32, Vec<u8>>::Ok(0);
+        }
+        let t0 = Instant::now();
+        let given = self.active[0].tokens[at as i32];
+        token = self.next(given)?;
+        let dt = since(&t0);
+        self.active[0].prefill_seconds = self.active[0].prefill_seconds + dt;
+        at = at + 1i64;
+        self.active[0].cursor = at;
+      }
+      if at < n {
+        return Result<i32, Vec<u8>>::Ok(0);
+      }
+      let stop = self.active[0].cancelled;
+      if stop {
+        self.finish(out, 3u8, Vec<u8>::new());
+        return Result<i32, Vec<u8>>::Ok(0);
+      }
+    } else {
+      let t0 = Instant::now();
+      let given = self.active[0].next_token;
+      token = self.next(given)?;
+      let dt = since(&t0);
+      self.active[0].decode_seconds = self.active[0].decode_seconds + dt;
+    }
+    let stop = self.active[0].cancelled;
+    if stop {
+      self.finish(out, 3u8, Vec<u8>::new());
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    let generated = self.active[0].generated + 1i64;
+    self.active[0].generated = generated;
+    self.active[0].next_token = token;
+    let gen = self.active[0].gen;
+    let rid = self.active[0].rid;
+    let k = out.send(gen, token_frame(rid, token));
+    if k >= 0i64 {
+      self.active[0].frames.push(k);
+    }
+    let mut eos = false;
+    let ignore = self.active[0].ignore_eos;
+    if !ignore {
+      for e in 0..self.lim.eos.len() {
+        if self.lim.eos[e] == token as i64 {
+          eos = true;
+        }
+      }
+    }
+    let max_tokens = self.active[0].max_tokens;
+    if eos {
+      self.finish(out, 2u8, Vec<u8>::new());
+    } else if generated >= max_tokens {
+      self.finish(out, 1u8, Vec<u8>::new());
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  pub fn close(self : &mut Scheduler) -> void {
+    self.res.close();
+  }
+
+  pub fn preload(self : &mut Scheduler) -> Result<i64, Vec<u8>> {
+    return self.res.preload();
+  }
+}

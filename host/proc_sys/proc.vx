@@ -1,0 +1,328 @@
+// proc_sys (#71, step 5): the POSIX calls the engine needs to start the front end and the followers
+// with pipes, which Vx's std lacks: std::process runs a program and waits for it, with this program's
+// standard input and output. Trusted code, as gpu_sys is: every `extern` here is listed by
+// `vxc --audit`, and the packages that use it get only the safe wrappers below.
+//
+// - `start` needs the program's `&Processes`, as std::process does: a program that starts another
+//   gives it every right in practice.
+// - A `Pipe` is one end of a pipe this program made, closed when the value drops. Its reads and
+//   writes block the task's OS thread.
+// - `ignore_broken_pipes` blocks SIGPIPE in the calling thread and the threads it starts after, so a
+//   write to a pipe whose reader has gone gives an error, not the end of the program.
+import core::ptr;
+import std::process;
+import std::string;
+import std::vec;
+
+extern "C" {
+  fn pipe2(fds : *mut i32, flags : i32) -> i32;
+  fn posix_spawn_file_actions_init(actions : *mut u64) -> i32;
+  fn posix_spawn_file_actions_adddup2(actions : *mut u64, fd : i32, new_fd : i32) -> i32;
+  fn posix_spawn_file_actions_destroy(actions : *mut u64) -> i32;
+  fn posix_spawnp(pid : *mut i32, file : *const i8, actions : *const u64, attributes : *const u64,
+                  argv : *mut *mut i8, envp : *mut *mut i8) -> i32;
+  fn waitpid(pid : i32, status : *mut i32, options : i32) -> i32;
+  fn kill(pid : i32, signal : i32) -> i32;
+  fn read(fd : i32, buffer : *mut u8, count : u64) -> i64;
+  fn write(fd : i32, buffer : *const u8, count : u64) -> i64;
+  fn close(fd : i32) -> i32;
+  fn _exit(code : i32) -> void;
+  fn __errno_location() -> *mut i32;
+  fn sigemptyset(set : *mut u64) -> i32;
+  fn sigaddset(set : *mut u64, signal : i32) -> i32;
+  fn pthread_sigmask(how : i32, set : *const u64, old : *mut u64) -> i32;
+  // `environ`, the address of the program's environment (char ***): dlsym(RTLD_DEFAULT, "environ").
+  fn dlsym(handle : *mut i8, name : *const i8) -> *mut *mut *mut i8;
+  fn setenv(name : *const i8, value : *const i8, overwrite : i32) -> i32;
+}
+
+// The `n` bytes of the literal `p` (front::bytes's `lit`).
+fn text(p : *const u8, n : i32) -> Vec<u8>
+requires valid(p, n)
+requires initialized(p, n)
+{
+  match String::from_bytes(p, n) {
+    Result<String, Utf8Error>::Ok(s) => { return s.to_bytes(); }
+    Result<String, Utf8Error>::Err(_e) => { return Vec<u8>::new(); }
+  }
+}
+
+fn errno() -> i32 {
+  return unsafe { *__errno_location() };
+}
+
+// EINTR: a call that a signal handler interrupted, to be made again.
+fn interrupted() -> i32 {
+  return 4;
+}
+
+/// One end of a pipe, closed when the value drops. `fd` -1: no pipe.
+struct Pipe {
+  fd : i32,
+}
+
+impl Pipe {
+  /// No pipe: reads give 0 (the end) and writes an error.
+  pub fn none() -> Pipe {
+    return Pipe { fd : -1 };
+  }
+
+  pub fn is_open(self : &Pipe) -> bool {
+    return self.fd >= 0;
+  }
+
+  /// Read up to `buffer.len()` bytes into `buffer` and give how many came: 0 when the other end
+  /// closed (or there is no pipe), Err with the error number of the system.
+  pub fn read(self : &mut Pipe, buffer : &mut Vec<u8>) -> Result<i64, i32> {
+    if self.fd < 0 {
+      return Result<i64, i32>::Ok(0i64);
+    }
+    while true {
+      let n = unsafe { read(self.fd, buffer.as_mut_ptr(), buffer.len() as u64) };
+      if n >= 0i64 {
+        return Result<i64, i32>::Ok(n);
+      }
+      let e = errno();
+      if e != interrupted() {
+        return Result<i64, i32>::Err(e);
+      }
+    }
+    return Result<i64, i32>::Ok(0i64);
+  }
+
+  /// Write all of `bytes`, in as many writes as it takes. Err with the error number of the system
+  /// (32, EPIPE: the reader closed its end).
+  pub fn write_all(self : &mut Pipe, bytes : &Vec<u8>) -> Result<i64, i32> {
+    if self.fd < 0 {
+      return Result<i64, i32>::Err(9);
+    }
+    let p = bytes.as_mut_ptr();
+    let total = bytes.len() as i64;
+    let mut done = 0i64;
+    while done < total {
+      let n = unsafe { write(self.fd, add_mut(p, done as usize) as *const u8, (total - done) as u64) };
+      if n < 0i64 {
+        let e = errno();
+        if e != interrupted() {
+          return Result<i64, i32>::Err(e);
+        }
+      } else {
+        done = done + n;
+      }
+    }
+    return Result<i64, i32>::Ok(done);
+  }
+
+  /// Close this end now (a reader of the other end then sees the end of its input).
+  pub fn close(self : &mut Pipe) -> void {
+    if self.fd >= 0 {
+      let _c = unsafe { close(self.fd) };
+      self.fd = -1;
+    }
+  }
+}
+
+impl Drop for Pipe {
+  fn drop(self : &mut Pipe) -> void {
+    self.close();
+  }
+}
+
+/// A program this program started. Dropping it does not stop the program: `kill` and `wait` do.
+struct Child {
+  pid : i32,
+  // The exit status, once `poll` or `wait` collected it.
+  done : bool,
+  code : i32,
+}
+
+impl Child {
+  pub fn pid(self : &Child) -> i32 {
+    return self.pid;
+  }
+
+  /// The program's exit code if it has ended, without waiting: its exit status, or minus the number
+  /// of the signal that stopped it (as Python's Popen.returncode).
+  pub fn poll(self : &mut Child) -> Option<i32> {
+    if !self.done {
+      let mut status = 0;
+      let r = unsafe { waitpid(self.pid, &mut status, 1) };
+      if r == self.pid {
+        self.done = true;
+        self.code = decode_status(status);
+      }
+    }
+    if self.done {
+      return Option<i32>::Some(self.code);
+    }
+    return Option<i32>::None;
+  }
+
+  /// Wait until the program ends, and give its exit code as `poll` does.
+  pub fn wait(self : &mut Child) -> i32 {
+    while !self.done {
+      let mut status = 0;
+      let r = unsafe { waitpid(self.pid, &mut status, 0) };
+      if r == self.pid {
+        self.done = true;
+        self.code = decode_status(status);
+      } else if r < 0 && errno() != interrupted() {
+        self.done = true;
+        self.code = -1;
+      }
+    }
+    return self.code;
+  }
+
+  /// Send SIGTERM (15) or SIGKILL (9), or another signal; nothing once the program was waited for.
+  pub fn signal(self : &Child, signal : i32) -> void {
+    if !self.done {
+      let _k = unsafe { kill(self.pid, signal) };
+    }
+  }
+}
+
+fn decode_status(status : i32) -> i32 {
+  let low = status & 127;
+  if low == 0 {
+    return (status >> 8) & 255;
+  }
+  return 0 - low;
+}
+
+/// A started program and its pipes: `input` writes to its standard input, `output` reads its
+/// standard output. A pipe not asked for is `Pipe::none()`, and the program shares this program's.
+struct Started {
+  child : Child,
+  input : Pipe,
+  output : Pipe,
+}
+
+impl Started {
+  /// The child, the pipe to its standard input and the pipe from its standard output.
+  pub fn parts(self : Started) -> (Child, Pipe, Pipe) {
+    return (self.child, self.input, self.output);
+  }
+}
+
+fn c_string(s : &String) -> Vec<u8> {
+  let mut b = s.to_bytes();
+  b.push(0u8);
+  return b;
+}
+
+fn new_pipe() -> Result<Vec<i32>, Vec<u8>> {
+  let mut fds = Vec<i32>::new();
+  fds.push(-1);
+  fds.push(-1);
+  // O_CLOEXEC (02000000): the child gets only the ends it dup2s onto 0 and 1.
+  if unsafe { pipe2(fds.as_mut_ptr(), 524288) } != 0 {
+    return Result<Vec<i32>, Vec<u8>>::Err(text("proc_sys: pipe2 failed" as *const u8, 22));
+  }
+  return Result<Vec<i32>, Vec<u8>>::Ok(fds);
+}
+
+/// Start `program` (a name with no `/` is looked up in PATH) with the arguments `args` (not the
+/// program's name, which is added) and this program's environment. With `pipe_input`, its standard
+/// input is a pipe that `Started::input` writes; with `pipe_output`, its standard output a pipe that
+/// `Started::output` reads. Standard error is this program's.
+pub fn start(_processes : &Processes, program : &String, args : &Vec<String>, pipe_input : bool,
+             pipe_output : bool) -> Result<Started, Vec<u8>> {
+  let mut input = Pipe::none();
+  let mut output = Pipe::none();
+  // The child's ends, closed here once it has started.
+  let mut child_in = Pipe::none();
+  let mut child_out = Pipe::none();
+  if pipe_input {
+    let fds = new_pipe()?;
+    child_in = Pipe { fd : fds[0] };
+    input = Pipe { fd : fds[1] };
+  }
+  if pipe_output {
+    let fds = new_pipe()?;
+    output = Pipe { fd : fds[0] };
+    child_out = Pipe { fd : fds[1] };
+  }
+  // posix_spawn_file_actions_t is 80 bytes in glibc; 32 words leave room.
+  let mut actions = Vec<u64>::new();
+  for _i in 0..32 {
+    actions.push(0u64);
+  }
+  if unsafe { posix_spawn_file_actions_init(actions.as_mut_ptr()) } != 0 {
+    return Result<Started, Vec<u8>>::Err(text("proc_sys: posix_spawn_file_actions_init failed" as *const u8, 46));
+  }
+  if child_in.fd >= 0 {
+    let _d = unsafe { posix_spawn_file_actions_adddup2(actions.as_mut_ptr(), child_in.fd, 0) };
+  }
+  if child_out.fd >= 0 {
+    let _d = unsafe { posix_spawn_file_actions_adddup2(actions.as_mut_ptr(), child_out.fd, 1) };
+  }
+  // argv: the program's name, the arguments, then a null pointer. The words live until the call
+  // returns, which is all posix_spawn needs.
+  let mut words = Vec<Vec<u8>>::new();
+  words.push(c_string(program));
+  for i in 0..args.len() {
+    words.push(c_string(&args[i]));
+  }
+  let mut argv = Vec<*mut i8>::new();
+  for i in 0..words.len() {
+    argv.push(words[i].as_mut_ptr() as *mut i8);
+  }
+  argv.push(null_mut<i8>());
+  let mut name = text("environ" as *const u8, 7);
+  name.push(0u8);
+  let environ_at = unsafe { dlsym(null_mut<i8>(), name.as_mut_ptr() as *const i8) };
+  if is_null_mut(environ_at) {
+    let _x = unsafe { posix_spawn_file_actions_destroy(actions.as_mut_ptr()) };
+    return Result<Started, Vec<u8>>::Err(text("proc_sys: no environ" as *const u8, 20));
+  }
+  let envp = unsafe { *environ_at };
+  let mut pid = 0;
+  let rc = unsafe { posix_spawnp(&mut pid, words[0].as_mut_ptr() as *const i8, actions.as_mut_ptr() as *const u64, null<u64>(),
+                                 argv.as_mut_ptr(), envp) };
+  let _x = unsafe { posix_spawn_file_actions_destroy(actions.as_mut_ptr()) };
+  child_in.close();
+  child_out.close();
+  if rc != 0 {
+    let mut m = text("proc_sys: cannot start " as *const u8, 23);
+    let p = program.to_bytes();
+    for i in 0..p.len() {
+      m.push(p[i]);
+    }
+    return Result<Started, Vec<u8>>::Err(m);
+  }
+  return Result<Started, Vec<u8>>::Ok(Started {
+    child : Child { pid : pid, done : false, code : 0 },
+    input : input,
+    output : output,
+  });
+}
+
+/// Set the environment variable `name` to `value` in this program, for the programs it starts after
+/// and for this program's own C code (Vx's collectives read VX_NCCL_ID_FILE). Call it before any task
+/// starts: setenv is not safe while another thread reads the environment.
+pub fn set_env(_processes : &Processes, name : &String, value : &String) -> bool {
+  let n = c_string(name);
+  let v = c_string(value);
+  return unsafe { setenv(n.as_mut_ptr() as *const i8, v.as_mut_ptr() as *const i8, 1) } == 0;
+}
+
+/// End the program now with `code`, without unwinding or waiting for its tasks (the followers'
+/// watchdog: a rank that exits leaves the others waiting in a collective).
+pub fn exit_now(code : i32) -> void {
+  unsafe { _exit(code) };
+}
+
+/// Block SIGPIPE (13) in this thread and the threads it starts after: a write to a pipe whose
+/// reader has gone then fails with EPIPE (32) instead of ending the program. Call it first in main.
+pub fn ignore_broken_pipes() -> void {
+  // sigset_t is 128 bytes.
+  let mut set = Vec<u64>::new();
+  for _i in 0..16 {
+    set.push(0u64);
+  }
+  let _e = unsafe { sigemptyset(set.as_mut_ptr()) };
+  let _a = unsafe { sigaddset(set.as_mut_ptr(), 13) };
+  // SIG_BLOCK is 0.
+  let _m = unsafe { pthread_sigmask(0, set.as_mut_ptr() as *const u64, null_mut<u64>()) };
+}

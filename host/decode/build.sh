@@ -102,6 +102,8 @@ mv $gen.new $gen
 echo "${VXC_FLAGS:-}" > build/decode_kernels/vxc-flags.txt
 echo "$DIRECT" | tr -s ' \n' '\n' | sed '/^$/d' > build/decode_kernels/direct.txt
 
+# GLM_DECODE_PROGRAM=0: only the package above (host/serve/build.sh builds glm-vx-serve with it).
+[[ ${GLM_DECODE_PROGRAM:-1} == 0 ]] && { echo "built: host/build/decode_kernels"; exit 0; }
 LLVM_LIB=$(llvm-config --libdir)
 packages=(--package gpu_sys="$PWD/gpu_sys" --package glm_decode="$PWD/glm_decode" --package reader="$PWD/../reader/src"
           --package front="$PWD/../front/src" --package glm_kernels="$PWD/build/decode_kernels")

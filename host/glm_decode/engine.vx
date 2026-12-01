@@ -1256,6 +1256,32 @@ impl Engine {
     return self.bufs.download(self.logits, 0i64, self.vocab * 4i64);
   }
 
+  /// The last step's logits, every vocabulary row, as f32 bytes (live; after `token_of` of that
+  /// step). Under tensor parallelism every rank calls it, as ResidentGLM.forward(logits=True) gathers:
+  /// an all_gather of each rank's rows into `logits`, then rank 0 reads them (the others get nothing).
+  pub fn all_logits(self : &mut Engine) -> Result<Vec<u8>, Vec<u8>> {
+    if self.tp_ranks > 1i64 {
+      let rows = self.lm_head.rows;
+      self.lk.all_gather(&self.bufs, &self.stream, self.logits_local, 0i64, rows, self.logits, 0i64, self.tp_ranks)?;
+      if self.tp_rank != 0i64 {
+        return Result<Vec<u8>, Vec<u8>>::Ok(Vec<u8>::new());
+      }
+    }
+    if !self.live {
+      return Result<Vec<u8>, Vec<u8>>::Ok(zeros(self.vocab * 4i64));
+    }
+    return self.bufs.download(self.logits, 0i64, self.vocab * 4i64);
+  }
+
+  /// Drop the steps from `position` on (at most the current position): ResidentGLM.rewind.
+  pub fn rewind(self : &mut Engine, position : i64) -> Result<i32, Vec<u8>> {
+    if position < 0i64 || position > self.position {
+      return err<i32>(lit("cannot rewind past the position" as *const u8, 31));
+    }
+    self.seek(position);
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
   /// Join the tensor-parallel job (std::collective's join_job, as rank `tp_rank` of `tp_ranks`) and
   /// make the one-shot sum's memory, gpu/tp.PeerSum's for `hidden` floats: in each rank's part, two
   /// halves of `hidden` f32s, then a u32 flag a block of 256, then the inbox of tp_sum_rmsnorm

@@ -339,6 +339,41 @@ impl Table {
     return 10000.0f64;
   }
 
+  /// config.json's integer or list of integers at `key`, as a list (eos_token_id; absent: empty).
+  pub fn config_int_list(self : &Table, p : *const u8, n : i32) -> Result<Vec<i64>, Vec<u8>>
+  requires valid(p, n)
+  requires initialized(p, n)
+  {
+    let key = lit(p, n);
+    let i = entry_of(&self.config, &key);
+    let mut out = Vec<i64>::new();
+    match &self.config {
+      Tree::Object(entries) => {
+        if i < 0 {
+          return Result<Vec<i64>, Vec<u8>>::Ok(out);
+        }
+        match &entries[i].value {
+          Tree::Int(v) => {
+            out.push(*v);
+            return Result<Vec<i64>, Vec<u8>>::Ok(out);
+          }
+          Tree::List(items) => {
+            for k in 0..items.len() {
+              match int_value(&items[k]) {
+                Result<i64, i32>::Ok(v) => { out.push(v); }
+                Result<i64, i32>::Err(_e) => { return Result<Vec<i64>, Vec<u8>>::Err(missing(&key)); }
+              }
+            }
+            return Result<Vec<i64>, Vec<u8>>::Ok(out);
+          }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+    return Result<Vec<i64>, Vec<u8>>::Err(missing(&key));
+  }
+
   /// config.json's list of texts at `key` (indexer_types, mlp_layer_types).
   pub fn config_texts(self : &Table, p : *const u8, n : i32) -> Result<Vec<Vec<u8>>, Vec<u8>>
   requires valid(p, n)
