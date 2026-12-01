@@ -65,5 +65,7 @@ model in Python is `tests/vx_engine.py`'s HashResident, behind ResidentGLM's int
 - **HTTP.** Through `front/build/glm-vx-front`, JSON and SSE replies, `/health` and `/v1/models` are the Python
   engine's (with `GLM_TOKENIZER_JSON`, text prompts too); a front end killed is replaced and the server serves on.
 
-On GPUs (not run yet): the same requests to `glm-vx-serve` and to `server.py --backend vx-gpu-resident --front` with
-the README's options, on the proxy checkpoint with 1 and 8 ranks, should give the same tokens.
+On GPUs (`compare_serve.py`): the same HTTP requests to `glm-vx-serve` and to `server.py --backend vx-gpu-resident
+--front` with the README's options, on the 4-layer proxy at 8 ranks and at 1, give the same tokens and text: greedy,
+streamed and sampled, on 16- and 2,100-token prompts ([evidence/h200-20261201-engine](../../evidence/h200-20261201-engine/README.md),
+8x H200, 2026-12-01). Not run yet: GLM-5.3 itself, and its time per token against the Python host.

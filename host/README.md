@@ -1,7 +1,10 @@
 # The Vx host (#71)
 
-#71 takes Python off the serving path. This folder starts the Vx host that will replace it, with
-**gpu_sys** (step 2): the GPU as safe Vx values.
+#71 takes Python off the serving path. This folder is the Vx host that replaced it:
+- **gpu_sys** (step 2): the GPU as safe Vx values; this page;
+- **glm_decode** (steps 3 and 4): the model on one GPU or eight; [decode/README.md](decode/README.md);
+- **glm_serve** and **proc_sys** (steps 5 and 6): the engine, `build/glm-vx-serve`, the README's serving
+  command; [serve/README.md](serve/README.md).
 
 ## The design
 
@@ -71,7 +74,9 @@ the Python host on the same inputs:
   again from its PTX with `.maxnreg 96`, and one CUDA graph of the three. Bits against
   gpu/spawn/launch.py, vx_launch.py, NumPy and the `_ref` build. The graph must hold 3 nodes: a
   direct call that Vx's runtime launched on any stream but the capturing one would run at once
-  instead of becoming a node.
+  instead of becoming a node. `--device N` runs it on device N's primary context: Vx up to
+  8b955de6e launches a direct call on device 0 whatever the calling thread's GPU (vx-lang/Vx#4424),
+  which is why glm_decode calls kernels directly only at rank 0.
 - **lifetimes:** memory dropped after a capture stays allocated while its graph lives, the replay
   works, and the graph's drop frees it (cuPointerGetAttribute). A graph of a PTX launch replays
   after its `Kernel` drops. Another `Gpu` value's memory and kernel are refused in a capture.

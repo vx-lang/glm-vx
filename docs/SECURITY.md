@@ -5,19 +5,28 @@ is one of:
 - something the Vx compiler checks, or
 - a test that fails when the reason stops holding.
 
-It covers serving with `python -m glm_vx.server --front front/build/glm-vx-front --tokenizer ... --model-reader
-reader/build/glm-vx-reader` (#68).
+It covers serving with `host/build/glm-vx-serve --front front/build/glm-vx-front --tokenizer ...` (#71), the README's
+command, and with the Python engine that it replaced as the default, `python -m glm_vx.server --front front/build/glm-vx-front --tokenizer
+... --model-reader reader/build/glm-vx-reader` (#68).
 
 ## The boundary
 
 ```
-client --HTTP--> glm-vx-front (Vx)  --fixed frames on stdin/stdout-->  engine (Python, the GPUs)
+client --HTTP--> glm-vx-front (Vx)  --fixed frames on stdin/stdout-->  engine (glm-vx-serve, Vx; or Python), the GPUs
 ```
 
 - **The front end reads every byte that comes from the network.** It is a Vx program (`front/`).
   - The engine starts it and has no listener of its own.
   - With `--tokenizer`, the engine gets only token ids, never a client's text.
-- **The engine reads only fixed binary frames** ([ENGINE-LINK.md](ENGINE-LINK.md)). It parses them with `struct`, after a check of their length. It never uses pickle.
+- **The engine reads only fixed binary frames** ([ENGINE-LINK.md](ENGINE-LINK.md)), after a check of their length:
+  glm-vx-serve in `host/glm_serve/link.vx`, the Python engine with `struct`. Neither deserializes objects.
+- **glm-vx-serve runs no Python** (CPython, numpy, no import at all), and its parts hold only the rights `main`
+  gives them (`host/glm_serve.vx`): rank 0 gets `processes` (to start the front end and the followers), `files` (the
+  model folder, the kernels) and `network` (NCCL between the GPUs); a follower gets its standard input (rank 0's
+  commands), `files` and `network`. It reads the model folder with `reader/`'s code. `glm_serve`, `glm_decode`,
+  `reader` and `front` build with `--no-trusted-code`, and its audit lists trusted code only in `gpu_sys` (the CUDA
+  driver and cuBLASLt), `proc_sys` (pipes and processes), the kernels' device helpers and Vx's `std`
+  (`tests/test_vx_engine.py`).
 - **With `--model-reader`, a second Vx program reads the model folder** ([MODEL-TABLE.md](MODEL-TABLE.md)). It gets a
   right to that folder only, and checks config.json, the index and every shard's header. The engine gets a fixed-format
   table and maps each tensor at the offsets the reader checked.
@@ -55,7 +64,7 @@ Each link goes to the GHSA advisory; the number is its CVSS 3.1 score.
 
 ## What this does not cover
 
-- **Trusted code.** That includes `std`'s `unsafe` blocks, the Vx compiler and runtime, CPython, numpy and the CUDA driver. With `--front` and `--tokenizer`, the server does not load HF `tokenizers`: the front end tokenizes and decodes.
+- **Trusted code.** That includes `std`'s `unsafe` blocks, the Vx compiler and runtime, the CUDA driver, cuBLASLt and NCCL, and glm-vx-serve's `gpu_sys` and `proc_sys`; with the Python engine also CPython and numpy. With `--front` and `--tokenizer`, neither engine loads HF `tokenizers`: the front end tokenizes and decodes.
   - A memory bug there is not excluded.
   - The front end's tests and fuzzing also run under AddressSanitizer (`FRONT_PRELOAD`).
   - Vx issues found this way, both fixed in the Vx the front end needs (6322eb757): vx-lang/Vx#4142, a double free (fixed by vx-lang/Vx#4149), and vx-lang/Vx#4144, `--no-trusted-code` let an exported `extern fn` through (fixed by vx-lang/Vx#4151).
@@ -72,7 +81,7 @@ Each link goes to the GHSA advisory; the number is its CVSS 3.1 score.
   - The weights' bytes themselves go to the GPUs as numbers, and `tokenizer.json` is read by the front end as data.
   - The GGUF path (`--gguf`, experimental) still reads its files with gguf-py.
 - **No TLS and no authentication.** Keep the default loopback address, or put a proxy in front.
-- **Without `--front`**, `server.py` serves HTTP with Python's `http.server`. The checks of the engine still hold, but not the front end's.
+- **Without `--front`**, `server.py` serves HTTP with Python's `http.server`. The checks of the engine still hold, but not the front end's. glm-vx-serve has no HTTP server of its own: it serves through the front end, or for tests the link on its own standard input and output (`--front -`).
 
 ## Checking it
 
@@ -81,6 +90,7 @@ VXC=/path/to/vxc front/build.sh && VXC=/path/to/vxc reader/build.sh
 VXC=/path/to/vxc python -m pytest tests/test_front_confinement.py tests/test_serving_path.py tests/test_front_http.py \
     tests/test_front_fuzz.py tests/test_front_restart.py tests/test_model_reader.py
 GLM_TOKENIZER=/path/to/GLM-5.3/tokenizer.json python -m pytest tests/test_front_tokenizer.py
+host/serve/build.sh && python -m pytest tests/test_vx_engine.py   # glm-vx-serve: the Python engine's replies, its audit
 FRONT_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so) python -m pytest tests/test_front_*.py tests/test_model_reader.py
 ```
 

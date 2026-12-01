@@ -4,9 +4,11 @@
 # `extern impl` or `unsafe impl` in it. Needs Vx main 6322eb757 or later (Vx #4122, #4130, #4134,
 # #4136, #4137, #4149, #4151, #4152). VXC names vxc; VX_RUNTIME_DIR the folder of libvx_std_core.so
 # (vxc's target folder); VX_SHIMS_DIR the folder of libvx_mlir_shims.so (vxc's build script output).
+# With a pod toolchain's env.sh sourced (VX_TOOLCHAIN), both are its lib/.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${VXC:=vxc}"
+if [[ -n ${VX_TOOLCHAIN:-} ]]; then : "${VX_RUNTIME_DIR:=$VX_TOOLCHAIN/lib}" "${VX_SHIMS_DIR:=$VX_TOOLCHAIN/lib}"; fi
 : "${VX_RUNTIME_DIR:=$(dirname "$(command -v "$VXC")")}"
 : "${VX_SHIMS_DIR:=$(dirname "$(find "$VX_RUNTIME_DIR/build" -name libvx_mlir_shims.so -newer "$VXC" 2>/dev/null | head -1 || true)")}"
 : "${CC:=clang}"

@@ -1,6 +1,8 @@
 # The completion API
 
-`glm_vx.server` serves a **completion API subset** of OpenAI's, not complete chat or tool-call compatibility.
+glm-vx serves a **completion API subset** of OpenAI's, not complete chat or tool-call compatibility. The engine
+(`host/build/glm-vx-serve`, or the Python `glm_vx.server`) is behind the front end, which speaks HTTP; both engines
+give the same replies (`tests/test_vx_engine.py`).
 (Moved from the README on 2026-11-20, unchanged.)
 
 - `/health` reports the backend and capacity; `/v1/models` lists the local model.
@@ -25,5 +27,6 @@ curl http://127.0.0.1:8000/v1/completions \
 The service binds loopback by default. It has no authentication or TLS; put a suitable gateway in front before
 exposing it to a network.
 
-`--backend vx-gpu-resident` serves one request at a time (`--max-sequences` is 1 until batched decode); further
-requests wait in a FIFO (`--max-waiting`). See [gpu/README.md](../gpu/README.md) for its options.
+The GPU engine serves one request at a time (`--max-sequences` is 1 until batched decode); further requests wait in
+a FIFO (`--max-waiting`). See [host/serve/README.md](../host/serve/README.md) for glm-vx-serve's options and
+[gpu/README.md](../gpu/README.md) for the Python engine's.
