@@ -1509,7 +1509,10 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
     Result<Folder, FileError>::Ok(f) => { f }
     Result<Folder, FileError>::Err(_e) => { return err<Engine>(lit("no spawn folder in the build folder" as *const u8, 35)); }
   };
-  let mut lk = Launcher::new(live);
+  // Vx 8b95 launches a spawn function only on GPU 0: its runtime takes a declared nvptx64 Topology
+  // (gpu/spawn/machine-sm90.vx's Device) for Topology::GPU[0] and sets device 0 before each launch.
+  // So on another GPU the direct kernels take the PTX path, with build.py's PTX.
+  let mut lk = Launcher::new(live, tp_rank == 0i64);
   let k = Kernels {
     decode_inputs : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("decode_inputs" as *const u8, 13))?,
     argmax_pair : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("argmax_pair" as *const u8, 11))?,

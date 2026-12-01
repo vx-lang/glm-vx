@@ -1,0 +1,2 @@
+glm_decode: uploaded 3617488384 weight bytes
+glm_decode: 2132 steps, 396 launches

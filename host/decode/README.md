@@ -166,6 +166,10 @@ the README's serve command (one-shot sums):
   NCCL is std::collective's, on the engine's stream, so a graph captures it.
 - **The job**: live, the rank joins it (std::collective's `join_job`, which takes the network right) on GPU R.
   `host/decode/ranks.sh N ...` starts the N ranks with a new `VX_NCCL_ID_FILE`, and stops them all if one fails.
+- **Direct calls on GPU 0 only**: Vx 8b95's runtime takes a declared nvptx64 `Topology` (machine-sm90.vx's
+  `Device`) for `Topology::GPU[0]` and sets device 0 before each launch of a spawn function. On GPU R it would load
+  the kernel in GPU 0's context and launch it on GPU R's stream (CUDA_ERROR_INVALID_HANDLE). So ranks 1..N-1
+  launch the 8 direct kernels on the PTX path, from build.py's PTX; rank 0 calls them.
 
 **No GPU:** `record_launches.py --rank R --ranks N` records ResidentGLM as rank R, its collectives and peer memory
 recording; the check compares every launch, every collective (`N op in=.. out=..`), and each rank's weight slices

@@ -367,6 +367,8 @@ struct Launcher {
   log : Vec<u8>,
   live : bool,
   launches : i64,
+  // Whether the kernels of glm_decode/direct.vx are called as Vx functions (else on the PTX path).
+  direct_calls : bool,
 }
 
 // The bytes of the file `name` of `folder` ("index_mma/x.json": a file of a folder inside it).
@@ -433,10 +435,12 @@ fn as_string(t : &Vec<u8>) -> String {
 }
 
 impl Launcher {
-  pub fn new(live : bool) -> Launcher {
+  /// `direct_calls`: the kernels of glm_decode/direct.vx called as Vx functions; false puts them on
+  /// the PTX path too.
+  pub fn new(live : bool, direct_calls : bool) -> Launcher {
     return Launcher { spawns : Vec<SpawnKernel>::new(), hands : Vec<HandKernel>::new(), hand_ptx : Vec<u8>::new(),
                       module_names : Vec<Vec<u8>>::new(), module_ptx : Vec<Vec<u8>>::new(), log : Vec<u8>::new(),
-                      live : live, launches : 0i64 };
+                      live : live, launches : 0i64, direct_calls : direct_calls };
   }
 
   /// The gpu/spawn kernel `name` (its path under gpu/build/spawn, without .json/.ptx): its
@@ -447,10 +451,11 @@ impl Launcher {
     push_lit(&mut json, ".json" as *const u8, 5);
     let manifest = parse_manifest(&read_in(dir, &json)?)?;
     let mut kernel = Vec<Kernel>::new();
-    let direct = direct_id(&name);
-    if direct > 0 && manifest.maxnreg > 0i64 {
+    let listed = direct_id(&name);
+    if listed > 0 && manifest.maxnreg > 0i64 {
       return Result<i32, Vec<u8>>::Err(lit("a direct call would drop a kernel's register budget" as *const u8, 51));
     }
+    let direct = if self.direct_calls { listed } else { 0 };
     if self.live && direct == 0 {
       let mut ptx_name = Vec<u8>::new();
       push_text(&mut ptx_name, &name);

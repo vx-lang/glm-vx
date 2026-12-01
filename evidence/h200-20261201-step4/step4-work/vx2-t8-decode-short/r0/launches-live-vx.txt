@@ -1,0 +1,268 @@
+U device.state
+L decode_inputs g25,1,1 b256 s0 : inputs=_inputs@0[6212] embed16=w:model.embed_tokens:bf16[0]@0[951582720] embed32=device.embed32@0[1] table=device.positions@0[278528] state=device.state@0[2] hidden=i:6144 width=i:68 vocab=i:154880 positions=i:4096 wide=i:0
+L glm_vx_gpu_rmsnorm g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 w:model.layers.0.input_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_matvec_cvt_tiles3 g344,1,1 b128 s0 : out=q_a@0[2752] weight_a=w:model.layers.0.self_attn.q_a_proj:fp8:codes@0[3145728] scales_a=w:model.layers.0.self_attn.q_a_proj:fp8:scales@0[768] rows_a=i:2048 weight_b=w:model.layers.0.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_b=w:model.layers.0.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_b=i:576 weight_c=w:model.layers.0.self_attn.indexer.wk:fp8:codes@0[196608] scales_c=w:model.layers.0.self_attn.indexer.wk:fp8:scales@0[48] rows_c=i:128 x=norm@0[6144] cols=i:6144
+L glm_vx_gpu_rmsnorm_pair g2,1,1 b1024 s0 : q_res@0+8192 q_a@0+8192 w:model.layers.0.self_attn.q_a_layernorm.weight@0+8192 i:2048 latent_new@0+2048 q_a@8192+2048 w:model.layers.0.self_attn.kv_a_layernorm.weight@0+2048 i:512 f:897988541
+L fp8_matvec_cvt_tiles g256,1,1 b128 s0 : out=query@0[2048] weight=w:model.layers.0.self_attn.q_b_proj:fp8:codes@0[1048576] scales=w:model.layers.0.self_attn.q_b_proj:fp8:scales@0[256] x=q_res@0[2048] rows=i:2048 cols=i:2048
+L kv_rows_bf16_at g1,1,1 b256 s0 : latents=latents[0]@0[4096,512] rope_keys=rope_keys[0]@0[4096,64] latent_row=latent_new@0[512] rope_x=q_a@10240[64] cosine=_inputs@24576[32] sine=_inputs@24704[32] step=_inputs@24832[4] rank=i:512 rot=i:64
+L glm_vx_gpu_index_key_at g1,1,1 b256 s0 : index_keys[0]@0+2097152 q_a@10496+512 w:model.layers.0.self_attn.indexer.k_norm.weight@0+512 w:model.layers.0.self_attn.indexer.k_norm.bias@0+512 _inputs@24576+128 _inputs@24704+128 _inputs@24832+16 i:128 i:64 f:897988541
+L glm_vx_gpu_copy g8,1,1 b256 s0 : selected@0+8192 positions@0+8192 i:2048
+L fp8_matvec_cols_cvt g32,1,1 b512 s0 : out=latent_q@0[4096] weight=w:model.layers.0.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.0.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=query@0[2048] groups=i:8 cols=i:512 depth=i:192 period=i:448 offset=i:0 x_stride=i:256
+L mla_q_rope_bf16_at g1,2,8 b128 s0 : q_t=q_t@0[1,1024,8] qr_t=qr_t@0[1,128,8] q_latent=latent_q@0[8192] x=query@0[2048] cosine=_inputs@24576[32] sine=_inputs@24704[32] heads=i:16 real=i:8 rank=i:512 rope_dim=i:64 x_stride=i:256 rope_at=i:192
+L mla_tc_at g64,1,1 b256 s69632 : numerator=numerator@0[1024,512] stats=stats@0[64,32] q_t=q_t@0[1024,8] qr_t=qr_t@0[128,8] cache_latent=latents[0]@0[4096,512] cache_rope=rope_keys[0]@0[4096,64] selected=selected@0[2048] step=_inputs@24832[4] heads=i:16 rank=i:512 rope_dim=i:64 selection_stride=i:0 splits_max=i:64 scale=f:1031798784
+L mla_flash_merge_at g16,4,1 b128 s0 : out=attended@0[16,512] numerator=numerator@0[1,64,8192] stats=stats@0[1,64,32] step=_inputs@24832[4] heads=i:16 rank=i:512 splits_max=i:64
+L fp8_matvec_heads_cvt g128,1,1 b128 s0 : out=heads_out@0[2048] weight=w:model.layers.0.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.0.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=attended@0[4096] rows=i:2048 cols=i:512 group=i:256 x_stride=i:512 period=i:448 offset=i:192
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=attn_out@0[6144] weight=w:model.layers.0.self_attn.o_proj:fp8:codes@0[3145728] scales=w:model.layers.0.self_attn.o_proj:fp8:scales@0[768] x=heads_out@0[2048] rows=i:6144 cols=i:2048
+L tp_all_reduce g24,1,1 b256 s0 : x=attn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 x_next@0+24576 attn_out@0+24576 _inputs@0+24576 w:model.layers.0.post_attention_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_moe_cvt_gate_up g384,1,1 b128 s0 : act=act@0[1536] gate=w:model.layers.0.mlp.gate_proj:fp8:codes@0[2359296] gate_scales=w:model.layers.0.mlp.gate_proj:fp8:scales@0[576] up=w:model.layers.0.mlp.up_proj:fp8:codes@0[2359296] up_scales=w:model.layers.0.mlp.up_proj:fp8:scales@0[576] x=norm@0[6144] ids=_expert_zero@0[1] k=i:1 experts=i:1 inter=i:1536 up_row=i:0 stride=i:1536 cols=i:6144
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=ffn_out@0[6144] weight=w:model.layers.0.mlp.down_proj:fp8:codes@0[2359296] scales=w:model.layers.0.mlp.down_proj:fp8:scales@0[576] x=act@0[1536] rows=i:6144 cols=i:1536
+L tp_all_reduce g24,1,1 b256 s0 : x=ffn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 x_next@0+24576 ffn_out@0+24576 w:model.layers.1.input_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_matvec_cvt_tiles3 g344,1,1 b128 s0 : out=q_a@0[2752] weight_a=w:model.layers.1.self_attn.q_a_proj:fp8:codes@0[3145728] scales_a=w:model.layers.1.self_attn.q_a_proj:fp8:scales@0[768] rows_a=i:2048 weight_b=w:model.layers.1.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_b=w:model.layers.1.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_b=i:576 weight_c=w:model.layers.1.self_attn.indexer.wk:fp8:codes@0[196608] scales_c=w:model.layers.1.self_attn.indexer.wk:fp8:scales@0[48] rows_c=i:128 x=norm@0[6144] cols=i:6144
+L glm_vx_gpu_rmsnorm_pair g2,1,1 b1024 s0 : q_res@0+8192 q_a@0+8192 w:model.layers.1.self_attn.q_a_layernorm.weight@0+8192 i:2048 latent_new@0+2048 q_a@8192+2048 w:model.layers.1.self_attn.kv_a_layernorm.weight@0+2048 i:512 f:897988541
+L fp8_matvec_cvt_tiles g256,1,1 b128 s0 : out=query@0[2048] weight=w:model.layers.1.self_attn.q_b_proj:fp8:codes@0[1048576] scales=w:model.layers.1.self_attn.q_b_proj:fp8:scales@0[256] x=q_res@0[2048] rows=i:2048 cols=i:2048
+L kv_rows_bf16_at g1,1,1 b256 s0 : latents=latents[1]@0[4096,512] rope_keys=rope_keys[1]@0[4096,64] latent_row=latent_new@0[512] rope_x=q_a@10240[64] cosine=_inputs@24576[32] sine=_inputs@24704[32] step=_inputs@24832[4] rank=i:512 rot=i:64
+L glm_vx_gpu_index_key_at g1,1,1 b256 s0 : index_keys[1]@0+2097152 q_a@10496+512 w:model.layers.1.self_attn.indexer.k_norm.weight@0+512 w:model.layers.1.self_attn.indexer.k_norm.bias@0+512 _inputs@24576+128 _inputs@24704+128 _inputs@24832+16 i:128 i:64 f:897988541
+L glm_vx_gpu_copy g8,1,1 b256 s0 : selected@0+8192 positions@0+8192 i:2048
+L fp8_matvec_cols_cvt g32,1,1 b512 s0 : out=latent_q@0[4096] weight=w:model.layers.1.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.1.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=query@0[2048] groups=i:8 cols=i:512 depth=i:192 period=i:448 offset=i:0 x_stride=i:256
+L mla_q_rope_bf16_at g1,2,8 b128 s0 : q_t=q_t@0[1,1024,8] qr_t=qr_t@0[1,128,8] q_latent=latent_q@0[8192] x=query@0[2048] cosine=_inputs@24576[32] sine=_inputs@24704[32] heads=i:16 real=i:8 rank=i:512 rope_dim=i:64 x_stride=i:256 rope_at=i:192
+L mla_tc_at g64,1,1 b256 s69632 : numerator=numerator@0[1024,512] stats=stats@0[64,32] q_t=q_t@0[1024,8] qr_t=qr_t@0[128,8] cache_latent=latents[1]@0[4096,512] cache_rope=rope_keys[1]@0[4096,64] selected=selected@0[2048] step=_inputs@24832[4] heads=i:16 rank=i:512 rope_dim=i:64 selection_stride=i:0 splits_max=i:64 scale=f:1031798784
+L mla_flash_merge_at g16,4,1 b128 s0 : out=attended@0[16,512] numerator=numerator@0[1,64,8192] stats=stats@0[1,64,32] step=_inputs@24832[4] heads=i:16 rank=i:512 splits_max=i:64
+L fp8_matvec_heads_cvt g128,1,1 b128 s0 : out=heads_out@0[2048] weight=w:model.layers.1.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.1.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=attended@0[4096] rows=i:2048 cols=i:512 group=i:256 x_stride=i:512 period=i:448 offset=i:192
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=attn_out@0[6144] weight=w:model.layers.1.self_attn.o_proj:fp8:codes@0[3145728] scales=w:model.layers.1.self_attn.o_proj:fp8:scales@0[768] x=heads_out@0[2048] rows=i:6144 cols=i:2048
+L tp_all_reduce g24,1,1 b256 s0 : x=attn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 x_next@0+24576 attn_out@0+24576 _inputs@0+24576 w:model.layers.1.post_attention_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_moe_cvt_gate_up g384,1,1 b128 s0 : act=act@0[1536] gate=w:model.layers.1.mlp.gate_proj:fp8:codes@0[2359296] gate_scales=w:model.layers.1.mlp.gate_proj:fp8:scales@0[576] up=w:model.layers.1.mlp.up_proj:fp8:codes@0[2359296] up_scales=w:model.layers.1.mlp.up_proj:fp8:scales@0[576] x=norm@0[6144] ids=_expert_zero@0[1] k=i:1 experts=i:1 inter=i:1536 up_row=i:0 stride=i:1536 cols=i:6144
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=ffn_out@0[6144] weight=w:model.layers.1.mlp.down_proj:fp8:codes@0[2359296] scales=w:model.layers.1.mlp.down_proj:fp8:scales@0[576] x=act@0[1536] rows=i:6144 cols=i:1536
+L tp_all_reduce g24,1,1 b256 s0 : x=ffn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 x_next@0+24576 ffn_out@0+24576 w:model.layers.2.input_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_matvec_cvt_tiles3 g344,1,1 b128 s0 : out=q_a@0[2752] weight_a=w:model.layers.2.self_attn.q_a_proj:fp8:codes@0[3145728] scales_a=w:model.layers.2.self_attn.q_a_proj:fp8:scales@0[768] rows_a=i:2048 weight_b=w:model.layers.2.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_b=w:model.layers.2.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_b=i:576 weight_c=w:model.layers.2.self_attn.indexer.wk:fp8:codes@0[196608] scales_c=w:model.layers.2.self_attn.indexer.wk:fp8:scales@0[48] rows_c=i:128 x=norm@0[6144] cols=i:6144
+L glm_vx_gpu_rmsnorm_pair g2,1,1 b1024 s0 : q_res@0+8192 q_a@0+8192 w:model.layers.2.self_attn.q_a_layernorm.weight@0+8192 i:2048 latent_new@0+2048 q_a@8192+2048 w:model.layers.2.self_attn.kv_a_layernorm.weight@0+2048 i:512 f:897988541
+L fp8_matvec_cvt_tiles g256,1,1 b128 s0 : out=query@0[2048] weight=w:model.layers.2.self_attn.q_b_proj:fp8:codes@0[1048576] scales=w:model.layers.2.self_attn.q_b_proj:fp8:scales@0[256] x=q_res@0[2048] rows=i:2048 cols=i:2048
+L kv_rows_bf16_at g1,1,1 b256 s0 : latents=latents[2]@0[4096,512] rope_keys=rope_keys[2]@0[4096,64] latent_row=latent_new@0[512] rope_x=q_a@10240[64] cosine=_inputs@24576[32] sine=_inputs@24704[32] step=_inputs@24832[4] rank=i:512 rot=i:64
+L glm_vx_gpu_index_key_at g1,1,1 b256 s0 : index_keys[2]@0+2097152 q_a@10496+512 w:model.layers.2.self_attn.indexer.k_norm.weight@0+512 w:model.layers.2.self_attn.indexer.k_norm.bias@0+512 _inputs@24576+128 _inputs@24704+128 _inputs@24832+16 i:128 i:64 f:897988541
+L glm_vx_gpu_copy g8,1,1 b256 s0 : selected@0+8192 positions@0+8192 i:2048
+L fp8_matvec_cols_cvt g32,1,1 b512 s0 : out=latent_q@0[4096] weight=w:model.layers.2.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.2.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=query@0[2048] groups=i:8 cols=i:512 depth=i:192 period=i:448 offset=i:0 x_stride=i:256
+L mla_q_rope_bf16_at g1,2,8 b128 s0 : q_t=q_t@0[1,1024,8] qr_t=qr_t@0[1,128,8] q_latent=latent_q@0[8192] x=query@0[2048] cosine=_inputs@24576[32] sine=_inputs@24704[32] heads=i:16 real=i:8 rank=i:512 rope_dim=i:64 x_stride=i:256 rope_at=i:192
+L mla_tc_at g64,1,1 b256 s69632 : numerator=numerator@0[1024,512] stats=stats@0[64,32] q_t=q_t@0[1024,8] qr_t=qr_t@0[128,8] cache_latent=latents[2]@0[4096,512] cache_rope=rope_keys[2]@0[4096,64] selected=selected@0[2048] step=_inputs@24832[4] heads=i:16 rank=i:512 rope_dim=i:64 selection_stride=i:0 splits_max=i:64 scale=f:1031798784
+L mla_flash_merge_at g16,4,1 b128 s0 : out=attended@0[16,512] numerator=numerator@0[1,64,8192] stats=stats@0[1,64,32] step=_inputs@24832[4] heads=i:16 rank=i:512 splits_max=i:64
+L fp8_matvec_heads_cvt g128,1,1 b128 s0 : out=heads_out@0[2048] weight=w:model.layers.2.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.2.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=attended@0[4096] rows=i:2048 cols=i:512 group=i:256 x_stride=i:512 period=i:448 offset=i:192
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=attn_out@0[6144] weight=w:model.layers.2.self_attn.o_proj:fp8:codes@0[3145728] scales=w:model.layers.2.self_attn.o_proj:fp8:scales@0[768] x=heads_out@0[2048] rows=i:6144 cols=i:2048
+L tp_all_reduce g24,1,1 b256 s0 : x=attn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 x_next@0+24576 attn_out@0+24576 _inputs@0+24576 w:model.layers.2.post_attention_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_moe_cvt_gate_up g384,1,1 b128 s0 : act=act@0[1536] gate=w:model.layers.2.mlp.gate_proj:fp8:codes@0[2359296] gate_scales=w:model.layers.2.mlp.gate_proj:fp8:scales@0[576] up=w:model.layers.2.mlp.up_proj:fp8:codes@0[2359296] up_scales=w:model.layers.2.mlp.up_proj:fp8:scales@0[576] x=norm@0[6144] ids=_expert_zero@0[1] k=i:1 experts=i:1 inter=i:1536 up_row=i:0 stride=i:1536 cols=i:6144
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=ffn_out@0[6144] weight=w:model.layers.2.mlp.down_proj:fp8:codes@0[2359296] scales=w:model.layers.2.mlp.down_proj:fp8:scales@0[576] x=act@0[1536] rows=i:6144 cols=i:1536
+L tp_all_reduce g24,1,1 b256 s0 : x=ffn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 x_next@0+24576 ffn_out@0+24576 w:model.layers.3.input_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_matvec_cvt_tiles3 g328,1,1 b128 s0 : out=q_a@0[2752] weight_a=w:model.layers.3.self_attn.q_a_proj:fp8:codes@0[3145728] scales_a=w:model.layers.3.self_attn.q_a_proj:fp8:scales@0[768] rows_a=i:2048 weight_b=w:model.layers.3.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_b=w:model.layers.3.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_b=i:576 weight_c=w:model.layers.3.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_c=w:model.layers.3.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_c=i:0 x=norm@0[6144] cols=i:6144
+L glm_vx_gpu_rmsnorm_pair g2,1,1 b1024 s0 : q_res@0+8192 q_a@0+8192 w:model.layers.3.self_attn.q_a_layernorm.weight@0+8192 i:2048 latent_new@0+2048 q_a@8192+2048 w:model.layers.3.self_attn.kv_a_layernorm.weight@0+2048 i:512 f:897988541
+L fp8_matvec_cvt_tiles g256,1,1 b128 s0 : out=query@0[2048] weight=w:model.layers.3.self_attn.q_b_proj:fp8:codes@0[1048576] scales=w:model.layers.3.self_attn.q_b_proj:fp8:scales@0[256] x=q_res@0[2048] rows=i:2048 cols=i:2048
+L kv_rows_bf16_at g1,1,1 b256 s0 : latents=latents[3]@0[4096,512] rope_keys=rope_keys[3]@0[4096,64] latent_row=latent_new@0[512] rope_x=q_a@10240[64] cosine=_inputs@24576[32] sine=_inputs@24704[32] step=_inputs@24832[4] rank=i:512 rot=i:64
+L fp8_matvec_cols_cvt g32,1,1 b512 s0 : out=latent_q@0[4096] weight=w:model.layers.3.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.3.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=query@0[2048] groups=i:8 cols=i:512 depth=i:192 period=i:448 offset=i:0 x_stride=i:256
+L mla_q_rope_bf16_at g1,2,8 b128 s0 : q_t=q_t@0[1,1024,8] qr_t=qr_t@0[1,128,8] q_latent=latent_q@0[8192] x=query@0[2048] cosine=_inputs@24576[32] sine=_inputs@24704[32] heads=i:16 real=i:8 rank=i:512 rope_dim=i:64 x_stride=i:256 rope_at=i:192
+L mla_tc_at g64,1,1 b256 s69632 : numerator=numerator@0[1024,512] stats=stats@0[64,32] q_t=q_t@0[1024,8] qr_t=qr_t@0[128,8] cache_latent=latents[3]@0[4096,512] cache_rope=rope_keys[3]@0[4096,64] selected=selected@0[2048] step=_inputs@24832[4] heads=i:16 rank=i:512 rope_dim=i:64 selection_stride=i:0 splits_max=i:64 scale=f:1031798784
+L mla_flash_merge_at g16,4,1 b128 s0 : out=attended@0[16,512] numerator=numerator@0[1,64,8192] stats=stats@0[1,64,32] step=_inputs@24832[4] heads=i:16 rank=i:512 splits_max=i:64
+L fp8_matvec_heads_cvt g128,1,1 b128 s0 : out=heads_out@0[2048] weight=w:model.layers.3.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.3.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=attended@0[4096] rows=i:2048 cols=i:512 group=i:256 x_stride=i:512 period=i:448 offset=i:192
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=attn_out@0[6144] weight=w:model.layers.3.self_attn.o_proj:fp8:codes@0[3145728] scales=w:model.layers.3.self_attn.o_proj:fp8:scales@0[768] x=heads_out@0[2048] rows=i:6144 cols=i:2048
+L tp_all_reduce g24,1,1 b256 s0 : x=attn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 x_next@0+24576 attn_out@0+24576 _inputs@0+24576 w:model.layers.3.post_attention_layernorm.weight@0+24576 i:6144 f:925353388
+L router_bf16 g256,1,1 b1024 s0 : indices=route_ids@0[9] weights=route_weights@0[9] logits=router_logits@0[256] gate=w:model.layers.3.mlp.gate:bf16[0]@0[786432] x=norm@0[6144] bias=w:model.layers.3.mlp.gate.e_score_correction_bias@0[256] experts=i:256 cols=i:6144 k=i:8 scale=f:1075838976 arrivals=router_arrivals@0[1]
+L fp8_moe_cvt_gate_up g576,1,1 b128 s0 : act=moe_act@0[2304] gate=w:model.layers.3.mlp.experts:gate_proj:stacked:shared:codes@0[101056512] gate_scales=w:model.layers.3.mlp.experts:gate_proj:stacked:shared:scales@0[24672] up=w:model.layers.3.mlp.experts:up_proj:stacked:shared:codes@0[101056512] up_scales=w:model.layers.3.mlp.experts:up_proj:stacked:shared:scales@0[24672] x=norm@0[6144] ids=route_ids@0[9] k=i:9 experts=i:257 inter=i:256 up_row=i:0 stride=i:256 cols=i:6144
+L moe_mma/fp8_moe_mma16_down_at g384,1,1 b288 s0 : out=moe_sum@0[6144] down=w:model.layers.3.mlp.experts:down_proj:stacked:shared:codes@0[101056512] scales=w:model.layers.3.mlp.experts:down_proj:stacked:shared:scales@0[24672] act=moe_act@0[2304] weights=route_weights@0[9] ids=route_ids@0[9] k=i:9 experts=i:257 rows=i:6144 cols=i:256
+L tp_all_reduce g24,1,1 b256 s0 : x=moe_sum@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_add g24,1,1 b256 s0 : _inputs@0+24576 x_next@0+24576 moe_sum@0+24576 i:6144
+L glm_vx_gpu_rmsnorm g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 w:model.norm.weight@0+24576 i:6144 f:925353388
+L bf16_matvec4 g4840,1,1 b128 s0 : out=logits_local@0[19360] weight=w:lm_head:bf16[0]@0[59473920] x=norm@0[6144] rows=i:19360 cols=i:6144
+L argmax_pair g1,1,1 b1024 s0 : out=_greedy_pair@0[2] x=logits_local@0[19360] dim=i:19360 offset=i:0 threads=i:1024
+N all_gather in=_greedy_pair@0+8 out=_greedy_pairs@0+64
+L decode_next g1,1,1 b1 s0 : state=device.state@0[2] pairs=_greedy_pairs@0[16] ranks=i:8
+D device.state
+U device.state
+C capture
+L decode_inputs g25,1,1 b256 s0 : inputs=_inputs@0[6212] embed16=w:model.embed_tokens:bf16[0]@0[951582720] embed32=device.embed32@0[1] table=device.positions@0[278528] state=device.state@0[2] hidden=i:6144 width=i:68 vocab=i:154880 positions=i:4096 wide=i:0
+L glm_vx_gpu_rmsnorm g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 w:model.layers.0.input_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_matvec_cvt_tiles3 g344,1,1 b128 s0 : out=q_a@0[2752] weight_a=w:model.layers.0.self_attn.q_a_proj:fp8:codes@0[3145728] scales_a=w:model.layers.0.self_attn.q_a_proj:fp8:scales@0[768] rows_a=i:2048 weight_b=w:model.layers.0.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_b=w:model.layers.0.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_b=i:576 weight_c=w:model.layers.0.self_attn.indexer.wk:fp8:codes@0[196608] scales_c=w:model.layers.0.self_attn.indexer.wk:fp8:scales@0[48] rows_c=i:128 x=norm@0[6144] cols=i:6144
+L glm_vx_gpu_rmsnorm_pair g2,1,1 b1024 s0 : q_res@0+8192 q_a@0+8192 w:model.layers.0.self_attn.q_a_layernorm.weight@0+8192 i:2048 latent_new@0+2048 q_a@8192+2048 w:model.layers.0.self_attn.kv_a_layernorm.weight@0+2048 i:512 f:897988541
+L fp8_matvec_cvt_tiles g256,1,1 b128 s0 : out=query@0[2048] weight=w:model.layers.0.self_attn.q_b_proj:fp8:codes@0[1048576] scales=w:model.layers.0.self_attn.q_b_proj:fp8:scales@0[256] x=q_res@0[2048] rows=i:2048 cols=i:2048
+L kv_rows_bf16_at g1,1,1 b256 s0 : latents=latents[0]@0[4096,512] rope_keys=rope_keys[0]@0[4096,64] latent_row=latent_new@0[512] rope_x=q_a@10240[64] cosine=_inputs@24576[32] sine=_inputs@24704[32] step=_inputs@24832[4] rank=i:512 rot=i:64
+L glm_vx_gpu_index_key_at g1,1,1 b256 s0 : index_keys[0]@0+2097152 q_a@10496+512 w:model.layers.0.self_attn.indexer.k_norm.weight@0+512 w:model.layers.0.self_attn.indexer.k_norm.bias@0+512 _inputs@24576+128 _inputs@24704+128 _inputs@24832+16 i:128 i:64 f:897988541
+L glm_vx_gpu_copy g8,1,1 b256 s0 : selected@0+8192 positions@0+8192 i:2048
+L fp8_matvec_cols_cvt g32,1,1 b512 s0 : out=latent_q@0[4096] weight=w:model.layers.0.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.0.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=query@0[2048] groups=i:8 cols=i:512 depth=i:192 period=i:448 offset=i:0 x_stride=i:256
+L mla_q_rope_bf16_at g1,2,8 b128 s0 : q_t=q_t@0[1,1024,8] qr_t=qr_t@0[1,128,8] q_latent=latent_q@0[8192] x=query@0[2048] cosine=_inputs@24576[32] sine=_inputs@24704[32] heads=i:16 real=i:8 rank=i:512 rope_dim=i:64 x_stride=i:256 rope_at=i:192
+L mla_tc_at g64,1,1 b256 s69632 : numerator=numerator@0[1024,512] stats=stats@0[64,32] q_t=q_t@0[1024,8] qr_t=qr_t@0[128,8] cache_latent=latents[0]@0[4096,512] cache_rope=rope_keys[0]@0[4096,64] selected=selected@0[2048] step=_inputs@24832[4] heads=i:16 rank=i:512 rope_dim=i:64 selection_stride=i:0 splits_max=i:64 scale=f:1031798784
+L mla_flash_merge_at g16,4,1 b128 s0 : out=attended@0[16,512] numerator=numerator@0[1,64,8192] stats=stats@0[1,64,32] step=_inputs@24832[4] heads=i:16 rank=i:512 splits_max=i:64
+L fp8_matvec_heads_cvt g128,1,1 b128 s0 : out=heads_out@0[2048] weight=w:model.layers.0.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.0.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=attended@0[4096] rows=i:2048 cols=i:512 group=i:256 x_stride=i:512 period=i:448 offset=i:192
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=attn_out@0[6144] weight=w:model.layers.0.self_attn.o_proj:fp8:codes@0[3145728] scales=w:model.layers.0.self_attn.o_proj:fp8:scales@0[768] x=heads_out@0[2048] rows=i:6144 cols=i:2048
+L tp_all_reduce g24,1,1 b256 s0 : x=attn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 x_next@0+24576 attn_out@0+24576 _inputs@0+24576 w:model.layers.0.post_attention_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_moe_cvt_gate_up g384,1,1 b128 s0 : act=act@0[1536] gate=w:model.layers.0.mlp.gate_proj:fp8:codes@0[2359296] gate_scales=w:model.layers.0.mlp.gate_proj:fp8:scales@0[576] up=w:model.layers.0.mlp.up_proj:fp8:codes@0[2359296] up_scales=w:model.layers.0.mlp.up_proj:fp8:scales@0[576] x=norm@0[6144] ids=_expert_zero@0[1] k=i:1 experts=i:1 inter=i:1536 up_row=i:0 stride=i:1536 cols=i:6144
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=ffn_out@0[6144] weight=w:model.layers.0.mlp.down_proj:fp8:codes@0[2359296] scales=w:model.layers.0.mlp.down_proj:fp8:scales@0[576] x=act@0[1536] rows=i:6144 cols=i:1536
+L tp_all_reduce g24,1,1 b256 s0 : x=ffn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 x_next@0+24576 ffn_out@0+24576 w:model.layers.1.input_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_matvec_cvt_tiles3 g344,1,1 b128 s0 : out=q_a@0[2752] weight_a=w:model.layers.1.self_attn.q_a_proj:fp8:codes@0[3145728] scales_a=w:model.layers.1.self_attn.q_a_proj:fp8:scales@0[768] rows_a=i:2048 weight_b=w:model.layers.1.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_b=w:model.layers.1.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_b=i:576 weight_c=w:model.layers.1.self_attn.indexer.wk:fp8:codes@0[196608] scales_c=w:model.layers.1.self_attn.indexer.wk:fp8:scales@0[48] rows_c=i:128 x=norm@0[6144] cols=i:6144
+L glm_vx_gpu_rmsnorm_pair g2,1,1 b1024 s0 : q_res@0+8192 q_a@0+8192 w:model.layers.1.self_attn.q_a_layernorm.weight@0+8192 i:2048 latent_new@0+2048 q_a@8192+2048 w:model.layers.1.self_attn.kv_a_layernorm.weight@0+2048 i:512 f:897988541
+L fp8_matvec_cvt_tiles g256,1,1 b128 s0 : out=query@0[2048] weight=w:model.layers.1.self_attn.q_b_proj:fp8:codes@0[1048576] scales=w:model.layers.1.self_attn.q_b_proj:fp8:scales@0[256] x=q_res@0[2048] rows=i:2048 cols=i:2048
+L kv_rows_bf16_at g1,1,1 b256 s0 : latents=latents[1]@0[4096,512] rope_keys=rope_keys[1]@0[4096,64] latent_row=latent_new@0[512] rope_x=q_a@10240[64] cosine=_inputs@24576[32] sine=_inputs@24704[32] step=_inputs@24832[4] rank=i:512 rot=i:64
+L glm_vx_gpu_index_key_at g1,1,1 b256 s0 : index_keys[1]@0+2097152 q_a@10496+512 w:model.layers.1.self_attn.indexer.k_norm.weight@0+512 w:model.layers.1.self_attn.indexer.k_norm.bias@0+512 _inputs@24576+128 _inputs@24704+128 _inputs@24832+16 i:128 i:64 f:897988541
+L glm_vx_gpu_copy g8,1,1 b256 s0 : selected@0+8192 positions@0+8192 i:2048
+L fp8_matvec_cols_cvt g32,1,1 b512 s0 : out=latent_q@0[4096] weight=w:model.layers.1.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.1.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=query@0[2048] groups=i:8 cols=i:512 depth=i:192 period=i:448 offset=i:0 x_stride=i:256
+L mla_q_rope_bf16_at g1,2,8 b128 s0 : q_t=q_t@0[1,1024,8] qr_t=qr_t@0[1,128,8] q_latent=latent_q@0[8192] x=query@0[2048] cosine=_inputs@24576[32] sine=_inputs@24704[32] heads=i:16 real=i:8 rank=i:512 rope_dim=i:64 x_stride=i:256 rope_at=i:192
+L mla_tc_at g64,1,1 b256 s69632 : numerator=numerator@0[1024,512] stats=stats@0[64,32] q_t=q_t@0[1024,8] qr_t=qr_t@0[128,8] cache_latent=latents[1]@0[4096,512] cache_rope=rope_keys[1]@0[4096,64] selected=selected@0[2048] step=_inputs@24832[4] heads=i:16 rank=i:512 rope_dim=i:64 selection_stride=i:0 splits_max=i:64 scale=f:1031798784
+L mla_flash_merge_at g16,4,1 b128 s0 : out=attended@0[16,512] numerator=numerator@0[1,64,8192] stats=stats@0[1,64,32] step=_inputs@24832[4] heads=i:16 rank=i:512 splits_max=i:64
+L fp8_matvec_heads_cvt g128,1,1 b128 s0 : out=heads_out@0[2048] weight=w:model.layers.1.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.1.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=attended@0[4096] rows=i:2048 cols=i:512 group=i:256 x_stride=i:512 period=i:448 offset=i:192
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=attn_out@0[6144] weight=w:model.layers.1.self_attn.o_proj:fp8:codes@0[3145728] scales=w:model.layers.1.self_attn.o_proj:fp8:scales@0[768] x=heads_out@0[2048] rows=i:6144 cols=i:2048
+L tp_all_reduce g24,1,1 b256 s0 : x=attn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 x_next@0+24576 attn_out@0+24576 _inputs@0+24576 w:model.layers.1.post_attention_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_moe_cvt_gate_up g384,1,1 b128 s0 : act=act@0[1536] gate=w:model.layers.1.mlp.gate_proj:fp8:codes@0[2359296] gate_scales=w:model.layers.1.mlp.gate_proj:fp8:scales@0[576] up=w:model.layers.1.mlp.up_proj:fp8:codes@0[2359296] up_scales=w:model.layers.1.mlp.up_proj:fp8:scales@0[576] x=norm@0[6144] ids=_expert_zero@0[1] k=i:1 experts=i:1 inter=i:1536 up_row=i:0 stride=i:1536 cols=i:6144
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=ffn_out@0[6144] weight=w:model.layers.1.mlp.down_proj:fp8:codes@0[2359296] scales=w:model.layers.1.mlp.down_proj:fp8:scales@0[576] x=act@0[1536] rows=i:6144 cols=i:1536
+L tp_all_reduce g24,1,1 b256 s0 : x=ffn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 x_next@0+24576 ffn_out@0+24576 w:model.layers.2.input_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_matvec_cvt_tiles3 g344,1,1 b128 s0 : out=q_a@0[2752] weight_a=w:model.layers.2.self_attn.q_a_proj:fp8:codes@0[3145728] scales_a=w:model.layers.2.self_attn.q_a_proj:fp8:scales@0[768] rows_a=i:2048 weight_b=w:model.layers.2.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_b=w:model.layers.2.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_b=i:576 weight_c=w:model.layers.2.self_attn.indexer.wk:fp8:codes@0[196608] scales_c=w:model.layers.2.self_attn.indexer.wk:fp8:scales@0[48] rows_c=i:128 x=norm@0[6144] cols=i:6144
+L glm_vx_gpu_rmsnorm_pair g2,1,1 b1024 s0 : q_res@0+8192 q_a@0+8192 w:model.layers.2.self_attn.q_a_layernorm.weight@0+8192 i:2048 latent_new@0+2048 q_a@8192+2048 w:model.layers.2.self_attn.kv_a_layernorm.weight@0+2048 i:512 f:897988541
+L fp8_matvec_cvt_tiles g256,1,1 b128 s0 : out=query@0[2048] weight=w:model.layers.2.self_attn.q_b_proj:fp8:codes@0[1048576] scales=w:model.layers.2.self_attn.q_b_proj:fp8:scales@0[256] x=q_res@0[2048] rows=i:2048 cols=i:2048
+L kv_rows_bf16_at g1,1,1 b256 s0 : latents=latents[2]@0[4096,512] rope_keys=rope_keys[2]@0[4096,64] latent_row=latent_new@0[512] rope_x=q_a@10240[64] cosine=_inputs@24576[32] sine=_inputs@24704[32] step=_inputs@24832[4] rank=i:512 rot=i:64
+L glm_vx_gpu_index_key_at g1,1,1 b256 s0 : index_keys[2]@0+2097152 q_a@10496+512 w:model.layers.2.self_attn.indexer.k_norm.weight@0+512 w:model.layers.2.self_attn.indexer.k_norm.bias@0+512 _inputs@24576+128 _inputs@24704+128 _inputs@24832+16 i:128 i:64 f:897988541
+L glm_vx_gpu_copy g8,1,1 b256 s0 : selected@0+8192 positions@0+8192 i:2048
+L fp8_matvec_cols_cvt g32,1,1 b512 s0 : out=latent_q@0[4096] weight=w:model.layers.2.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.2.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=query@0[2048] groups=i:8 cols=i:512 depth=i:192 period=i:448 offset=i:0 x_stride=i:256
+L mla_q_rope_bf16_at g1,2,8 b128 s0 : q_t=q_t@0[1,1024,8] qr_t=qr_t@0[1,128,8] q_latent=latent_q@0[8192] x=query@0[2048] cosine=_inputs@24576[32] sine=_inputs@24704[32] heads=i:16 real=i:8 rank=i:512 rope_dim=i:64 x_stride=i:256 rope_at=i:192
+L mla_tc_at g64,1,1 b256 s69632 : numerator=numerator@0[1024,512] stats=stats@0[64,32] q_t=q_t@0[1024,8] qr_t=qr_t@0[128,8] cache_latent=latents[2]@0[4096,512] cache_rope=rope_keys[2]@0[4096,64] selected=selected@0[2048] step=_inputs@24832[4] heads=i:16 rank=i:512 rope_dim=i:64 selection_stride=i:0 splits_max=i:64 scale=f:1031798784
+L mla_flash_merge_at g16,4,1 b128 s0 : out=attended@0[16,512] numerator=numerator@0[1,64,8192] stats=stats@0[1,64,32] step=_inputs@24832[4] heads=i:16 rank=i:512 splits_max=i:64
+L fp8_matvec_heads_cvt g128,1,1 b128 s0 : out=heads_out@0[2048] weight=w:model.layers.2.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.2.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=attended@0[4096] rows=i:2048 cols=i:512 group=i:256 x_stride=i:512 period=i:448 offset=i:192
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=attn_out@0[6144] weight=w:model.layers.2.self_attn.o_proj:fp8:codes@0[3145728] scales=w:model.layers.2.self_attn.o_proj:fp8:scales@0[768] x=heads_out@0[2048] rows=i:6144 cols=i:2048
+L tp_all_reduce g24,1,1 b256 s0 : x=attn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 x_next@0+24576 attn_out@0+24576 _inputs@0+24576 w:model.layers.2.post_attention_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_moe_cvt_gate_up g384,1,1 b128 s0 : act=act@0[1536] gate=w:model.layers.2.mlp.gate_proj:fp8:codes@0[2359296] gate_scales=w:model.layers.2.mlp.gate_proj:fp8:scales@0[576] up=w:model.layers.2.mlp.up_proj:fp8:codes@0[2359296] up_scales=w:model.layers.2.mlp.up_proj:fp8:scales@0[576] x=norm@0[6144] ids=_expert_zero@0[1] k=i:1 experts=i:1 inter=i:1536 up_row=i:0 stride=i:1536 cols=i:6144
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=ffn_out@0[6144] weight=w:model.layers.2.mlp.down_proj:fp8:codes@0[2359296] scales=w:model.layers.2.mlp.down_proj:fp8:scales@0[576] x=act@0[1536] rows=i:6144 cols=i:1536
+L tp_all_reduce g24,1,1 b256 s0 : x=ffn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 x_next@0+24576 ffn_out@0+24576 w:model.layers.3.input_layernorm.weight@0+24576 i:6144 f:925353388
+L fp8_matvec_cvt_tiles3 g328,1,1 b128 s0 : out=q_a@0[2752] weight_a=w:model.layers.3.self_attn.q_a_proj:fp8:codes@0[3145728] scales_a=w:model.layers.3.self_attn.q_a_proj:fp8:scales@0[768] rows_a=i:2048 weight_b=w:model.layers.3.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_b=w:model.layers.3.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_b=i:576 weight_c=w:model.layers.3.self_attn.kv_a_proj_with_mqa:fp8:codes@0[884736] scales_c=w:model.layers.3.self_attn.kv_a_proj_with_mqa:fp8:scales@0[240] rows_c=i:0 x=norm@0[6144] cols=i:6144
+L glm_vx_gpu_rmsnorm_pair g2,1,1 b1024 s0 : q_res@0+8192 q_a@0+8192 w:model.layers.3.self_attn.q_a_layernorm.weight@0+8192 i:2048 latent_new@0+2048 q_a@8192+2048 w:model.layers.3.self_attn.kv_a_layernorm.weight@0+2048 i:512 f:897988541
+L fp8_matvec_cvt_tiles g256,1,1 b128 s0 : out=query@0[2048] weight=w:model.layers.3.self_attn.q_b_proj:fp8:codes@0[1048576] scales=w:model.layers.3.self_attn.q_b_proj:fp8:scales@0[256] x=q_res@0[2048] rows=i:2048 cols=i:2048
+L kv_rows_bf16_at g1,1,1 b256 s0 : latents=latents[3]@0[4096,512] rope_keys=rope_keys[3]@0[4096,64] latent_row=latent_new@0[512] rope_x=q_a@10240[64] cosine=_inputs@24576[32] sine=_inputs@24704[32] step=_inputs@24832[4] rank=i:512 rot=i:64
+L fp8_matvec_cols_cvt g32,1,1 b512 s0 : out=latent_q@0[4096] weight=w:model.layers.3.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.3.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=query@0[2048] groups=i:8 cols=i:512 depth=i:192 period=i:448 offset=i:0 x_stride=i:256
+L mla_q_rope_bf16_at g1,2,8 b128 s0 : q_t=q_t@0[1,1024,8] qr_t=qr_t@0[1,128,8] q_latent=latent_q@0[8192] x=query@0[2048] cosine=_inputs@24576[32] sine=_inputs@24704[32] heads=i:16 real=i:8 rank=i:512 rope_dim=i:64 x_stride=i:256 rope_at=i:192
+L mla_tc_at g64,1,1 b256 s69632 : numerator=numerator@0[1024,512] stats=stats@0[64,32] q_t=q_t@0[1024,8] qr_t=qr_t@0[128,8] cache_latent=latents[3]@0[4096,512] cache_rope=rope_keys[3]@0[4096,64] selected=selected@0[2048] step=_inputs@24832[4] heads=i:16 rank=i:512 rope_dim=i:64 selection_stride=i:0 splits_max=i:64 scale=f:1031798784
+L mla_flash_merge_at g16,4,1 b128 s0 : out=attended@0[16,512] numerator=numerator@0[1,64,8192] stats=stats@0[1,64,32] step=_inputs@24832[4] heads=i:16 rank=i:512 splits_max=i:64
+L fp8_matvec_heads_cvt g128,1,1 b128 s0 : out=heads_out@0[2048] weight=w:model.layers.3.self_attn.kv_b_proj:fp8_absorb:codes@0[458752] scales=w:model.layers.3.self_attn.kv_b_proj:fp8_absorb:scales@0[112] x=attended@0[4096] rows=i:2048 cols=i:512 group=i:256 x_stride=i:512 period=i:448 offset=i:192
+L fp8_matvec_cvt_tiles g768,1,1 b128 s0 : out=attn_out@0[6144] weight=w:model.layers.3.self_attn.o_proj:fp8:codes@0[3145728] scales=w:model.layers.3.self_attn.o_proj:fp8:scales@0[768] x=heads_out@0[2048] rows=i:6144 cols=i:2048
+L tp_all_reduce g24,1,1 b256 s0 : x=attn_out@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_residual_rmsnorm8 g1,1,1 b1024 s0 : norm@0+24576 x_next@0+24576 attn_out@0+24576 _inputs@0+24576 w:model.layers.3.post_attention_layernorm.weight@0+24576 i:6144 f:925353388
+L router_bf16 g256,1,1 b1024 s0 : indices=route_ids@0[9] weights=route_weights@0[9] logits=router_logits@0[256] gate=w:model.layers.3.mlp.gate:bf16[0]@0[786432] x=norm@0[6144] bias=w:model.layers.3.mlp.gate.e_score_correction_bias@0[256] experts=i:256 cols=i:6144 k=i:8 scale=f:1075838976 arrivals=router_arrivals@0[1]
+L fp8_moe_cvt_gate_up g576,1,1 b128 s0 : act=moe_act@0[2304] gate=w:model.layers.3.mlp.experts:gate_proj:stacked:shared:codes@0[101056512] gate_scales=w:model.layers.3.mlp.experts:gate_proj:stacked:shared:scales@0[24672] up=w:model.layers.3.mlp.experts:up_proj:stacked:shared:codes@0[101056512] up_scales=w:model.layers.3.mlp.experts:up_proj:stacked:shared:scales@0[24672] x=norm@0[6144] ids=route_ids@0[9] k=i:9 experts=i:257 inter=i:256 up_row=i:0 stride=i:256 cols=i:6144
+L moe_mma/fp8_moe_mma16_down_at g384,1,1 b288 s0 : out=moe_sum@0[6144] down=w:model.layers.3.mlp.experts:down_proj:stacked:shared:codes@0[101056512] scales=w:model.layers.3.mlp.experts:down_proj:stacked:shared:scales@0[24672] act=moe_act@0[2304] weights=route_weights@0[9] ids=route_ids@0[9] k=i:9 experts=i:257 rows=i:6144 cols=i:256
+L tp_all_reduce g24,1,1 b256 s0 : x=moe_sum@0[6144] mine=_tp_peers.data[0]@0[12288] my_flags=_tp_peers.data[0]@49152[24] epochs=_tp_peers.epochs@0[24] d0=_tp_peers.data[0]@0[12288] d1=_tp_peers.data[1]@0[12288] d2=_tp_peers.data[2]@0[12288] d3=_tp_peers.data[3]@0[12288] d4=_tp_peers.data[4]@0[12288] d5=_tp_peers.data[5]@0[12288] d6=_tp_peers.data[6]@0[12288] d7=_tp_peers.data[7]@0[12288] f0=_tp_peers.data[0]@49152[24] f1=_tp_peers.data[1]@49152[24] f2=_tp_peers.data[2]@49152[24] f3=_tp_peers.data[3]@49152[24] f4=_tp_peers.data[4]@49152[24] f5=_tp_peers.data[5]@49152[24] f6=_tp_peers.data[6]@49152[24] f7=_tp_peers.data[7]@49152[24] ranks=i:8 n=i:6144
+L glm_vx_gpu_add g24,1,1 b256 s0 : _inputs@0+24576 x_next@0+24576 moe_sum@0+24576 i:6144
+L glm_vx_gpu_rmsnorm g1,1,1 b1024 s0 : norm@0+24576 _inputs@0+24576 w:model.norm.weight@0+24576 i:6144 f:925353388
+L bf16_matvec4 g4840,1,1 b128 s0 : out=logits_local@0[19360] weight=w:lm_head:bf16[0]@0[59473920] x=norm@0[6144] rows=i:19360 cols=i:6144
+L argmax_pair g1,1,1 b1024 s0 : out=_greedy_pair@0[2] x=logits_local@0[19360] dim=i:19360 offset=i:0 threads=i:1024
+N all_gather in=_greedy_pair@0+8 out=_greedy_pairs@0+64
+L decode_next g1,1,1 b1 s0 : state=device.state@0[2] pairs=_greedy_pairs@0[16] ranks=i:8
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+U device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
+G replay
+D device.state
