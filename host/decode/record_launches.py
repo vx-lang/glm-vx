@@ -433,6 +433,8 @@ def main():
     p.add_argument('--prefill-rows', type=int, default=PREFILL_OPTIONS['prefill_rows'])
     p.add_argument('--prefill-attention', choices=('mha_tc', 'mla_tc'), default=PREFILL_OPTIONS['prefill_attention'],
                    help="prefill_attention: 'mla_tc' runs the attention past index_topk in the absorbed form")
+    p.add_argument('--prefill-wk', choices=('fp8', 'bf16'), default=PREFILL_OPTIONS.get('prefill_wk', 'fp8'),
+                   help="prefill_wk: 'bf16' runs the indexer's wk as SGLang does, on its bfloat16 dequant (#90)")
     p.add_argument('--rank', type=int, default=0, help='with --ranks: this rank of a tensor-parallel job')
     p.add_argument('--ranks', type=int, default=1,
                    help="the job's ranks, as gpu/tp_serve.build_rank makes them (the README's one-shot sums)")
@@ -443,7 +445,8 @@ def main():
     model = load_model(args.checkpoint, args.layers)
     options = {**OPTIONS, **DECODE_OPTIONS}
     if args.prompt:
-        options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows, prefill_attention=args.prefill_attention)
+        options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows, prefill_attention=args.prefill_attention,
+                       prefill_wk=args.prefill_wk)
         ctx = PrefillRecorder()
         record_libraries(ctx)
     else:

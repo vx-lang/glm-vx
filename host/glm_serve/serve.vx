@@ -50,6 +50,8 @@ struct Options {
   prefill_rows : i64,
   // --prefill-attention mla_tc (else mha_tc): glm_decode's enable_prefill.
   mla_tc : bool,
+  // --prefill-wk bf16 (else fp8): glm_decode's enable_prefill, the indexer's wk as SGLang runs it (#90).
+  wk_bf16 : bool,
   test_vocab : i64,
   test_eos : Vec<i64>,
   command_log : String,
@@ -124,7 +126,7 @@ fn usage() -> void {
   eprintln!("usage: glm-vx-serve --checkpoint DIR --build gpu/build --front BINARY [--tokenizer tokenizer.json]");
   eprintln!("         [--host 127.0.0.1] [--port 8000] [--tp N] [--max-context 8192] [--token-budget 8192]");
   eprintln!("         [--max-waiting 32] [--max-pending-events 64] [--prefill-chunk 16] [--prefill-rows 2048]");
-  eprintln!("         [--prefill-attention mha_tc|mla_tc]");
+  eprintln!("         [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16]");
   eprintln!("       glm-vx-serve --test-model VOCAB [--test-eos ID,..] ... (the CPU test model, no GPU)");
   eprintln!("       --front - : the link is this program's own standard input and output");
 }
@@ -134,7 +136,8 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     follower : false, rank : 0i64, ranks : 1i64, checkpoint : String::new(), build : String::new(),
     front : String::new(), tokenizer : String::new(), host : text(&lit("127.0.0.1" as *const u8, 9)),
     port : 8000i64, heartbeat_ms : -1i64, max_context : 8192i64, token_budget : 8192i64, max_waiting : 32i64,
-    max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, test_vocab : 0i64,
+    max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false,
+    test_vocab : 0i64,
     test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
   };
   let mut i = 1;
@@ -171,6 +174,11 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
       if flag_is(v, "mla_tc" as *const u8, 6) { o.mla_tc = true; }
       else if flag_is(v, "mha_tc" as *const u8, 6) { o.mla_tc = false; }
       else { return Result<Options, Vec<u8>>::Err(lit("--prefill-attention takes mha_tc or mla_tc" as *const u8, 42)); }
+    }
+    else if flag_is(a, "--prefill-wk" as *const u8, 12) {
+      if flag_is(v, "bf16" as *const u8, 4) { o.wk_bf16 = true; }
+      else if flag_is(v, "fp8" as *const u8, 3) { o.wk_bf16 = false; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--prefill-wk takes fp8 or bf16" as *const u8, 30)); }
     }
     else if flag_is(a, "--test-model" as *const u8, 12) { o.test_vocab = number(v); }
     else if flag_is(a, "--test-eos" as *const u8, 10) { o.test_eos = numbers(v); }
@@ -221,7 +229,7 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
   };
   let mut e = new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks)?;
   e.join(files, network)?;
-  enable_prefill(&mut e, &build, o.prefill_rows, o.mla_tc)?;
+  enable_prefill(&mut e, &build, o.prefill_rows, o.mla_tc, o.wk_bf16)?;
   let vocab = e.vocab;
   let positions = match e.table.config_int("max_position_embeddings" as *const u8, 23) {
     Result<i64, Vec<u8>>::Ok(v) => { v }

@@ -72,12 +72,15 @@ def main():
     p.add_argument('--ranks', type=int, default=1, help='a tensor-parallel job of N ranks (gpu/tp_serve.start)')
     p.add_argument('--prefill-attention', choices=('mha_tc', 'mla_tc'), default=PREFILL_OPTIONS['prefill_attention'],
                    help="prefill_attention: 'mla_tc' runs the attention past index_topk in the absorbed form")
+    p.add_argument('--prefill-wk', choices=('fp8', 'bf16'), default=PREFILL_OPTIONS.get('prefill_wk', 'fp8'),
+                   help="prefill_wk: 'bf16' runs the indexer's wk as SGLang does, on its bfloat16 dequant (#90)")
     args = p.parse_args()
     from gpu.tp_serve import build_rank, load_model, start
     prompt = [int(t) for t in Path(args.prompt).read_text().split()]
     options = dict(DECODE_OPTIONS)
     if args.prefill_rows:
-        options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows, prefill_attention=args.prefill_attention)
+        options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows, prefill_attention=args.prefill_attention,
+                       prefill_wk=args.prefill_wk)
     if args.ranks > 1:
         if args.time:
             raise SystemExit('--time replays one rank\'s graph: a job of several ranks is timed end to end on the 8 GPUs')
