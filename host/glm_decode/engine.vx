@@ -567,7 +567,7 @@ impl Engine {
     let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
     let part = self.fp8_part(prefix, w, s, 1)?;
     if part.rows != self.heads * (self.nope + self.value) || part.cols != self.rank {
-      return err<Absorb>(lit("kv_b_proj's part is not heads x (nope + value) rows of rank columns" as *const u8, 65));
+      return err<Absorb>(lit("kv_b_proj's part is not heads x (nope + value) rows of rank columns" as *const u8, 67));
     }
     let uk = self.buf(weight_key(prefix, ":bf16_absorb:uk_t" as *const u8, 17), self.heads * self.rank * self.nope * 2i64)?;
     let uv = self.buf(weight_key(prefix, ":bf16_absorb:uv" as *const u8, 15), self.heads * self.value * self.rank * 2i64)?;
@@ -584,7 +584,7 @@ impl Engine {
     let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
     let split = split_of(prefix);
     if split == 2 {
-      return err<Bf16>(lit("a bfloat16 dequant split by columns" as *const u8, 34));
+      return err<Bf16>(lit("a bfloat16 dequant split by columns" as *const u8, 35));
     }
     let part = self.fp8_part(prefix, w, s, split)?;
     let b = self.buf(weight_key(prefix, ":bf16_dequant[0]" as *const u8, 16), part.rows * part.cols * 2i64)?;
