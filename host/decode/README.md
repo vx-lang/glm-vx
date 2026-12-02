@@ -119,6 +119,19 @@ It adds two kinds of weight to the upload:
 - each of its Linears' scales as `:fp8:cublaslt-scales`. That is gpu/cublaslt.py's `pack_weight_scales` layout,
   which for GLM-5.3's widths is the stored scales.
 
+`--prefill-attention mla_tc` (gpu/resident.py's `prefill_attention='mla_tc'`, #81) runs the attention past
+`index_topk` in the absorbed form on the tensor cores, as SGLang's flashmla_sparse, where Python takes it (rank 512,
+rope 64, at most 16 heads a rank):
+- `q_latent = W_UK^T q_nope` as one batched bfloat16 cuBLASLt matmul over the heads (gpu_sys's
+  `bf16_matmul_strided`);
+- `mla_prefill_sparse_tc` over each query's selected rows of the bf16 cache;
+- `W_UV` as another batched matmul.
+
+There is no `kv_b_proj` over every cached key. It adds `kv_b_proj`'s two absorbs in bfloat16
+(`:bf16_absorb:uk_t`, `:bf16_absorb:uv`). These are made at upload from the block-FP8 codes and scales, as
+`_bf16_absorb` makes them. The plan lists them as `A` lines, and `check_decode.py --static` recomputes their bytes
+from the shards.
+
 Its scratch buffers are made on first use, under ResidentGLM's names.
 
 **No GPU:**

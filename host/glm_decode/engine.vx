@@ -41,6 +41,24 @@ struct Fill {
   data : Vec<u8>,
 }
 
+// kv_b_proj's two MLA absorbs in bfloat16 for prefill_attention='mla_tc' (gpu/resident.py's
+// _bf16_absorb), made at upload from the block-FP8 codes and scales (tensors `codes` and `scales`)
+// of this rank's `heads` heads, rows row0 .. of nope + value rows each: `uk` W_UK^T a head
+// [heads, rank, nope] and `uv` W_UV a head [heads, value, rank], `rank` being kv_b_proj's columns.
+struct Absorb {
+  uk : i32,
+  uv : i32,
+  codes : i32,
+  scales : i32,
+  row0 : i64,
+  heads : i64,
+  nope : i64,
+  value : i64,
+  rank : i64,
+}
+
+impl Copy for Absorb {}
+
 struct Fp8 {
   codes : i32,
   scales : i32,
@@ -138,6 +156,7 @@ struct Engine {
   k : Kernels,
   pieces : Vec<Piece>,
   fills : Vec<Fill>,
+  absorbs : Vec<Absorb>,
   layers : Vec<Layer>,
   // The model's sizes.
   hidden : i64,
@@ -518,6 +537,24 @@ impl Engine {
                       blocks * block_cols * 4i64)?;
     }
     return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// kv_b_proj `prefix`'s two absorbs in bfloat16 (gpu/resident.py's _bf16_absorb) for this rank's
+  /// heads, made at upload: the buffers `prefix:bf16_absorb:uk_t` (W_UK^T, [heads, rank, nope]) and
+  /// `:uv` (W_UV, [heads, value, rank]), ResidentGLM's upload keys.
+  pub fn absorb(self : &mut Engine, prefix : &Vec<u8>) -> Result<Absorb, Vec<u8>> {
+    let w = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
+    let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
+    let part = self.fp8_part(prefix, w, s, 1)?;
+    if part.rows != self.heads * (self.nope + self.value) || part.cols != self.rank {
+      return err<Absorb>(lit("kv_b_proj's part is not heads x (nope + value) rows of rank columns" as *const u8, 65));
+    }
+    let uk = self.buf(weight_key(prefix, ":bf16_absorb:uk_t" as *const u8, 17), self.heads * self.rank * self.nope * 2i64)?;
+    let uv = self.buf(weight_key(prefix, ":bf16_absorb:uv" as *const u8, 15), self.heads * self.value * self.rank * 2i64)?;
+    let a = Absorb { uk : uk, uv : uv, codes : w, scales : s, row0 : self.part_start(self.info(w).d0, 1),
+                     heads : self.heads, nope : self.nope, value : self.value, rank : self.rank };
+    self.absorbs.push(a);
+    return Result<Absorb, Vec<u8>>::Ok(a);
   }
 
   // A block-FP8 Linear `prefix`: its codes (`prefix.weight`) and scales (`.weight_scale_inv`) as stored,
@@ -1432,6 +1469,38 @@ impl Engine {
       push_dec(&mut out, q.stride);
       out.push(10u8);
     }
+    // `A uk uv codes-shard codes-byte scales-shard scales-byte cols scale-cols row0 heads nope value`:
+    // an absorb pair, from the codes and the scale grid that start at those bytes of their shards.
+    for i in 0..self.absorbs.len() {
+      let a = self.absorbs[i];
+      let ct = &self.table.tensors[a.codes];
+      let st = &self.table.tensors[a.scales];
+      push_lit(&mut out, "A " as *const u8, 2);
+      push_text(&mut out, &self.bufs.names[a.uk]);
+      out.push(32u8);
+      push_text(&mut out, &self.bufs.names[a.uv]);
+      out.push(32u8);
+      push_text(&mut out, &self.table.shards[ct.shard].name);
+      out.push(32u8);
+      push_dec(&mut out, self.table.shards[ct.shard].data_start + ct.start);
+      out.push(32u8);
+      push_text(&mut out, &self.table.shards[st.shard].name);
+      out.push(32u8);
+      push_dec(&mut out, self.table.shards[st.shard].data_start + st.start);
+      out.push(32u8);
+      push_dec(&mut out, a.rank);
+      out.push(32u8);
+      push_dec(&mut out, self.info(a.scales).d1);
+      out.push(32u8);
+      push_dec(&mut out, a.row0);
+      out.push(32u8);
+      push_dec(&mut out, a.heads);
+      out.push(32u8);
+      push_dec(&mut out, a.nope);
+      out.push(32u8);
+      push_dec(&mut out, a.value);
+      out.push(10u8);
+    }
     return out;
   }
 
@@ -1491,7 +1560,85 @@ impl Engine {
         total = total + bytes;
       }
     }
+    for i in 0..self.absorbs.len() {
+      let a = self.absorbs[i];
+      let ct = &self.table.tensors[a.codes];
+      let st = &self.table.tensors[a.scales];
+      let codes_from = self.table.shards[ct.shard].data_start + ct.start;
+      let scales_from = self.table.shards[st.shard].data_start + st.start;
+      let scale_cols = self.info(a.scales).d1;
+      let mut uk = zeros(a.heads * a.rank * a.nope * 2i64);
+      let mut uv = zeros(a.heads * a.value * a.rank * 2i64);
+      absorb_bits(&maps[ct.shard], codes_from, &maps[st.shard], scales_from, scale_cols, a, &mut uk, &mut uv);
+      self.bufs.upload_at(a.uk, 0i64, &uk)?;
+      self.bufs.upload_at(a.uv, 0i64, &uv)?;
+      total = total + (uk.len() + uv.len()) as i64;
+    }
     return Result<i64, Vec<u8>>::Ok(total);
+  }
+}
+
+// An E4M3FN code as float32, exactly (glm_vx/checkpoint.py's FP8_E4M3FN_TABLE: (1 + m / 8) 2^(e - 7),
+// m 2^-9 when e is 0, the sign copied, and a positive quiet NaN for the codes 0x7F and 0xFF).
+fn e4m3_value(c : u8) -> f32 {
+  let ex = ((c >> 3u8) & 15u8) as i32;
+  let m = (c & 7u8) as i32;
+  if ex == 15 && m == 7 {
+    return f32::from_bits(2143289344u32);
+  }
+  let power = if ex == 0 { 127 - 9 } else { 127 + ex - 10 };
+  let whole = if ex == 0 { m } else { 8 + m };
+  let mag = (whole as f32) * f32::from_bits((power as u32) << 23u32);
+  if (c & 128u8) != 0u8 {
+    return -mag;
+  }
+  return mag;
+}
+
+// float32 `v` as bfloat16 bits, nearest even (gpu/resident.py's _bf16_bits, the same u64 sum).
+fn bf16_bits_of(v : f32) -> u16 {
+  let b = v.to_bits() as u64;
+  return ((b + 32767u64 + ((b >> 16u64) & 1u64)) >> 16u64) as u16;
+}
+
+// One absorb pair's bytes (gpu/resident.py's _bf16_absorb): each code of kv_b_proj's rows row0 ..
+// times its 128x128 block's scale in float32 (glm_vx/checkpoint.py's dequantize_block_fp8), rounded
+// to bfloat16; row h (nope + value) + j of the part is head h's j-th, nope then value rows.
+fn absorb_bits(codes : &Mapping, codes_from : i64, scales : &Mapping, scales_from : i64, scale_cols : i64, a : Absorb,
+               uk : &mut Vec<u8>, uv : &mut Vec<u8>) -> void {
+  let width = a.nope + a.value;
+  let blocks = ceil_div(a.rank, 128i64);
+  let mut scale_row = Vec<f32>::with_capacity(blocks as i32);
+  for j in 0..(a.heads * width) {
+    let row = a.row0 + j;
+    let head = j / width;
+    let within = j % width;
+    if j == 0i64 || row % 128i64 == 0i64 {
+      scale_row = Vec<f32>::with_capacity(blocks as i32);
+      for c in 0..blocks {
+        let at = scales_from + ((row / 128i64) * scale_cols + c) * 4i64;
+        let mut w = 0u32;
+        for k in 0..4 {
+          w = w | ((scales.byte(at + k as i64) as u32) << ((8 * k) as u32));
+        }
+        scale_row.push(f32::from_bits(w));
+      }
+    }
+    for c in 0..a.rank {
+      let v = e4m3_value(codes.byte(codes_from + row * a.rank + c)) * scale_row[(c / 128i64) as i32];
+      let bits = bf16_bits_of(v);
+      let at = if within < a.nope { ((head * a.rank + c) * a.nope + within) * 2i64 }
+               else { ((head * a.value + (within - a.nope)) * a.rank + c) * 2i64 };
+      let lo = (bits & 255u16) as u8;
+      let hi = (bits >> 8u16) as u8;
+      if within < a.nope {
+        uk[at as i32] = lo;
+        uk[(at + 1i64) as i32] = hi;
+      } else {
+        uv[at as i32] = lo;
+        uv[(at + 1i64) as i32] = hi;
+      }
+    }
   }
 }
 
@@ -1610,7 +1757,7 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
   let width = if moe_inter > dense_inter { moe_inter } else { dense_inter };
   let mut e = Engine {
     live : live, gpu : gpu, stream : stream, table : table, bufs : Bufs::new(live), lk : lk, k : k,
-    pieces : Vec<Piece>::new(), fills : Vec<Fill>::new(), layers : Vec<Layer>::new(),
+    pieces : Vec<Piece>::new(), fills : Vec<Fill>::new(), absorbs : Vec<Absorb>::new(), layers : Vec<Layer>::new(),
     hidden : hidden, heads : heads, q_rank : q_rank, rank : rank, rot : rot, nope : nope, value : value,
     index_heads : index_heads, index_dim : index_dim, index_topk : index_topk, experts : experts, top_k : top_k,
     moe_inter : moe_inter, dense_inter : dense_inter, vocab : vocab, cap : cap, splits_max : 64i64,

@@ -1614,14 +1614,67 @@ const DESC_A_SCALE_MODE : i32 = 31;
 const DESC_B_SCALE_MODE : i32 = 32;
 const SCALE_VEC128_32F : i32 = 4;
 const SCALE_BLK128x128_32F : i32 = 5;
+// A layout's strided batch (cublasLt.h's CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, an i32, and
+// CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, an i64 count of elements).
+const LAYOUT_BATCH_COUNT : i32 = 5;
+const LAYOUT_STRIDED_BATCH_OFFSET : i32 = 6;
+
+/// gpu/cublaslt.py's Bf16Matmul keywords beyond the shape: `batch` matmuls in one call, matmul b on
+/// x + b x_stride, W + b w_stride and out + b out_stride (elements), with row strides x_ld, w_ld and
+/// out_ld. MLA's per-head absorbs over prefill rows use it, each head's columns of a
+/// [rows, heads, width] matrix. `plain_strides(n, k)` is one matmul over packed rows.
+struct LtStrides {
+  batch : u64,
+  x_ld : u64,
+  w_ld : u64,
+  out_ld : u64,
+  x_stride : u64,
+  w_stride : u64,
+  out_stride : u64,
+}
+
+impl Copy for LtStrides {}
+
+pub fn plain_strides(n : u64, k : u64) -> LtStrides {
+  return LtStrides { batch : 1u64, x_ld : k, w_ld : k, out_ld : n, x_stride : 0u64, w_stride : 0u64, out_stride : 0u64 };
+}
+
+pub fn batched_strides(batch : u64, x_ld : u64, w_ld : u64, out_ld : u64, x_stride : u64, w_stride : u64,
+                       out_stride : u64) -> LtStrides {
+  return LtStrides { batch : batch, x_ld : x_ld, w_ld : w_ld, out_ld : out_ld, x_stride : x_stride, w_stride : w_stride,
+                     out_stride : out_stride };
+}
+
+// One more than the last element (of `width` per row, `rows` rows `ld` apart) that matmul `batch - 1`
+// reads or writes, `stride` after the one before: gpu/cublaslt.py's Bf16Matmul size check. Every
+// factor is at most 2^40 (bf16_matmul_strided's bounds), so no product passes 2^63.
+fn lt_extent(batch : u64, stride : u64, rows : u64, ld : u64, width : u64) -> u64 {
+  return (batch - 1u64) * stride + (rows - 1u64) * ld + width;
+}
+
+fn lt_set_layout(layout : *mut i8, attribute : i32, value : i64, bytes : u64) -> Result<i32, CuError> {
+  let mut v : i64 = value;
+  let typed : *mut i64 = &mut v;
+  let p : *mut i8 = typed;
+  return lt_checked(unsafe { cublasLtMatrixLayoutSetAttribute(layout, attribute, p as *const i8, bytes) },
+                    "cublasLtMatrixLayoutSetAttribute" as *const i8);
+}
+
+// The count is an i32: the low 4 bytes of the i64 on this little-endian target.
+fn lt_set_batch(layout : *mut i8, batch : u64, stride : u64) -> Result<i32, CuError> {
+  lt_set_layout(layout, LAYOUT_BATCH_COUNT, batch as i64, 4u64)?;
+  return lt_set_layout(layout, LAYOUT_STRIDED_BATCH_OFFSET, stride as i64, 8u64);
+}
 
 /// A cuBLASLt matmul on a workspace that the caller keeps and passes to each run, as
 /// gpu/resident.py's prefill shares one workspace between all its matmuls on one stream. One of:
 /// - gpu/cublaslt.py's Fp8BlockMatmul ('weights_a', out float32): out = dequant(x) dequant(W)^T for
 ///   m tokens, x [mp, k] e4m3 codes with VEC128 scales [k / 128, mp], W [n, k] e4m3 codes with
 ///   128x128 block scales [ceil(n / 128), roundup(k / 128, 4)];
-/// - its Bf16Matmul with plain strides: out = x W^T, x [mp, k] and W [n, k] bfloat16 bits.
-/// Either way float32 sums and out float32 [mp, n], token i's n outputs at out[i n .. (i + 1) n].
+/// - its Bf16Matmul: out = x W^T, x [mp, k] and W [n, k] bfloat16 bits; with plain strides, or with
+///   its batch and strides (`LtStrides`).
+/// Either way float32 sums and out float32 [mp, n], token i's n outputs at out[i n .. (i + 1) n]
+/// (at out[i out_ld ..] with strides).
 /// mp (`padded_m`) is m rounded up to a multiple of 4, so rows m .. mp - 1 of x are multiplied too
 /// and their outputs are not used. It owns its handle, descriptor and layouts; the algorithm is
 /// cuBLASLt's heuristic for the workspace's size, as in gpu/cublaslt.py.
@@ -1637,6 +1690,7 @@ struct LtMatmul {
   n : u64,
   k : u64,
   workspace_bytes : u64,
+  strides : LtStrides,
 
   invariant true,
 }
@@ -1657,7 +1711,7 @@ impl Gpu {
     if m < 1u64 || n < 1u64 || k < 128u64 || k % 128u64 != 0u64 || m > 1048576u64 || n > 1048576u64 || k > 1048576u64 {
       return Result<LtMatmul, CuError>::Err(refused("gpu_sys: fp8_block_matmul needs 1 <= m, n <= 2^20 and k a multiple of 128 to 2^20" as *const i8));
     }
-    return lt_matmul(m, n, k, workspace, true);
+    return lt_matmul(m, n, k, workspace, true, plain_strides(n, k));
   }
 
   /// gpu/cublaslt.py's Bf16Matmul(m, n, k, workspace=) with plain strides, on `workspace`. k must be
@@ -1666,17 +1720,33 @@ impl Gpu {
     if m < 1u64 || n < 1u64 || k < 8u64 || k % 8u64 != 0u64 || m > 1048576u64 || n > 1048576u64 || k > 1048576u64 {
       return Result<LtMatmul, CuError>::Err(refused("gpu_sys: bf16_matmul_on needs 1 <= m, n <= 2^20 and k a multiple of 8 to 2^20" as *const i8));
     }
-    return lt_matmul(m, n, k, workspace, false);
+    return lt_matmul(m, n, k, workspace, false, plain_strides(n, k));
+  }
+
+  /// gpu/cublaslt.py's Bf16Matmul(m, n, k, batch=, x_ld=, w_ld=, out_ld=, x_stride=, w_stride=,
+  /// out_stride=, workspace=) on `workspace`: `s.batch` matmuls in one call (cuBLASLt's strided
+  /// batch). k must be a multiple of 8, x_ld and w_ld at least k, out_ld at least n, the batch 1 to
+  /// 2^16, and the row and batch strides at most 2^40 elements.
+  pub fn bf16_matmul_strided(self : &Gpu, m : u64, n : u64, k : u64, s : LtStrides, workspace : &DeviceMemory) -> Result<LtMatmul, CuError> {
+    if m < 1u64 || n < 1u64 || k < 8u64 || k % 8u64 != 0u64 || m > 1048576u64 || n > 1048576u64 || k > 1048576u64 {
+      return Result<LtMatmul, CuError>::Err(refused("gpu_sys: bf16_matmul_strided needs 1 <= m, n <= 2^20 and k a multiple of 8 to 2^20" as *const i8));
+    }
+    let most = 1099511627776u64;
+    if s.batch < 1u64 || s.batch > 65536u64 || s.x_ld < k || s.w_ld < k || s.out_ld < n || s.x_ld > most || s.w_ld > most
+       || s.out_ld > most || s.x_stride > most || s.w_stride > most || s.out_stride > most {
+      return Result<LtMatmul, CuError>::Err(refused("gpu_sys: bf16_matmul_strided's batch or strides out of range" as *const i8));
+    }
+    return lt_matmul(m, n, k, workspace, false, s);
   }
 }
 
-fn lt_matmul(m : u64, n : u64, k : u64, workspace : &DeviceMemory, fp8 : bool) -> Result<LtMatmul, CuError> {
+fn lt_matmul(m : u64, n : u64, k : u64, workspace : &DeviceMemory, fp8 : bool, s : LtStrides) -> Result<LtMatmul, CuError> {
   let padded_m = (m + 3u64) / 4u64 * 4u64;
   // The handle, descriptor and layouts go into the value as soon as each is made, so that its drop
   // destroys whichever were made when a later step fails.
   let mut made = LtMatmul { handle : null_mut<i8>(), desc : null_mut<i8>(), a : null_mut<i8>(), b : null_mut<i8>(),
                             c : null_mut<i8>(), heuristic : empty_heuristic(), fp8 : fp8, padded_m : padded_m, n : n,
-                            k : k, workspace_bytes : workspace.bytes };
+                            k : k, workspace_bytes : workspace.bytes, strides : s };
   let mut handle : *mut i8 = null_mut<i8>();
   lt_checked(unsafe { cublasLtCreate(&mut handle) }, "cublasLtCreate" as *const i8)?;
   made.handle = handle;
@@ -1691,9 +1761,14 @@ fn lt_matmul(m : u64, n : u64, k : u64, workspace : &DeviceMemory, fp8 : bool) -
     lt_set_desc_i32(desc, DESC_A_SCALE_MODE, SCALE_BLK128x128_32F)?;
     lt_set_desc_i32(desc, DESC_B_SCALE_MODE, SCALE_VEC128_32F)?;
   }
-  made.a = lt_layout(in_type, k, n, k)?;
-  made.b = lt_layout(in_type, k, padded_m, k)?;
-  made.c = lt_layout(CUDA_R_32F, n, padded_m, n)?;
+  made.a = lt_layout(in_type, k, n, s.w_ld)?;
+  made.b = lt_layout(in_type, k, padded_m, s.x_ld)?;
+  made.c = lt_layout(CUDA_R_32F, n, padded_m, s.out_ld)?;
+  if s.batch > 1u64 {
+    lt_set_batch(made.a, s.batch, s.w_stride)?;
+    lt_set_batch(made.b, s.batch, s.x_stride)?;
+    lt_set_batch(made.c, s.batch, s.out_stride)?;
+  }
   if fp8 {
     // The heuristic refuses the block-scale modes without scale pointers; the workspace's address
     // stands in until a run sets the real ones (gpu/cublaslt.py does the same).
@@ -1763,15 +1838,19 @@ impl LtMatmul {
   }
 
   /// The bfloat16 matmul on `stream`: `out` float32 [padded_m, n], `x` the bfloat16 bits of
-  /// [padded_m, k], `w` those of [n, k]. Each must be at least that large, and `workspace` at least
-  /// the one it was made on (`out` and `workspace` by shared reference, as in run_fp8).
+  /// [padded_m, k], `w` those of [n, k] (with strides: up to the last element its last matmul
+  /// touches). Each must be at least that large, and `workspace` at least the one it was made on
+  /// (`out` and `workspace` by shared reference, as in run_fp8).
   pub fn run_bf16(self : &LtMatmul, out : &DeviceMemory, x : &DeviceMemory, w : &DeviceMemory, workspace : &DeviceMemory,
                   stream : &Stream) -> Result<i32, CuError> {
     if self.fp8 {
       return Result<i32, CuError>::Err(refused("gpu_sys: run_bf16 of an fp8 matmul" as *const i8));
     }
-    if out.bytes < self.padded_m * self.n * 4u64 || x.bytes < self.padded_m * self.k * 2u64 || w.bytes < self.n * self.k * 2u64
-       || workspace.bytes < self.workspace_bytes {
+    let s = self.strides;
+    let m = self.padded_m;
+    if out.bytes < lt_extent(s.batch, s.out_stride, m, s.out_ld, self.n) * 4u64
+       || x.bytes < lt_extent(s.batch, s.x_stride, m, s.x_ld, self.k) * 2u64
+       || w.bytes < lt_extent(s.batch, s.w_stride, self.n, s.w_ld, self.k) * 2u64 || workspace.bytes < self.workspace_bytes {
       return Result<i32, CuError>::Err(refused("gpu_sys: bf16 matmul memory smaller than its matrices" as *const i8));
     }
     if !usable_on(out.state, stream.raw) || !usable_on(x.state, stream.raw) || !usable_on(w.state, stream.raw)
