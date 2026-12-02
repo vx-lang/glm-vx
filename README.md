@@ -164,7 +164,7 @@ Tests: `pytest tests kernels/test_backend.py` (CPU), `pytest gpu` (the kernels o
 
 [docs/TP-SERVING-PLAN.md](docs/TP-SERVING-PLAN.md) has the plan: MTP speculative decoding under tensor
 parallelism, time to first token (the prompt's chunks still run some steps a token at a time), the same-VM SGLang
-comparison, and batched decode.
+comparison, and batched decode ([docs/BATCHED-DECODE.md](docs/BATCHED-DECODE.md), #82).
 
 The project began as a CPU engine: the full GLM-5.3 GGUF checkpoint ran on the CPU through all 78 layers
 ([docs/GGUF.md](docs/GGUF.md), [REPORT.md](REPORT.md), [docs/OPTIMIZATION-PROGRESS.md](docs/OPTIMIZATION-PROGRESS.md)).
