@@ -17,6 +17,9 @@
 //       --prefill-attention mla_tc         prefill's attention past index_topk in the absorbed form on the
 //                                          tensor cores (gpu/resident.py's prefill_attention='mla_tc');
 //                                          the default is mha_tc
+//       --prefill-wk bf16                  prefill's indexer wk as SGLang runs it: the bfloat16 rows times
+//                                          wk dequantized to bfloat16 (prefill_wk='bf16', #90); the
+//                                          default is fp8
 //       --rank R --ranks N                 rank R of a tensor-parallel job of N (gpu/tp.py's split, the
 //                                          README's one-shot sums): on GPU R, its slice of the model.
 //                                          Live, every rank runs with the same arguments but R, and
@@ -154,7 +157,7 @@ fn say(what : &Vec<u8>) -> void {
 
 pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   if args.len() < 4 {
-    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--rope-table FILE] [--logits-from K]");
+    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--rope-table FILE] [--logits-from K]");
     return 2;
   }
   let mut dry = false;
@@ -170,6 +173,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut time_n = 0i64;
   let mut prefill_rows = 0i64;
   let mut mla_tc = false;
+  let mut wk_bf16 = false;
   let mut tp_rank = 0i64;
   let mut tp_ranks = 1i64;
   let mut i = 4;
@@ -209,6 +213,14 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         mla_tc = true;
       } else if !is_flag(&args[i + 1], "mha_tc" as *const u8, 6) {
         println!("--prefill-attention takes mha_tc or mla_tc");
+        return 2;
+      }
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-wk" as *const u8, 12) {
+      if is_flag(&args[i + 1], "bf16" as *const u8, 4) {
+        wk_bf16 = true;
+      } else if !is_flag(&args[i + 1], "fp8" as *const u8, 3) {
+        println!("--prefill-wk takes fp8 or bf16");
         return 2;
       }
       i = i + 2;
@@ -255,7 +267,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
   }
   if prefill_rows > 0i64 {
-    match enable_prefill(&mut e, &build, prefill_rows, mla_tc) {
+    match enable_prefill(&mut e, &build, prefill_rows, mla_tc, wk_bf16) {
       Result<i32, Vec<u8>>::Ok(_z) => {}
       Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
     }

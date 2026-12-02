@@ -778,7 +778,8 @@ impl Copy for LtWeight {}
 
 /// A layer's Linears that prefill runs on cuBLASLt (the dense MLP's only in a dense layer, the
 /// indexer's only with a full one), and with prefill_attention='mla_tc' kv_b_proj's two bfloat16
-/// absorbs (`uk`, `uv`; else -1).
+/// absorbs (`uk`, `uv`; else -1). With prefill_wk='bf16' the indexer's wk is `wk16`, its bfloat16
+/// dequant (else -1), and `wk` has no cuBLASLt scales.
 struct LtLayer {
   q_a : LtWeight,
   q_b : LtWeight,
@@ -788,6 +789,7 @@ struct LtLayer {
   kv_b : LtWeight,
   uk : i32,
   uv : i32,
+  wk16 : i32,
   o : LtWeight,
   gate : LtWeight,
   up : LtWeight,
@@ -821,6 +823,9 @@ struct Prefill {
   // off) instead of kv_b_proj over every cached key and mha_prefill_sparse.
   mla_tc : bool,
   mla_sparse_tc : i32,
+  // prefill_wk='bf16' (#90): the indexer's wk over the rows as SGLang runs it, the bf16 rows times wk
+  // dequantized to bfloat16 (lt_bf16), instead of the e4m3 rows times its block-FP8 codes.
+  wk_bf16 : bool,
   iq_rows : i32,
   q_bf16 : i32,
   chunk_scores : i32,

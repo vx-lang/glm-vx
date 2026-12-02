@@ -213,7 +213,7 @@ class ResidentGLM:
                  topk='auto', long_topk='position', mla_kernel='decode', matvec_kernels='hand', mtp=False,
                  norm_block=256, fuse_glue=True, index_kernel='mma',
                  topk_blocks_from=65536, topk_bitmap=False, fold_shared=False, fuse_router=False, moe_down2=False, moe_mma=False, fuse_mla_q=False,
-                 device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens',
+                 device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens', prefill_wk='fp8',
                  fuse_tp_norm=0, tp=None):
         if getattr(model, 'packed_weights', False):
             raise NotImplementedError('ResidentGLM supports expanded float32 weights only')
@@ -300,6 +300,12 @@ class ResidentGLM:
         if prefill_attention not in ('tokens', 'mha', 'mha_tc', 'mla_tc'):
             raise ValueError("prefill_attention must be 'tokens', 'mha', 'mha_tc' or 'mla_tc'")
         self.prefill_attention = prefill_attention
+        # prefill_wk (#90): with prefill_gemm='cublaslt', the indexer's block-FP8 wk over the rows as cuBLASLt's block-FP8
+        # matmul on e4m3 rows ('fp8'), or as SGLang runs it: wk dequantized to bfloat16 once, the rows rounded to
+        # bfloat16, float32 sums and out ('bf16', _prefill_cublaslt_bf16, as weights_proj). Decode's wk is not affected.
+        if prefill_wk not in ('fp8', 'bf16'):
+            raise ValueError("prefill_wk must be 'fp8' or 'bf16'")
+        self.prefill_wk = prefill_wk
         if topk not in ('auto', 'sort', 'radix'):
             raise ValueError("topk must be 'auto', 'sort' or 'radix'")
         self._topk_choice = topk
@@ -2536,6 +2542,12 @@ class ResidentGLM:
         if bool(self.config.get('attention_bias', False)) and prefix.endswith(('q_a_proj', 'kv_a_proj_with_mqa', 'o_proj')):
             raise NotImplementedError('prefill_chunk does not add attention biases yet')
         rows, cols = out.shape[1], x.shape[1]
+        if (self.prefill_gemm == 'cublaslt' and self.prefill_wk == 'bf16' and prefix.endswith('.indexer.wk')
+                and self._format(prefix) == 'fp8' and cols % 8 == 0):
+            bits, shape = self._bf16_dequant(prefix)
+            if tuple(shape) != (rows, cols):
+                raise ValueError(f'{prefix}: weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
+            return self._prefill_cublaslt_bf16(bits, rows, cols, x, out, count)
         if self.prefill_gemm == 'cublaslt' and self._format(prefix) == 'fp8' and cols % 128 == 0:
             codes, _, shape = self._fp8_weight(prefix)
             if tuple(shape) != (rows, cols):
@@ -2620,6 +2632,18 @@ class ResidentGLM:
                 matmul = Bf16Matmul(self._lt, m, n, k, workspace=self._prefill_workspace, **layout)
             self._lt_matmuls[key] = matmul
         return matmul
+
+    def _bf16_dequant(self, prefix):
+        """(bfloat16 bits uint16, (N, K)): the block-FP8 Linear `prefix` dequantized (each code times its block's scale in
+        float32, glm_vx/checkpoint.py's dequantize_block_fp8) and rounded to bfloat16, uploaded once, as SGLang dequantizes
+        a block-FP8 indexer wk at load (prefill_wk='bf16')."""
+        key = prefix + ':bf16_dequant'
+        entry = self._weights.get(key)
+        if entry is None:
+            w = np.asarray(self.model._weight(prefix + '.weight'), np.float32)
+            entry = self._weights[key] = (self._upload_weight(key, _bf16_bits(np.ascontiguousarray(w)), 'uint16'),
+                                          tuple(w.shape))
+        return entry
 
     def _bf16_absorb(self, prefix):
         """kv_b_proj's two MLA absorbs in bfloat16, as SGLang keeps w_kc and w_vc for its absorbed attention: W_UK^T a head
