@@ -777,7 +777,8 @@ struct LtWeight {
 impl Copy for LtWeight {}
 
 /// A layer's Linears that prefill runs on cuBLASLt (the dense MLP's only in a dense layer, the
-/// indexer's only with a full one).
+/// indexer's only with a full one), and with prefill_attention='mla_tc' kv_b_proj's two bfloat16
+/// absorbs (`uk`, `uv`; else -1).
 struct LtLayer {
   q_a : LtWeight,
   q_b : LtWeight,
@@ -785,6 +786,8 @@ struct LtLayer {
   wk : LtWeight,
   wq_b : LtWeight,
   kv_b : LtWeight,
+  uk : i32,
+  uv : i32,
   o : LtWeight,
   gate : LtWeight,
   up : LtWeight,
@@ -813,6 +816,11 @@ struct Prefill {
   rows_bf16_f32 : i32,
   mha_tc : i32,
   mha_sparse : i32,
+  // prefill_attention='mla_tc' where gpu/resident.py takes it (a bf16 cache, rank 512, rope 64 and
+  // at most 16 heads a rank): past index_topk, the absorbed attention (mla_prefill_sparse_tc, -1 when
+  // off) instead of kv_b_proj over every cached key and mha_prefill_sparse.
+  mla_tc : bool,
+  mla_sparse_tc : i32,
   iq_rows : i32,
   q_bf16 : i32,
   chunk_scores : i32,
@@ -828,11 +836,13 @@ struct Prefill {
   grouped_plan : i32,
   grouped_gemm : i32,
   layers : Vec<LtLayer>,
-  // The cuBLASLt matmuls made so far (live), by kind (0 block FP8, 1 bfloat16) and shape.
+  // The cuBLASLt matmuls made so far (live), by kind (0 block FP8, 1 bfloat16, 2 bfloat16 with a
+  // batch and strides), shape and strides.
   lt_kind : Vec<i32>,
   lt_m : Vec<i64>,
   lt_n : Vec<i64>,
   lt_k : Vec<i64>,
+  lt_strides : Vec<LtStrides>,
   lts : Vec<LtMatmul>,
   // The layer whose full indexer chose this chunk's selection, or -1.
   selected_layer : i64,

@@ -16,6 +16,7 @@ extern "C" {
   pub fn cublasLtMatmulDescSetAttribute(desc : *mut i8, attribute : i32, value : *const i8, bytes : u64) -> i32;
   pub fn cublasLtMatrixLayoutCreate(layout : *mut *mut i8, data_type : i32, rows : u64, cols : u64, ld : i64) -> i32;
   pub fn cublasLtMatrixLayoutDestroy(layout : *mut i8) -> i32;
+  pub fn cublasLtMatrixLayoutSetAttribute(layout : *mut i8, attribute : i32, value : *const i8, bytes : u64) -> i32;
   pub fn cublasLtMatmulPreferenceCreate(preference : *mut *mut i8) -> i32;
   pub fn cublasLtMatmulPreferenceDestroy(preference : *mut i8) -> i32;
   pub fn cublasLtMatmulPreferenceSetAttribute(preference : *mut i8, attribute : i32, value : *const i8, bytes : u64) -> i32;
