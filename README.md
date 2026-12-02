@@ -6,19 +6,54 @@ per GPU for tensor parallelism and serves an OpenAI-style `/v1/completions` API 
 PyTorch, vLLM, SGLang or Transformers runs when it serves. The Python host (`glm_vx/`, `gpu/`) stays: the Vx host is
 checked against it, and the tests and benchmarks use it.
 
-**Status (2026-11-20).** GLM-5.3 in block FP8 serves on 8x H200 with `--tp 8`. At batch 1 it decodes faster than
-SGLang on two of three workloads; time to first token is still well behind. One request at a time: there is no
-batched decode yet. These numbers are the Python host's. The Vx host gives its tokens on the 4-layer proxy at 1 and 8
-GPUs ([evidence/h200-20261201-engine](evidence/h200-20261201-engine/README.md)); on GLM-5.3 itself it is not checked
-or timed yet.
+**Status (2026-12-02).** GLM-5.3 in block FP8 serves on 8x H200 with `--tp 8`, and `host/build/glm-vx-serve` gives
+the same tokens as the Python engine on it ([evidence/h200-20261202-infx](evidence/h200-20261202-infx/README.md)).
+Measured against SGLang:
+- **At batch 1, without speculative decoding, glm-vx decodes as fast as SGLang or faster.** That is the one
+  comparison where it leads.
+- **Under load it is about 10x behind.** It decodes one request at a time, with no batched decode. InferenceX
+  measures engines with many requests in flight: at 8k in / 1k out glm-vx makes 58.5 tok/s/GPU at any concurrency,
+  while InferenceX lists SGLang at 572 tok/s/GPU at 50 tok/s/user.
+- **Prompt processing is far behind:** time to first token is 3x SGLang's at 1k tokens and 20-40x at 32k (55-114 s
+  against 2.6 s).
+- **SGLang's published GLM numbers use speculative decoding (MTP)**, which emits several tokens a step. glm-vx has
+  none, so against those numbers it is likely behind at batch 1 too. That is not measured.
+- **It cannot serve past 65,536 tokens of context** (the model allows 1,048,576), and it serves a completion subset
+  of OpenAI's API (no chat, no tool calls).
+
+#80 tracks each gap and its issue. The three that decide the comparison are batched decode (#82),
+prompt processing (#81) and speculative decoding (#16).
 
 ## Numbers
 
-GLM-5.3 (block FP8), 8x H200, `--tp 8`, batch 1. Both engines measured with SGLang 0.5.22's own benchmark client.
+### Under load, as InferenceX measures (2026-12-02)
+
+glm-vx-serve, GLM-5.3 (block FP8), 8x H200, `--tp 8`, measured with SemiAnalysis InferenceX's own client and
+fixed-sequence method: random prompts within 0.8-1x of the lengths, 10x the concurrency in prompts. tok/s/GPU counts
+input and output tokens; tok/s/user is 1000 / time per output token. Method and data:
+[evidence/h200-20261202-infx](evidence/h200-20261202-infx/README.md).
+
+| workload | concurrency | tok/s/GPU | tok/s/user | time to first token |
+|---|---|---|---|---|
+| 1k in / 1k out | 1 | 29.9 | 124 | 0.25 s |
+| 8k in / 1k out | 1 | 58.5 | 112 | 9.4 s |
+| 8k in / 1k out | 4 | 58.9 | 113 | 61.7 s (queued behind the others) |
+| *SGLang FP8, GLM-5, InferenceX's page, 8k / 1k* | swept | *788 / 572 / 395* | *30 / 50 / 75* | |
+
+The SGLang row is InferenceX's published data for GLM-5 on H200 (2026-03-19 to 05-19). It is not our measurement,
+and the page is marked "Unofficial Deployment ... may be modified or out of date".
+
+### Batch 1, without speculative decoding (2026-11-20)
+
+The Python host, one request at a time, both engines measured with SGLang 0.5.22's own benchmark client.
+- These numbers do not show throughput under load.
+- SGLang ran without speculative decoding (MTP), which its published GLM configs use.
+- SGLang was measured once, on another VM.
+
 The method, the evidence for each number and the caveats are in
 [docs/TP-SERVING-PLAN.md](docs/TP-SERVING-PLAN.md#where-we-stand-updated-2026-11-20).
 
-| workload | glm-vx | SGLang | glm-vx / SGLang |
+| workload, batch 1 | glm-vx | SGLang, no MTP | glm-vx / SGLang |
 |---|---|---|---|
 | W1, 1000 tokens in, 1000 out: time per output token | **8.55 ms** | 9.18 ms | 0.93 |
 | ShareGPT, 50 conversations: time per output token | **8.34 ms** | 9.00 ms | 0.93 |
@@ -27,8 +62,8 @@ The method, the evidence for each number and the caveats are in
 | W3: time to first token | 114 s | 2.6 s | 43 |
 | GSM8K, 5-shot, 200 questions | 0.920 | 0.915 and 0.935 (two runs) | the same |
 
-SGLang was measured once, on another VM, and without speculative decoding (its NEXTN typically cuts the time per
-token 1.5-2x). A same-VM comparison with and without it is next.
+SGLang's NEXTN speculative decoding accepts about 3.5 tokens a step on GLM-5 (#16). Without MTP, glm-vx's steps
+would need to be about 3.5x faster to tie with it at concurrency 1.
 
 ## How Vx comes into play
 
