@@ -1,0 +1,7 @@
+{
+  "results": {},
+  "failures": [
+    "the program carries 0 distinct kernel images, not 1",
+    "direct: gpu_sys_check exited -6"
+  ]
+}
