@@ -579,7 +579,7 @@ impl Engine {
     let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
     let split = split_of(prefix);
     if split == 2 {
-      return err<Bf16>(lit("a bfloat16 dequant split by columns" as *const u8, 34));
+      return err<Bf16>(lit("a bfloat16 dequant split by columns" as *const u8, 35));
     }
     let part = self.fp8_part(prefix, w, s, split)?;
     let b = self.buf(weight_key(prefix, ":bf16_dequant[0]" as *const u8, 16), part.rows * part.cols * 2i64)?;
