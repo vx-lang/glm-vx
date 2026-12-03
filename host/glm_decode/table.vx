@@ -284,6 +284,27 @@ impl Table {
     return Result<i64, Vec<u8>>::Err(missing(&key));
   }
 
+  /// config.json's `key` as a bool: true only when it holds `true` (absent or anything else: false).
+  pub fn config_bool(self : &Table, p : *const u8, n : i32) -> bool
+  requires valid(p, n)
+  requires initialized(p, n)
+  {
+    let key = lit(p, n);
+    let i = entry_of(&self.config, &key);
+    match &self.config {
+      Tree::Object(entries) => {
+        if i >= 0 {
+          match &entries[i].value {
+            Tree::Bool(v) => { return *v; }
+            _ => {}
+          }
+        }
+      }
+      _ => {}
+    }
+    return false;
+  }
+
   /// config.json's number at `key` (an integer or not).
   pub fn config_float(self : &Table, p : *const u8, n : i32) -> Result<f64, Vec<u8>>
   requires valid(p, n)

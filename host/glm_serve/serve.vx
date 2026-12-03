@@ -211,7 +211,7 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
     Result<Folder, FileError>::Ok(f) => { f }
     Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the build folder" as *const u8, 28)); }
   };
-  let mut e = new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks)?;
+  let mut e = new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks, false)?;
   e.join(files, network)?;
   enable_prefill(&mut e, &build, o.prefill_rows)?;
   let vocab = e.vocab;

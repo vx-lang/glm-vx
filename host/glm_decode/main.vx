@@ -19,6 +19,13 @@
 //                                          Live, every rank runs with the same arguments but R, and
 //                                          VX_NCCL_ID_FILE (std::collective's join_job); a dry run
 //                                          writes rank R's launches and plan
+//       --mtp K [--rounds R] [--accept A]  MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with K
+//                                          drafts a round, after a prefill (--prefill-rows) under tensor
+//                                          parallelism: live, --generate N tokens, written to
+//                                          OUT_DIR/tokens-mtp.txt (position, token) and rounds-mtp.txt
+//                                          (each round's position, drafts, accepted drafts and device ms);
+//                                          a dry run is the prompt and R rounds (default 3), each
+//                                          accepting A drafts (default all), as record_launches --mtp
 //       --time W,N                         after those steps, W untimed and N timed replays of the
 //                                          last step's graph (Engine::time_replays): writes
 //                                          OUT_DIR/timing-vx.txt, one replay's device time in ms a line.
@@ -29,6 +36,7 @@
 // rank the network (NCCL).
 import glm_decode::engine;
 import glm_decode::launch;
+import glm_decode::mtp;
 import glm_decode::prefill;
 import std::fs;
 import std::net;
@@ -149,6 +157,88 @@ fn say(what : &Vec<u8>) -> void {
   }
 }
 
+// --mtp K, live: the prompt, then rounds until `generate` tokens, each round's device time between events
+// recorded on the engine's stream at its start and after its last launch (the host waits for the verify
+// step's tokens inside it).
+fn run_mtp(files : &Files, e : &mut Engine, model : &Folder, prompt : &Vec<i64>, k : i64, generate : i64,
+           out_dir : &String) -> i32 {
+  let mut s = match mtp_prompt(e, model, prompt) {
+    Result<Spec, Vec<u8>>::Ok(s) => { s }
+    Result<Spec, Vec<u8>>::Err(m) => { say(&m); return 1; }
+  };
+  let share = index_share(e);
+  let mut out = Vec<i64>::new();
+  out.push(s.token);
+  let mut lines = Vec<u8>::new();
+  let mut rounds = Vec<u8>::new();
+  let mut times = Vec<f32>::new();
+  // The two events, kept in the engine after its step slots' (an event made here would hold the GPU).
+  let slot = e.events.len();
+  for _i in 0..2 {
+    match cu<Event>(e.gpu[0].event()) {
+      Result<Event, Vec<u8>>::Ok(v) => { e.events.push(v); }
+      Result<Event, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    }
+  }
+  while (out.len() as i64) < generate {
+    let left = generate - out.len() as i64;
+    let drafts = if k < left { k } else { left };
+    let at = e.position;
+    let before = s.accepted;
+    match e.stream[0].record(&e.events[slot]) {
+      Result<i32, CuError>::Ok(_z) => {}
+      Result<i32, CuError>::Err(_c) => { println!("glm_decode: cannot record an event"); return 1; }
+    }
+    let got = match mtp_round(e, &mut s, drafts, -1i64, share) {
+      Result<Vec<i64>, Vec<u8>>::Ok(t) => { t }
+      Result<Vec<i64>, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    };
+    match e.stream[0].record(&e.events[slot + 1]) {
+      Result<i32, CuError>::Ok(_z) => {}
+      Result<i32, CuError>::Err(_c) => { println!("glm_decode: cannot record an event"); return 1; }
+    }
+    match e.events[slot + 1].synchronize() {
+      Result<i32, CuError>::Ok(_z) => {}
+      Result<i32, CuError>::Err(_c) => { println!("glm_decode: cannot wait for an event"); return 1; }
+    }
+    let ms = match e.events[slot].elapsed_ms(&e.events[slot + 1]) {
+      Result<f32, CuError>::Ok(v) => { v }
+      Result<f32, CuError>::Err(_c) => { 0.0f32 }
+    };
+    times.push(ms);
+    push_dec(&mut rounds, at);
+    rounds.push(32u8);
+    push_dec(&mut rounds, drafts);
+    rounds.push(32u8);
+    push_dec(&mut rounds, s.accepted - before);
+    rounds.push(32u8);
+    push_text(&mut rounds, &ms.to_string().to_bytes());
+    rounds.push(10u8);
+    for i in 0..got.len() {
+      if (out.len() as i64) < generate {
+        out.push(got[i]);
+      }
+    }
+  }
+  let first = prompt.len() as i64;
+  for i in 0..out.len() {
+    push_dec(&mut lines, first + i as i64);
+    lines.push(32u8);
+    push_dec(&mut lines, out[i]);
+    lines.push(10u8);
+  }
+  let mut total = 0.0f32;
+  for i in 0..times.len() {
+    total = total + times[i];
+  }
+  let rc = write_all(files, &path_in(out_dir, "tokens-mtp.txt" as *const u8, 14), &lines)
+           + write_all(files, &path_in(out_dir, "rounds-mtp.txt" as *const u8, 14), &rounds);
+  println!("glm_decode: MTP {} tokens in {} rounds of up to {} drafts: {} of {} drafts accepted, {} tokens a round; rounds {} ms in all ({} ms a token after the first)",
+           out.len(), s.rounds, k, s.accepted, s.drafted, ((out.len() as i64 - 1i64) as f32) / (s.rounds as f32), total,
+           total / ((out.len() as i64 - 1i64) as f32));
+  return rc;
+}
+
 pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   if args.len() < 4 {
     println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--rope-table FILE] [--logits-from K]");
@@ -168,6 +258,9 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut prefill_rows = 0i64;
   let mut tp_rank = 0i64;
   let mut tp_ranks = 1i64;
+  let mut mtp = 0i64;
+  let mut rounds = 3i64;
+  let mut accept = -1i64;
   let mut i = 4;
   while i < args.len() {
     if is_flag(&args[i], "--dry-run" as *const u8, 9) {
@@ -206,6 +299,15 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     } else if i + 1 < args.len() && is_flag(&args[i], "--ranks" as *const u8, 7) {
       tp_ranks = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--mtp" as *const u8, 5) {
+      mtp = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--rounds" as *const u8, 8) {
+      rounds = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--accept" as *const u8, 8) {
+      accept = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      i = i + 2;
     } else if i + 1 < args.len() && is_flag(&args[i], "--rope-table" as *const u8, 12) {
       rope_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
       i = i + 2;
@@ -214,7 +316,8 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
       return 2;
     }
   }
-  if cap < 1i64 || generate < 0i64 || logits_from < 0i64 || prefill_rows < 0i64 || tp_rank < 0i64 || tp_ranks < 1i64 {
+  if cap < 1i64 || generate < 0i64 || logits_from < 0i64 || prefill_rows < 0i64 || tp_rank < 0i64 || tp_ranks < 1i64
+     || mtp < 0i64 || mtp > 7i64 || rounds < 0i64 {
     println!("glm_decode: a bad number");
     return 2;
   }
@@ -234,7 +337,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
       Result<Vec<u8>, i32>::Err(rc) => { return rc; }
     };
   }
-  let mut e = match new_engine(!dry, &model, &build, cap, &rope, tp_rank, tp_ranks) {
+  let mut e = match new_engine(!dry, &model, &build, cap, &rope, tp_rank, tp_ranks, mtp > 0i64) {
     Result<Engine, Vec<u8>>::Ok(e) => { e }
     Result<Engine, Vec<u8>>::Err(m) => { say(&m); return 1; }
   };
@@ -244,6 +347,16 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   }
   if prefill_rows > 0i64 {
     match enable_prefill(&mut e, &build, prefill_rows) {
+      Result<i32, Vec<u8>>::Ok(_z) => {}
+      Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    }
+  }
+  if mtp > 0i64 {
+    if prefill_rows < 1i64 {
+      println!("glm_decode: --mtp needs --prefill-rows");
+      return 2;
+    }
+    match enable_mtp(&mut e, &build) {
       Result<i32, Vec<u8>>::Ok(_z) => {}
       Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
     }
@@ -261,6 +374,25 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     for t in 0..(prompt.len() - 1) {
       head.push(prompt[t]);
     }
+  }
+  if dry && mtp > 0i64 {
+    let mut s = match mtp_prompt(&mut e, &model, &prompt) {
+      Result<Spec, Vec<u8>>::Ok(s) => { s }
+      Result<Spec, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    };
+    let share = index_share(&e);
+    for _r in 0..rounds {
+      match mtp_round(&mut e, &mut s, mtp, accept, share) {
+        Result<Vec<i64>, Vec<u8>>::Ok(_t) => {}
+        Result<Vec<i64>, Vec<u8>>::Err(m) => { say(&m); return 1; }
+      }
+    }
+    let rc = write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
+             + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text())
+             + write_all(files, &path_in(out_dir, "rope-vx.bin" as *const u8, 11), &e.rope_table_bytes())
+             + write_all(files, &path_in(out_dir, "uploads-vx.bin" as *const u8, 14), prefill_uploads(&e));
+    println!("glm_decode: dry run of MTP decoding ({} drafts a round, {} rounds), {} launches", mtp, rounds, e.lk.launches);
+    return rc;
   }
   if dry && prefill_rows > 0i64 && prompt.len() > 1 {
     match prefill(&mut e, &model, &head) {
@@ -308,6 +440,9 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   match e.upload(&model) {
     Result<i64, Vec<u8>>::Ok(n) => { println!("glm_decode: uploaded {} weight bytes", n); }
     Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
+  }
+  if mtp > 0i64 {
+    return run_mtp(files, &mut e, &model, &prompt, mtp, generate, out_dir);
   }
   let mut tokens = Vec<u8>::new();
   let mut logits = Vec<u8>::new();
