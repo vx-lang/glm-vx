@@ -25,6 +25,17 @@
 //                                          Live, every rank runs with the same arguments but R, and
 //                                          VX_NCCL_ID_FILE (std::collective's join_job); a dry run
 //                                          writes rank R's launches and plan
+//       --batch S,.. --prompts FILE        batched decode's spike (#82, M0; glm_decode/prefill.vx's
+//                                          batch_decode), for each S in turn: S sequences in S slots of
+//                                          --max-tokens rows each (a multiple of 32), slot s taking line s
+//                                          (cycled) of FILE (a prompt of decimal ids a line, each longer
+//                                          than index_topk), each prefilled in its slot, then --generate N
+//                                          greedy steps of all S together. Needs --prefill-rows and
+//                                          --prefill-attention mla_tc. Writes OUT_DIR/tokens-batch-S.txt
+//                                          (step, slot, position, input, chosen) and timing-batch-S.txt
+//                                          (each step's ms); a dry run (two steps) launches-vx.txt and
+//                                          plan-vx.txt. Not checked against Python: for the step time
+//                                          against S.
 //       --time W,N                         after those steps, W untimed and N timed replays of the
 //                                          last step's graph (Engine::time_replays): writes
 //                                          OUT_DIR/timing-vx.txt, one replay's device time in ms a line.
@@ -155,9 +166,82 @@ fn say(what : &Vec<u8>) -> void {
   }
 }
 
+// The decimal numbers of each line of `t` that has any.
+fn lines_of_numbers(t : &Vec<u8>) -> Vec<Vec<i64>> {
+  let mut out = Vec<Vec<i64>>::new();
+  let mut line = Vec<u8>::new();
+  for i in 0..(t.len() + 1) {
+    if i == t.len() || t[i] == 10u8 {
+      let n = numbers(&line);
+      if n.len() > 0 {
+        out.push(n);
+      }
+      line = Vec<u8>::new();
+    } else {
+      line.push(t[i]);
+    }
+  }
+  return out;
+}
+
+// OUT_DIR/head-S.txt.
+fn batch_file(dir : &String, head : *const u8, n : i32, s : i64) -> String
+requires valid(head, n)
+requires initialized(head, n)
+{
+  let name = lit(head, n);
+  let mut b = dir.to_bytes();
+  b.push(47u8);
+  push_text(&mut b, &name);
+  push_dec(&mut b, s);
+  push_lit(&mut b, ".txt" as *const u8, 4);
+  return String::from_utf8(&b).unwrap_or(String::new());
+}
+
+// --batch S,.. (glm_decode/prefill.vx's batch_decode, each S in turn): live, upload the weights first; a dry run writes
+// the launches and the plan.
+fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String, e : &mut Engine, batches : &Vec<i64>,
+             prompts_path : &String, steps : i64) -> i32 {
+  let slots = e.cap / e.slot_cap;
+  match enable_batch(e, build, slots) {
+    Result<i32, Vec<u8>>::Ok(_z) => {}
+    Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
+  }
+  let prompts = match read_all(files, prompts_path) {
+    Result<Vec<u8>, i32>::Ok(b) => { lines_of_numbers(&b) }
+    Result<Vec<u8>, i32>::Err(rc) => { return rc; }
+  };
+  if e.live {
+    match e.upload(model) {
+      Result<i64, Vec<u8>>::Ok(n) => { println!("glm_decode: uploaded {} weight bytes", n); }
+      Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    }
+  }
+  let mut rc = 0;
+  for b in 0..batches.len() {
+    let s = batches[b];
+    let r = match batch_decode(e, model, s, &prompts, steps) {
+      Result<BatchRun, Vec<u8>>::Ok(r) => { r }
+      Result<BatchRun, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    };
+    rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-" as *const u8, 13, s), &r.tokens);
+    if e.live {
+      rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-" as *const u8, 13, s), &r.timing);
+      println!("glm_decode: --batch {}: {} steps, median {} ms a step past the first two ({} tokens/s for the batch)",
+               s, steps, r.median_ms, (s as f32) * 1000.0f32 / r.median_ms);
+    }
+  }
+  if !e.live {
+    rc = rc + write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
+         + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text());
+    println!("glm_decode: dry run of --batch: {} steps each, {} launches", steps, e.lk.launches);
+  }
+  return rc;
+}
+
 pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   if args.len() < 4 {
-    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--rope-table FILE] [--logits-from K]");
+    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--rope-table FILE] [--logits-from K] [--batch S,.. --prompts FILE]");
     return 2;
   }
   let mut dry = false;
@@ -176,6 +260,9 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut wk_bf16 = false;
   let mut tp_rank = 0i64;
   let mut tp_ranks = 1i64;
+  let mut batch = 0i64;
+  let mut batches = Vec<i64>::new();
+  let mut prompts_path = String::new();
   let mut i = 4;
   while i < args.len() {
     if is_flag(&args[i], "--dry-run" as *const u8, 9) {
@@ -224,6 +311,22 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         return 2;
       }
       i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch" as *const u8, 7) {
+      batches = numbers(&bytes_of(&args[i + 1]));
+      for b in 0..batches.len() {
+        if batches[b] < 1i64 {
+          batch = -1i64;
+        } else if batch >= 0i64 && batches[b] > batch {
+          batch = batches[b];
+        }
+      }
+      if batches.len() == 0 {
+        batch = -1i64;
+      }
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prompts" as *const u8, 9) {
+      prompts_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
+      i = i + 2;
     } else if i + 1 < args.len() && is_flag(&args[i], "--rank" as *const u8, 6) {
       tp_rank = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
@@ -238,7 +341,8 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
       return 2;
     }
   }
-  if cap < 1i64 || generate < 0i64 || logits_from < 0i64 || prefill_rows < 0i64 || tp_rank < 0i64 || tp_ranks < 1i64 {
+  if cap < 1i64 || generate < 0i64 || logits_from < 0i64 || prefill_rows < 0i64 || tp_rank < 0i64 || tp_ranks < 1i64
+     || batch < 0i64 || (batch > 0i64 && (prefill_rows < 1i64 || prompts_path.len() == 0)) {
     println!("glm_decode: a bad number");
     return 2;
   }
@@ -258,7 +362,10 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
       Result<Vec<u8>, i32>::Err(rc) => { return rc; }
     };
   }
-  let mut e = match new_engine(!dry, &model, &build, cap, &rope, tp_rank, tp_ranks) {
+  // --batch: the caches hold `batch` slots of `cap` rows.
+  let made = if batch > 0i64 { new_batch_engine(!dry, &model, &build, cap, batch, &rope, tp_rank, tp_ranks) }
+             else { new_engine(!dry, &model, &build, cap, &rope, tp_rank, tp_ranks) };
+  let mut e = match made {
     Result<Engine, Vec<u8>>::Ok(e) => { e }
     Result<Engine, Vec<u8>>::Err(m) => { say(&m); return 1; }
   };
@@ -271,6 +378,9 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
       Result<i32, Vec<u8>>::Ok(_z) => {}
       Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
     }
+  }
+  if batch > 0i64 {
+    return run_batch(files, &model, &build, out_dir, &mut e, &batches, &prompts_path, if dry { 2i64 } else { generate });
   }
   let mut prompt = Vec<i64>::new();
   if prompt_path.len() > 0 {

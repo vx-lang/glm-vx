@@ -1,0 +1,18 @@
+// glm_vx_spawn_slot_ids (#82, M0: glm_decode --batch): batched decode's selections as rows of the slots' shared cache.
+// Row t of ids holds slot t's selection (topk_select_rows' key ids, positions 0 .. of that slot's sequence); slot t's
+// keys are rows t * slot_rows .. of the [slots * slot_rows, ..] cache, so ids[t][j] becomes ids[t][j] + t * slot_rows
+// for the first `count` rows and k ids a row. An id of -1 (no key) stays -1. One block of 256 lanes a row.
+// spawn-include: device.vx
+
+pub extern fn glm_vx_spawn_slot_ids(ids: &mut Tensor<i32, [?, ?], Memory::HBM>, count: i32, k: i32, slot_rows: i32) -> void {
+  spawn on(Topology::Device) {
+    for t in 0..count across blocks {
+      for j in 0..k across lanes(256) {
+        let v: i32 = ids[t][j];
+        if v >= 0 {
+          ids[t][j] = v + t * slot_rows;
+        }
+      }
+    }
+  }
+}

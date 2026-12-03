@@ -141,6 +141,29 @@ line, and `check_decode.py --static` recomputes its bytes from the shards. Decod
 
 Its scratch buffers are made on first use, under ResidentGLM's names.
 
+**Batched decode's spike (#82, M0): `--batch S,.. --prompts FILE`.** This measures a decode step against the number
+of sequences S before the real batched decode is written (docs/BATCHED-DECODE.md). It is not checked against Python
+and is not served.
+- **The caches** hold S slots of `--max-tokens` rows each (a multiple of 32). Slot s takes line s of FILE (cycled),
+  a prompt longer than `index_topk`, prefilled with prefill's path on its own rows (`Engine.slot`).
+- **A step** is prefill's layer loop over S rows, one a sequence, with prefill's numerics, which are SGLang's for a
+  batched step:
+  - e4m3 rows into the block-FP8 matmuls and bfloat16 rows into the bfloat16 ones;
+  - the norms over the rows;
+  - the experts grouped by expert.
+- **What depends on a sequence's position and cache** runs once a slot on that slot's rows:
+  - its cache rows (`kv_rows_prefill_bf16`, `index_key_rows`);
+  - its indexer selection (the key words, `index_scores_chunk_at`, `topk_select_rows`).
+- **`slot_ids`** makes the selections rows of the shared cache, so `mla_prefill_sparse_tc` takes every slot's query in
+  one launch.
+- **The tokens:** `lm_head` on bfloat16 rows and each row's `argmax_pair` end the step, and the host takes the largest
+  pair over the ranks.
+
+It needs `--prefill-rows` and `--prefill-attention mla_tc` (TP8 on GLM-5.3), and every prompt past `index_topk`.
+There are no graphs. For each S in turn, it writes `tokens-batch-S.txt` (step, slot, position, input, chosen) and
+`timing-batch-S.txt` (each step's ms, events on the stream from before the step's host work to after its tokens are
+back). A dry run writes the launches and the plan of two steps of each.
+
 **No GPU:**
 - `record_launches.py --prompt P --prefill-rows R` records `ResidentGLM`'s prefill and the two steps after it. The
   GPU path's kernels, cuBLASLt calls and tensor maps record where it calls them, so it takes the GPU's branches.

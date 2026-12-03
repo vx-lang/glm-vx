@@ -826,6 +826,8 @@ struct Prefill {
   // prefill_wk='bf16' (#90): the indexer's wk over the rows as SGLang runs it, the bf16 rows times wk
   // dequantized to bfloat16 (lt_bf16), instead of the e4m3 rows times its block-FP8 codes.
   wk_bf16 : bool,
+  // glm_decode --batch (#82, M0): slot_ids, made by enable_batch (else -1).
+  slot_ids : i32,
   iq_rows : i32,
   q_bf16 : i32,
   chunk_scores : i32,

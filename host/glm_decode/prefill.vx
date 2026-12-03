@@ -68,6 +68,21 @@ fn bucket(count : i64) -> i64 {
   return ceil_div(padded, 64i64) * 64i64;
 }
 
+// The current slot's rows of a cache (Engine.slot_cap; all of it without --batch), of the index keys
+// (padded to 32), and the byte where the slot starts in a cache of `rows` rows a slot, `width`
+// elements a row, `elt` bytes an element.
+fn cache_rows(e : &Engine) -> i64 {
+  return e.slot_cap;
+}
+
+fn index_rows(e : &Engine) -> i64 {
+  return ceil_div(e.slot_cap, 32i64) * 32i64;
+}
+
+fn slot_at(e : &Engine, rows : i64, width : i64, elt : i64) -> i64 {
+  return e.slot * rows * width * elt;
+}
+
 fn min64(a : i64, b : i64) -> i64 {
   return if a < b { a } else { b };
 }
@@ -241,10 +256,10 @@ pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64, mla_tc : boo
     Result<Folder, FileError>::Ok(f) => { f }
     Result<Folder, FileError>::Err(_e) => { return err<i32>(lit("no spawn folder in the build folder" as *const u8, 35)); }
   };
-  let capacity = ceil4(min64(rows, e.cap));
+  let capacity = ceil4(min64(rows, e.slot_cap));
   let p = Prefill {
-    rows : rows, capacity : capacity, buffer_rows : bucket(max64(capacity, min64(e.index_topk, e.cap))),
-    key_rows : bucket(e.cap), block : ceil_div(e.rot + 4i64, 64i64) * 64i64,
+    rows : rows, capacity : capacity, buffer_rows : bucket(max64(capacity, min64(e.index_topk, e.slot_cap))),
+    key_rows : bucket(e.slot_cap), block : ceil_div(e.rot + 4i64, 64i64) * 64i64,
     quant_groups : e.lk.hand_kernel_in(&e.gpu, build, lit("fp8_quant.ptx" as *const u8, 13), lit("fp8_quant_groups" as *const u8, 16))?,
     rmsnorm_rows : hand(e, build, lit("rmsnorm_rows" as *const u8, 12))?,
     residual_rmsnorm : hand(e, build, lit("residual_rmsnorm" as *const u8, 16))?,
@@ -258,6 +273,7 @@ pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64, mla_tc : boo
     mla_tc : use_mla,
     mla_sparse_tc : if use_mla { spawn_k(e, &spawn_dir, lit("mla_prefill_sparse_tc" as *const u8, 21))? } else { -1 },
     wk_bf16 : wk_bf16,
+    slot_ids : -1,
     iq_rows : spawn_k(e, &spawn_dir, lit("iq_rows_prefill" as *const u8, 15))?,
     q_bf16 : spawn_k(e, &spawn_dir, lit("index_mma/index_q_bf16_at" as *const u8, 25))?,
     chunk_scores : spawn_k(e, &spawn_dir, lit("index_mma/index_scores_chunk_at" as *const u8, 31))?,
@@ -603,12 +619,12 @@ fn select(e : &mut Engine, l : i32, norm : i32, q_res : i32, inputs : i32, start
   e.spawn_args(iq_k, &a2)?;
   let scores = rows_of(e, lit("index_scores_rows" as *const u8, 17), kr, F32)?;
   let keys = la.index_keys;
-  let cap32 = ceil_div(e.cap, 32i64) * 32i64;
+  let cap32 = index_rows(e);
   let words = key_rows_of(e, lit("index_key_words" as *const u8, 15), 64i64, I32)?;
   let blocks = ceil_div(start + count, 32i64);
   let mut a3 = Args::new();
   a3.t1(words, 0i64, kr * 64i64);
-  a3.t2(keys, 0i64, cap32 / 32i64, 32i64 * dim);
+  a3.t2(keys, slot_at(e, cap32, dim, 4i64), cap32 / 32i64, 32i64 * dim);
   a3.i(blocks as i32);
   let q_bf16 = e.pf[0].q_bf16;
   e.spawn_args(q_bf16, &a3)?;
@@ -689,8 +705,8 @@ fn mla_sparse(e : &mut Engine, l : i32, q : i32, out : i32, start : i64, count :
   a.t2(latent, 0i64, br * 16i64, rank);
   a.t3(q_latent, 0i64, br, heads, rank);
   a.t3(q, 0i64, br, heads, qk);
-  a.t2(la.latents, 0i64, e.cap, rank);
-  a.t2(la.rope_keys, 0i64, e.cap, rot);
+  a.t2(la.latents, slot_at(e, cache_rows(e), rank, 2i64), cache_rows(e), rank);
+  a.t2(la.rope_keys, slot_at(e, cache_rows(e), rot, 2i64), cache_rows(e), rot);
   a.t2(selected, 0i64, br, topk);
   a.i(start as i32);
   a.i(count as i32);
@@ -737,8 +753,8 @@ fn attention(e : &mut Engine, l : i32, norm : i32, inputs : i32, start : i64, co
   lt_linear(e, lw.q_b, q_res, query, count)?;
   lt_linear(e, lw.kv_a, norm, compressed, count)?;
   let mut a = Args::new();
-  a.t2(la.latents, 0i64, e.cap, e.rank);
-  a.t2(la.rope_keys, 0i64, e.cap, e.rot);
+  a.t2(la.latents, slot_at(e, cache_rows(e), e.rank, 2i64), cache_rows(e), e.rank);
+  a.t2(la.rope_keys, slot_at(e, cache_rows(e), e.rot, 2i64), cache_rows(e), e.rot);
   a.t2(compressed, 0i64, br, e.rank + e.rot);
   a.t1(la.kv_a_norm, 0i64, e.rank);
   steps_arg(e, &mut a, inputs);
@@ -759,7 +775,7 @@ fn attention(e : &mut Engine, l : i32, norm : i32, inputs : i32, start : i64, co
       lt_linear(e, lw.wk, norm, ik, count)?;
     }
     let mut a2 = Args::new();
-    a2.t2(la.index_keys, 0i64, ceil_div(e.cap, 32i64) * 32i64, e.index_dim);
+    a2.t2(la.index_keys, slot_at(e, index_rows(e), e.index_dim, 4i64), index_rows(e), e.index_dim);
     a2.t2(ik, 0i64, br, e.index_dim);
     a2.t1(la.k_norm_w, 0i64, e.index_dim);
     a2.t1(la.k_norm_b, 0i64, e.index_dim);
@@ -802,14 +818,14 @@ fn attention(e : &mut Engine, l : i32, norm : i32, inputs : i32, start : i64, co
   let rope = key_rows_of(e, lit("rope_f32" as *const u8, 8), rot, F32)?;
   let mut a4 = Args::new();
   a4.t2(latent, 0i64, kr, e.rank);
-  a4.t2(la.latents, 0i64, e.cap, e.rank);
+  a4.t2(la.latents, slot_at(e, cache_rows(e), e.rank, 2i64), cache_rows(e), e.rank);
   a4.i(keys as i32);
   a4.i(e.rank as i32);
   let widen_k = e.pf[0].rows_bf16_f32;
   e.spawn_args(widen_k, &a4)?;
   let mut a5 = Args::new();
   a5.t2(rope, 0i64, kr, e.rot);
-  a5.t2(la.rope_keys, 0i64, e.cap, e.rot);
+  a5.t2(la.rope_keys, slot_at(e, cache_rows(e), e.rot, 2i64), cache_rows(e), e.rot);
   a5.i(keys as i32);
   a5.i(e.rot as i32);
   e.spawn_args(widen_k, &a5)?;
@@ -1141,7 +1157,7 @@ fn feed_forward(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32
 fn prefill_chunk(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result<i32, Vec<u8>> {
   let start = e.position;
   let count = tokens.len() as i64;
-  if count < 1i64 || count > e.pf[0].capacity || start + count > e.cap {
+  if count < 1i64 || count > e.pf[0].capacity || start + count > e.slot_cap {
     return err<i32>(lit("prefill_chunk takes 1 to capacity tokens within max_tokens" as *const u8, 58));
   }
   e.device_position = -1i64;
@@ -1220,6 +1236,490 @@ pub fn prefill(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result<i
     start = end;
   }
   return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// ---- Batched decode's spike (#82, M0: glm_decode --batch S) ----
+//
+// S sequences in the caches' S slots of slot_cap rows (Engine.slot_cap), each prefilled a slot at a time (prefill with
+// Engine.slot set), then decoded together. A step is prefill_chunk's layer loop over S rows, one a sequence, with
+// prefill's numerics, which are SGLang's for a batched step: the Linears on cuBLASLt (e4m3 rows into the block-FP8
+// matmuls, bfloat16 rows into the bfloat16 ones), the norms over the rows, the experts grouped by expert. What depends
+// on a sequence's position and cache runs once a slot on its own rows: its cache rows (kv_rows_prefill_bf16,
+// index_key_rows) and its indexer selection (the key words, index_scores_chunk_at, topk_select_rows). slot_ids then
+// makes the selections rows of the shared cache, so the absorbed attention (mla_prefill_sparse_tc) runs once for all
+// S queries. lm_head (bfloat16 rows) and each row's argmax_pair end the step; the host takes the largest pair over the
+// ranks. Past index_topk and with mla_tc only. A spike to measure the step against S (docs/BATCHED-DECODE.md, M0):
+// not checked against Python, and no graphs.
+
+/// Batched decode for `slots` sequences of slot_cap rows each (the engine made with max_tokens slots * slot_cap):
+/// after enable_prefill, before `upload`.
+pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64) -> Result<i32, Vec<u8>> {
+  if e.pf.len() == 0 || !e.pf[0].mla_tc {
+    return err<i32>(lit("--batch needs prefill with --prefill-attention mla_tc" as *const u8, 53));
+  }
+  if slots < 1i64 || e.slot_cap * slots != e.cap || e.slot_cap % 32i64 != 0i64 || slots > e.pf[0].capacity {
+    return err<i32>(lit("--batch: slots of a multiple of 32 rows each, at most prefill's capacity" as *const u8, 72));
+  }
+  let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn" as *const u8, 5)).unwrap_or(String::new())) {
+    Result<Folder, FileError>::Ok(f) => { f }
+    Result<Folder, FileError>::Err(_e) => { return err<i32>(lit("no spawn folder in the build folder" as *const u8, 35)); }
+  };
+  let ids_k = spawn_k(e, &spawn_dir, lit("slot_ids" as *const u8, 8))?;
+  e.pf[0].slot_ids = ids_k;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+/// One step row a slot: _prefill_upload_steps of each slot's position.
+fn batch_step_rows(e : &Engine, positions : &Vec<i64>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  for s in 0..positions.len() {
+    let r = step_rows(e, positions[s], 1i64);
+    push_text(&mut out, &r);
+  }
+  return out;
+}
+
+/// Row s's step row of the inputs.
+fn step_row_arg(e : &Engine, a : &mut Args, inputs : i32, s : i64) -> void {
+  let block = e.pf[0].block;
+  a.t2(inputs, s * block * 4i64, e.pf[0].capacity - s, block);
+}
+
+// _prefill_select's selection a slot: the queries, head weights and query words over the rows, then each slot's key
+// words, scores and top-k on its own rows, and slot_ids.
+fn batch_select(e : &mut Engine, l : i32, norm : i32, q_res : i32, inputs : i32, positions : &Vec<i64>) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  let lw = lw_of(e, l);
+  let count = positions.len() as i64;
+  let heads = e.index_heads;
+  let dim = e.index_dim;
+  let br = e.pf[0].buffer_rows;
+  let kr = e.pf[0].key_rows;
+  let hidden = e.hidden;
+  let iq = rows_of(e, lit("iq" as *const u8, 2), heads * dim, F32)?;
+  let raw = rows_of(e, lit("head_weights_raw" as *const u8, 16), heads, F32)?;
+  lt_linear(e, lw.wq_b, q_res, iq, count)?;
+  lt_bf16(e, la.wproj, norm, hidden, raw, count)?;
+  let weights = rows_of(e, lit("head_weights_rows" as *const u8, 17), heads, F32)?;
+  let mut a = Args::new();
+  a.p(weights, 0i64, count * heads * 4i64);
+  a.p(raw, 0i64, count * heads * 4i64);
+  a.f((heads as f64).powf(-0.5f64) as f32);
+  a.i((count * heads) as i32);
+  let scale_k = e.k.scale;
+  e.hand_args(scale_k, grid_of(count * heads), 256, &a)?;
+  let q = rows_of(e, lit("iq_heads" as *const u8, 8), heads * dim, F32)?;
+  let mut a2 = Args::new();
+  a2.t3(q, 0i64, br, heads, dim);
+  a2.t2(iq, 0i64, br, heads * dim);
+  steps_arg(e, &mut a2, inputs);
+  a2.i(count as i32);
+  a2.i(heads as i32);
+  a2.i(dim as i32);
+  a2.i(e.rot as i32);
+  let iq_k = e.pf[0].iq_rows;
+  e.spawn_args(iq_k, &a2)?;
+  let q_bf16 = e.pf[0].q_bf16;
+  let q_words = rows_of(e, lit("iq_words" as *const u8, 8), 2048i64, I32)?;
+  let mut a4 = Args::new();
+  a4.t1(q_words, 0i64, br * 2048i64);
+  a4.t2(q, 0i64, br, heads * dim);
+  a4.i(count as i32);
+  e.spawn_args(q_bf16, &a4)?;
+  let scores = rows_of(e, lit("index_scores_rows" as *const u8, 17), kr, F32)?;
+  let words = key_rows_of(e, lit("index_key_words" as *const u8, 15), 64i64, I32)?;
+  let topk = e.index_topk;
+  let selected = rows_of(e, lit("selected_rows" as *const u8, 13), topk, I32)?;
+  let cap32 = index_rows(e);
+  let scores_k = e.pf[0].chunk_scores;
+  let topk_k = e.pf[0].topk_rows;
+  for s in 0..count {
+    e.slot = s;
+    let start = positions[s as i32];
+    let mut a3 = Args::new();
+    a3.t1(words, 0i64, kr * 64i64);
+    a3.t2(la.index_keys, slot_at(e, cap32, dim, 4i64), cap32 / 32i64, 32i64 * dim);
+    a3.i(ceil_div(start + 1i64, 32i64) as i32);
+    e.spawn_args(q_bf16, &a3)?;
+    let mut a5 = Args::new();
+    a5.t2(scores, 0i64, br, kr);
+    a5.t2(q_words, s * 2048i64 * 4i64, br - s, 2048i64);
+    a5.t2(words, 0i64, kr, 64i64);
+    a5.t2(weights, s * heads * 4i64, br - s, heads);
+    a5.i(1);
+    a5.i(start as i32);
+    a5.i(cap32 as i32);
+    a5.i(1);
+    a5.i(ceil_div(start + 1i64, 256i64) as i32);
+    a5.i(heads as i32);
+    a5.i(dim as i32);
+    a5.f((dim as f64).powf(-0.5f64) as f32);
+    e.spawn_args(scores_k, &a5)?;
+    let mut a6 = Args::new();
+    a6.t2(selected, s * topk * 4i64, br - s, topk);
+    a6.t2(scores, 0i64, br, kr);
+    a6.i(start as i32);
+    a6.i(1);
+    a6.i(topk as i32);
+    e.spawn_args(topk_k, &a6)?;
+  }
+  e.slot = 0i64;
+  let mut a7 = Args::new();
+  a7.t2(selected, 0i64, br, topk);
+  a7.i(count as i32);
+  a7.i(topk as i32);
+  a7.i(e.slot_cap as i32);
+  let ids_k = e.pf[0].slot_ids;
+  e.spawn_args(ids_k, &a7)?;
+  e.pf[0].selected_layer = l as i64;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// mla_sparse over the rows, one a slot: the selections are rows of the whole cache (slot_ids), so one
+// mla_prefill_sparse_tc launch takes every slot's query. Its start is index_topk: past it each query attends to its
+// index_topk selected keys, whatever its position.
+fn batch_mla(e : &mut Engine, l : i32, q : i32, out : i32, count : i64) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  let lw = lw_of(e, l);
+  let heads = e.heads;
+  let nope = e.nope;
+  let rank = e.rank;
+  let value = e.value;
+  let rot = e.rot;
+  let topk = e.index_topk;
+  let qk = nope + rot;
+  let br = e.pf[0].buffer_rows;
+  let padded = bucket(count);
+  let q_bits = rows_of(e, lit("q_bf16" as *const u8, 6), heads * qk, U16)?;
+  bf16_rows_of(e, q_bits, q, br, heads * qk, count)?;
+  let q_latent = rows_of(e, lit("q_latent" as *const u8, 8), heads * rank, F32)?;
+  let s1 = batched_strides(heads as u64, (heads * qk) as u64, nope as u64, (heads * rank) as u64, qk as u64,
+                           (rank * nope) as u64, rank as u64);
+  lt_bf16_strided(e, padded, rank, nope, s1, q_latent, q_bits, lw.uk)?;
+  let latent = rows_of(e, lit("mla_latent" as *const u8, 10), 16i64 * rank, F32)?;
+  let selected = rows_of(e, lit("selected_rows" as *const u8, 13), topk, I32)?;
+  let mut a = Args::new();
+  a.t2(latent, 0i64, br * 16i64, rank);
+  a.t3(q_latent, 0i64, br, heads, rank);
+  a.t3(q, 0i64, br, heads, qk);
+  a.t2(la.latents, 0i64, e.cap, rank);
+  a.t2(la.rope_keys, 0i64, e.cap, rot);
+  a.t2(selected, 0i64, br, topk);
+  a.i(topk as i32);
+  a.i(count as i32);
+  a.i(heads as i32);
+  a.i(nope as i32);
+  a.i(rank as i32);
+  a.i(rot as i32);
+  a.i(topk as i32);
+  a.f((qk as f64).powf(-0.5f64) as f32);
+  let k = e.pf[0].mla_sparse_tc;
+  e.spawn_args(k, &a)?;
+  let latent_bits = rows_of(e, lit("mla_latent_bf16" as *const u8, 15), 16i64 * rank, U16)?;
+  bf16_rows_of(e, latent_bits, latent, br * 16i64, rank, count * 16i64)?;
+  let s2 = batched_strides(heads as u64, (16i64 * rank) as u64, rank as u64, (heads * value) as u64, rank as u64,
+                           (value * rank) as u64, value as u64);
+  lt_bf16_strided(e, padded, value, rank, s2, out, latent_bits, lw.uv)?;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// attention() over the rows, one a slot at positions[s]: the Linears over the rows, each slot's cache rows and
+// selection on its own rows, then batch_mla and o_proj. Returns attn_out.
+fn batch_attention(e : &mut Engine, l : i32, norm : i32, inputs : i32, positions : &Vec<i64>) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  let lw = lw_of(e, l);
+  let count = positions.len() as i64;
+  let br = e.pf[0].buffer_rows;
+  let qk = e.nope + e.rot;
+  let heads = e.heads;
+  let q_rank = e.q_rank;
+  let rank = e.rank;
+  let rot = e.rot;
+  let index_dim = e.index_dim;
+  let value = e.value;
+  let hidden = e.hidden;
+  let q_a = rows_of(e, lit("q_a" as *const u8, 3), q_rank, F32)?;
+  let q_res = rows_of(e, lit("q_res" as *const u8, 5), q_rank, F32)?;
+  let query = rows_of(e, lit("query" as *const u8, 5), heads * qk, F32)?;
+  let compressed = rows_of(e, lit("compressed" as *const u8, 10), rank + rot, F32)?;
+  lt_linear(e, lw.q_a, norm, q_a, count)?;
+  rmsnorm_rows(e, q_res, q_a, la.q_a_norm, count, q_rank, 0.000001f32)?;
+  lt_linear(e, lw.q_b, q_res, query, count)?;
+  lt_linear(e, lw.kv_a, norm, compressed, count)?;
+  let kv_k = e.pf[0].kv_rows;
+  for s in 0..count {
+    e.slot = s;
+    let mut a = Args::new();
+    a.t2(la.latents, slot_at(e, cache_rows(e), rank, 2i64), cache_rows(e), rank);
+    a.t2(la.rope_keys, slot_at(e, cache_rows(e), rot, 2i64), cache_rows(e), rot);
+    a.t2(compressed, s * (rank + rot) * 4i64, br - s, rank + rot);
+    a.t1(la.kv_a_norm, 0i64, rank);
+    step_row_arg(e, &mut a, inputs, s);
+    a.i(positions[s as i32] as i32);
+    a.i(1);
+    a.i(rank as i32);
+    a.i(rot as i32);
+    a.f(0.000001f32);
+    a.i(1024);
+    e.spawn_args(kv_k, &a)?;
+  }
+  e.slot = 0i64;
+  if la.full {
+    let ik = rows_of(e, lit("ik" as *const u8, 2), index_dim, F32)?;
+    if lw.wk16 >= 0 {
+      lt_bf16(e, Bf16 { buf : lw.wk16, rows : la.wk.rows, cols : la.wk.cols }, norm, hidden, ik, count)?;
+    } else {
+      lt_linear(e, lw.wk, norm, ik, count)?;
+    }
+    let ik_k = e.pf[0].index_key_rows;
+    for s in 0..count {
+      e.slot = s;
+      let mut a2 = Args::new();
+      a2.t2(la.index_keys, slot_at(e, index_rows(e), index_dim, 4i64), index_rows(e), index_dim);
+      a2.t2(ik, s * index_dim * 4i64, br - s, index_dim);
+      a2.t1(la.k_norm_w, 0i64, index_dim);
+      a2.t1(la.k_norm_b, 0i64, index_dim);
+      step_row_arg(e, &mut a2, inputs, s);
+      a2.i(positions[s as i32] as i32);
+      a2.i(1);
+      a2.i(index_dim as i32);
+      a2.i(rot as i32);
+      a2.f(0.000001f32);
+      a2.i(256);
+      e.spawn_args(ik_k, &a2)?;
+    }
+    e.slot = 0i64;
+    batch_select(e, l, norm, q_res, inputs, positions)?;
+  } else if e.pf[0].selected_layer < 0i64 {
+    return err<i32>(lit("a shared DSA layer has no preceding full indexer selection" as *const u8, 58));
+  }
+  let q = rows_of(e, lit("q_heads" as *const u8, 7), heads * qk, F32)?;
+  let mut a3 = Args::new();
+  a3.t3(q, 0i64, br, heads, qk);
+  a3.t2(query, 0i64, br, heads * qk);
+  steps_arg(e, &mut a3, inputs);
+  a3.i(count as i32);
+  a3.i(heads as i32);
+  a3.i(e.nope as i32);
+  a3.i(rot as i32);
+  let q_k = e.pf[0].q_rows;
+  e.spawn_args(q_k, &a3)?;
+  let heads_out = rows_of(e, lit("heads_out" as *const u8, 9), heads * value, F32)?;
+  batch_mla(e, l, q, heads_out, count)?;
+  let attended = rows_of(e, lit("attn_out" as *const u8, 8), hidden, F32)?;
+  lt_linear(e, lw.o, heads_out, attended, count)?;
+  return Result<i32, Vec<u8>>::Ok(attended);
+}
+
+/// One batched step: slot s's `tokens[s]` at `positions[s]` (each past index_topk, within slot_cap), through the
+/// layers over the rows, then lm_head and each row's greedy token. Returns the chosen tokens (live), or -1s (dry).
+pub fn batch_step(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, positions : &Vec<i64>) -> Result<Vec<i64>, Vec<u8>> {
+  let count = tokens.len() as i64;
+  if e.pf.len() == 0 || e.pf[0].slot_ids < 0 || count < 1i64 || positions.len() as i64 != count || count * e.slot_cap > e.cap {
+    return err<Vec<i64>>(lit("batch_step: enable_batch first, one token and position a slot" as *const u8, 61));
+  }
+  for s in 0..count {
+    let p = positions[s as i32];
+    if p + 1i64 <= e.index_topk || p >= e.slot_cap {
+      return err<Vec<i64>>(lit("batch_step: a position at or before index_topk, or past its slot" as *const u8, 64));
+    }
+  }
+  let hidden = e.hidden;
+  let x = rows_of(e, lit("x" as *const u8, 1), hidden, F32)?;
+  let rows = embeddings(e, model, tokens)?;
+  upload(e, x, 0i64, rows)?;
+  let inputs_bytes = e.pf[0].capacity * e.pf[0].block * 4i64;
+  let inputs = named(e, lit("_prefill_inputs" as *const u8, 15), inputs_bytes)?;
+  let steps = batch_step_rows(e, positions);
+  upload(e, inputs, 0i64, steps)?;
+  let x_next = rows_of(e, lit("x_next" as *const u8, 6), hidden, F32)?;
+  let norm = rows_of(e, lit("norm" as *const u8, 4), hidden, F32)?;
+  e.pf[0].selected_layer = -1i64;
+  let n = e.layers.len();
+  for l in 0..n {
+    let la = e.layers[l];
+    let eps = e.eps;
+    rmsnorm_rows(e, norm, x, la.input_norm, count, hidden, eps)?;
+    let attended = batch_attention(e, l, norm, inputs, positions)?;
+    if e.tp_ranks > 1i64 {
+      e.lk.all_reduce_sum(&e.bufs, &e.stream, attended, 0i64, count * hidden)?;
+    }
+    let whole = e.pf[0].buffer_rows * hidden * 4i64;
+    let mut a = Args::new();
+    a.p(norm, 0i64, whole);
+    a.p(x_next, 0i64, whole);
+    a.p(attended, 0i64, whole);
+    a.p(x, 0i64, whole);
+    a.p(la.post_norm, 0i64, hidden * 4i64);
+    a.i(count as i32);
+    a.i(hidden as i32);
+    a.f(e.eps);
+    let residual_k = e.pf[0].residual_rmsnorm;
+    e.hand_args(residual_k, count as i32, 1024, &a)?;
+    let ffn = feed_forward(e, l, norm, count)?;
+    if e.tp_ranks > 1i64 {
+      e.lk.all_reduce_sum(&e.bufs, &e.stream, ffn, 0i64, count * hidden)?;
+    }
+    let add_k = e.k.add;
+    elementwise(e, add_k, x, x_next, ffn, count * hidden)?;
+  }
+  let eps = e.eps;
+  let fnorm = e.final_norm;
+  rmsnorm_rows(e, norm, x, fnorm, count, hidden, eps)?;
+  let head = e.lm_head;
+  let vocab_part = head.rows;
+  let logits = rows_of(e, lit("logits_rows" as *const u8, 11), vocab_part, F32)?;
+  lt_bf16(e, head, norm, hidden, logits, count)?;
+  let ranks = e.tp_ranks;
+  let pair_rows = e.pf[0].capacity;
+  // A row's (value, id) pair in a 16-byte slot, as _greedy_many_tp's: argmax_pair's out starts on a 16-byte
+  // boundary (8-byte slots put every odd row's off it).
+  let pairs = named(e, lit("_batch_pairs" as *const u8, 12), pair_rows * 16i64)?;
+  let all = named(e, lit("_batch_pairs_all" as *const u8, 16), ranks * pair_rows * 16i64)?;
+  let argmax_k = e.k.argmax_pair;
+  for s in 0..count {
+    let mut a = Args::new();
+    a.t1(pairs, s * 16i64, 2i64);
+    a.t1(logits, s * vocab_part * 4i64, vocab_part);
+    a.i(vocab_part as i32);
+    a.i((e.tp_rank * vocab_part) as i32);
+    a.i(1024);
+    e.spawn_args(argmax_k, &a)?;
+  }
+  let mut chosen = Vec<i64>::new();
+  if ranks > 1i64 {
+    e.lk.all_gather(&e.bufs, &e.stream, pairs, 0i64, 4i64 * count, all, 0i64, ranks)?;
+  }
+  if !e.live {
+    for _s in 0..count {
+      chosen.push(-1i64);
+    }
+    return Result<Vec<i64>, Vec<u8>>::Ok(chosen);
+  }
+  let got = e.bufs.download(if ranks > 1i64 { all } else { pairs }, 0i64, ranks * count * 16i64)?;
+  // decode_next's rule a row: the largest value over the ranks, the lower rank on a tie; a NaN is an error.
+  for s in 0..count {
+    let mut best_value = 0.0f32;
+    let mut best_id = -1i64;
+    for r in 0..ranks {
+      let at = ((r * count + s) * 16i64) as i32;
+      let mut vb = 0u32;
+      let mut ib = 0u32;
+      for k in 0..4 {
+        vb = vb | ((got[at + k] as u32) << ((8 * k) as u32));
+        ib = ib | ((got[at + 4 + k] as u32) << ((8 * k) as u32));
+      }
+      let v = f32::from_bits(vb);
+      if (vb & 2147483647u32) >= 2139095040u32 {
+        return err<Vec<i64>>(lit("batch_step: a NaN or infinite logit" as *const u8, 35));
+      }
+      if best_id < 0i64 || v > best_value {
+        best_value = v;
+        best_id = ib as i64;
+      }
+    }
+    chosen.push(best_id);
+  }
+  return Result<Vec<i64>, Vec<u8>>::Ok(chosen);
+}
+
+/// glm_decode --batch's run: its tokens (`step slot position input chosen` a line), each step's time in ms a
+/// line (live), and the median step past the first two.
+struct BatchRun {
+  tokens : Vec<u8>,
+  timing : Vec<u8>,
+  median_ms : f32,
+}
+
+/// `slots` sequences, slot s taking prompts[s % prompts.len()]: each prompt's tokens before its last prefilled into
+/// its slot, then `steps` batched greedy steps from the last tokens (live: each timed with events on the stream,
+/// from before the step's host work to after the tokens are back).
+pub fn batch_decode(e : &mut Engine, model : &Folder, slots : i64, prompts : &Vec<Vec<i64>>, steps : i64) -> Result<BatchRun, Vec<u8>> {
+  if prompts.len() == 0 || slots < 1i64 || steps < 1i64 {
+    return err<BatchRun>(lit("--batch: at least one prompt and one step" as *const u8, 41));
+  }
+  let mut positions = Vec<i64>::new();
+  let mut last = Vec<i64>::new();
+  for s in 0..slots {
+    let p = &prompts[(s % prompts.len() as i64) as i32];
+    if (p.len() as i64) < 2i64 {
+      return err<BatchRun>(lit("--batch: a prompt of fewer than 2 tokens" as *const u8, 40));
+    }
+    let mut head = Vec<i64>::new();
+    for t in 0..(p.len() - 1) {
+      head.push(p[t]);
+    }
+    e.slot = s;
+    e.position = 0i64;
+    let mut note = lit("B slot " as *const u8, 7);
+    push_dec(&mut note, s);
+    e.lk.note(&note);
+    prefill(e, model, &head)?;
+    // A dry run keeps a chunk's uploads for check_decode.py, which does not read --batch's: not kept past a slot.
+    e.pf[0].uploads = Vec<u8>::new();
+    positions.push(head.len() as i64);
+    last.push(p[p.len() - 1]);
+  }
+  e.slot = 0i64;
+  let mut run = BatchRun { tokens : Vec<u8>::new(), timing : Vec<u8>::new(), median_ms : 0.0f32 };
+  let mut times = Vec<f32>::new();
+  for step in 0..steps {
+    let mut note = lit("B step " as *const u8, 7);
+    push_dec(&mut note, step);
+    e.lk.note(&note);
+    let mut events = Vec<Event>::new();
+    if e.live {
+      events.push(cu<Event>(e.gpu[0].event())?);
+      events.push(cu<Event>(e.gpu[0].event())?);
+      cu<i32>(e.stream[0].record(&events[0]))?;
+    }
+    let chosen = batch_step(e, model, &last, &positions)?;
+    e.pf[0].uploads = Vec<u8>::new();
+    if e.live {
+      cu<i32>(e.stream[0].record(&events[1]))?;
+      cu<i32>(events[1].synchronize())?;
+      let ms = cu<f32>(events[0].elapsed_ms(&events[1]))?;
+      times.push(ms);
+      push_text(&mut run.timing, &ms.to_string().to_bytes());
+      run.timing.push(10u8);
+    }
+    for s in 0..slots {
+      let i = s as i32;
+      push_dec(&mut run.tokens, step);
+      run.tokens.push(32u8);
+      push_dec(&mut run.tokens, s);
+      run.tokens.push(32u8);
+      push_dec(&mut run.tokens, positions[i]);
+      run.tokens.push(32u8);
+      push_dec(&mut run.tokens, last[i]);
+      run.tokens.push(32u8);
+      push_dec(&mut run.tokens, chosen[i]);
+      run.tokens.push(10u8);
+      positions[i] = positions[i] + 1i64;
+      // A dry run chooses nothing: it feeds the same token again.
+      if chosen[i] >= 0i64 {
+        last[i] = chosen[i];
+      }
+    }
+  }
+  // The median of the steps past the first two (their first launches load modules and make cuBLASLt plans).
+  let mut kept = Vec<f32>::new();
+  for t in 2..times.len() {
+    kept.push(times[t]);
+  }
+  for a in 1..kept.len() {
+    let mut b = a;
+    while b > 0 && kept[b - 1] > kept[b] {
+      let x = kept[b];
+      kept[b] = kept[b - 1];
+      kept[b - 1] = x;
+      b = b - 1;
+    }
+  }
+  if kept.len() > 0 {
+    run.median_ms = kept[kept.len() / 2];
+  }
+  return Result<BatchRun, Vec<u8>>::Ok(run);
 }
 
 /// The bytes of a dry run's chunk uploads, in the order of their `U` lines.

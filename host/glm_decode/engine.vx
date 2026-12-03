@@ -190,6 +190,11 @@ struct Engine {
   dense_inter : i64,
   vocab : i64,
   cap : i64,
+  // Batched decode's spike (#82, M0; glm_decode --batch): the caches hold `cap / slot_cap` sequences of
+  // slot_cap rows each, and prefill writes and reads slot `slot`'s rows. One slot of all `cap` rows
+  // otherwise.
+  slot_cap : i64,
+  slot : i64,
   splits_max : i64,
   eps : f32,
   theta : f64,
@@ -1760,6 +1765,22 @@ requires initialized(p, n)
 /// `rope` holds decode_inputs' table from elsewhere (its exact bytes), or is empty for the engine's own.
 pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope : &Vec<u8>, tp_rank : i64,
                   tp_ranks : i64) -> Result<Engine, Vec<u8>> {
+  return make_engine(live, model, build, cap, 1i64, rope, tp_rank, tp_ranks);
+}
+
+/// glm_decode --batch (#82, M0): an engine whose caches hold `slots` sequences of `slot_cap` rows each. The limit on
+/// a sequence's rows (new_engine's max_tokens) holds for each slot.
+pub fn new_batch_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, slots : i64, rope : &Vec<u8>,
+                        tp_rank : i64, tp_ranks : i64) -> Result<Engine, Vec<u8>> {
+  if slots < 1i64 || slots > 64i64 {
+    return err<Engine>(lit("--batch: 1 to 64 slots" as *const u8, 22));
+  }
+  return make_engine(live, model, build, slot_cap, slots, rope, tp_rank, tp_ranks);
+}
+
+fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, slots : i64, rope : &Vec<u8>, tp_rank : i64,
+               tp_ranks : i64) -> Result<Engine, Vec<u8>> {
+  let cap = slot_cap * slots;
   if tp_ranks < 1i64 || tp_ranks > 8i64 || tp_rank < 0i64 || tp_rank >= tp_ranks {
     return err<Engine>(lit("a rank outside the job, or a job of more than 8 (tp_all_reduce's)" as *const u8, 65));
   }
@@ -1847,7 +1868,7 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
   // What this engine implements: GLM-5.3's attention shapes (mla_tc_at: rank 512, rope 64, heads a
   // multiple of 16; index_mma: 32 heads of 128), one shared expert folded in, and the step's table.
   if rank != 512i64 || rot != 64i64 || (tp_ranks == 1i64 && heads % 16i64 != 0i64) || index_heads != 32i64 || index_dim != 128i64
-     || index_topk > 2048i64 || shared != 1i64 || hidden > 8192i64 || cap > 65536i64
+     || index_topk > 2048i64 || shared != 1i64 || hidden > 8192i64 || slot_cap > 65536i64
      || indexers.len() as i64 != layer_count || mlps.len() as i64 != layer_count {
     return err<Engine>(lit("a model or size this engine does not implement" as *const u8, 46));
   }
@@ -1858,7 +1879,8 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
     layers : Vec<Layer>::new(),
     hidden : hidden, heads : heads, q_rank : q_rank, rank : rank, rot : rot, nope : nope, value : value,
     index_heads : index_heads, index_dim : index_dim, index_topk : index_topk, experts : experts, top_k : top_k,
-    moe_inter : moe_inter, dense_inter : dense_inter, vocab : vocab, cap : cap, splits_max : 64i64,
+    moe_inter : moe_inter, dense_inter : dense_inter, vocab : vocab, cap : cap, slot_cap : slot_cap, slot : 0i64,
+    splits_max : 64i64,
     eps : as_bits(eps), theta : theta, router_scale : as_bits(scaling),
     inputs : -1, x_next : -1, norm : -1, attn_out : -1, ffn_out : -1, qkv_a : -1, q_res : -1, query : -1,
     latent_q : -1, q_t : -1, qr_t : -1, numerator : -1, stats : -1, attended : -1, heads_out : -1, iq : -1,
