@@ -1,0 +1,57 @@
+// fp8_matvec_heads_cvt over forward_many's rows (#63, item 8: the MTP verify step), in one launch: block
+// rb = r * (rows / 16) + rr is fp8_matvec_heads_cvt's block rr on token r's x (x[r * x_rows ..]), so out
+// [tokens * rows] is each token's fp8_matvec_heads_cvt output back to back, with its bits. GLM's MLA value absorb for
+// every verify token: the weight is the same for all of them, and one launch puts tokens times the blocks on the SMs.
+// rows % 16 == 0 (a block's 16 rows are one token's), rows % group == 0, group % 4 == 0, period >= offset + group and
+// cols % 16 == 0, or it writes nothing. The sm_90 build decodes with Hopper's e4m3x2 -> f16x2 conversion, `_ref` with
+// integers; both give each code's exact value, so the same bits.
+// spawn-include: device.vx
+// spawn-variant: - fp8_cvt_sm90.vx machine-sm90.vx
+// spawn-variant: _ref fp8_cvt_ref.vx
+
+pub extern fn glm_vx_spawn_fp8_matvec_heads_cvt_rows(out: &mut Tensor<f32, [?], Memory::HBM>, weight: &Tensor<u32, [?], Memory::HBM>,
+                                                     scales: &Tensor<f32, [?], Memory::HBM>, x: &Tensor<f32, [?], Memory::HBM>,
+                                                     tokens: i32, x_rows: i32, rows: i32, cols: i32, group: i32, x_stride: i32,
+                                                     period: i32, offset: i32) -> void {
+  spawn on(Topology::Device) {
+    for rb in 0..tokens * (rows / 16) across blocks {
+      let mut a = unsafe { Tensor<f32, [16, 32], Memory::SMEM>::uninit() };
+      for w in 0..4 across subgroups {
+        for lane in 0..32 across lanes {
+          let ok: bool = group > 0 && group % 4 == 0 && rows % group == 0 && rows % 16 == 0 && x_stride >= 0 && offset >= 0
+                         && period >= offset + group && x_rows >= 0;
+          let per: i32 = if rows >= 16 { rows / 16 } else { 1 };
+          let token: i64 = (rb / per) as i64;
+          let row: i64 = ((rb % per) * 16 + w * 4) as i64;
+          let gd: i64 = if ok { group as i64 } else { 1 };
+          let g: i64 = row / gd;
+          let p: i64 = g * (period as i64) + (offset as i64) + (row - g * gd);
+          let xo: i64 = token * (x_rows as i64) + g * (x_stride as i64);
+          let n: i32 = if ok { cols } else { 1 };
+          let mut s0: f32 = 0.0;
+          let mut t0: f32 = 0.0;
+          let mut s1: f32 = 0.0;
+          let mut t1: f32 = 0.0;
+          fp8t_tiles_rows_ab_at!(s0, t0, weight, scales, x, p, p + 1, row < (rows as i64), n, lane, xo);
+          fp8t_tiles_rows_ab_at!(s1, t1, weight, scales, x, p + 2, p + 3, row < (rows as i64), n, lane, xo);
+          a[w * 4][lane] = s0;
+          a[w * 4 + 1][lane] = t0;
+          a[w * 4 + 2][lane] = s1;
+          a[w * 4 + 3][lane] = t1;
+        }
+        let v0: f32 = lanes::sum(&a[w * 4], 32);
+        let v1: f32 = lanes::sum(&a[w * 4 + 1], 32);
+        let v2: f32 = lanes::sum(&a[w * 4 + 2], 32);
+        let v3: f32 = lanes::sum(&a[w * 4 + 3], 32);
+        let ok: bool = group > 0 && group % 4 == 0 && rows % group == 0 && rows % 16 == 0 && x_stride >= 0 && offset >= 0
+                       && period >= offset + group && cols % 16 == 0 && x_rows >= 0;
+        // rows % 16 == 0: block rb's 16 outputs are token rb / (rows / 16)'s, at rb * 16 .. of out
+        if ok { out[rb * 16 + w * 4] = v0; }
+        if ok { out[rb * 16 + w * 4 + 1] = v1; }
+        if ok { out[rb * 16 + w * 4 + 2] = v2; }
+        if ok { out[rb * 16 + w * 4 + 3] = v3; }
+      }
+    }
+  }
+  return;
+}

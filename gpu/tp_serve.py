@@ -24,6 +24,8 @@ import argparse
 import ctypes as C
 import json
 import os
+
+import numpy as np
 import select
 import subprocess
 import sys
@@ -118,6 +120,12 @@ class Lockstep:
         self._send(b'C %d %s\n' % (flag, b' '.join(b'%d' % t for t in tokens)))
         return self.resident.prefill_chunk(tokens, logits=logits)
 
+    def speculative(self, token_id, budget):
+        """Tell the followers to take an MTP speculative step from token_id (#63, item 8); rank 0's
+        ResidentSequenceModel then takes the same step with its own Speculator over this rank's resident, so every
+        rank runs the same launches and collectives."""
+        self._send(b'V %d %d\n' % (int(token_id), int(budget)))
+
     def device_step(self, token_id=None):
         self._send(b'S\n' if token_id is None else b'D %d\n' % int(token_id))
         return self.resident.device_step(token_id)
@@ -198,6 +206,47 @@ def commands(fd, spin_seconds=0.05):
         pending += chunk
 
 
+def replay(resident, lines):
+    """A follower rank's ResidentGLM taking rank 0's commands (Lockstep's lines, b'F 3 0' ..) until Q or the end."""
+    # With mtp_drafts (#63, item 8) the follower keeps what rank 0's ResidentSequenceModel keeps for its
+    # Speculator: the prompt's tokens and hidden states (F 0, F 2 and C 0 before the first V), reset by R.
+    drafts = int(getattr(resident, 'mtp_drafts', 0) or 0)
+    if drafts:
+        from gpu.speculative import PromptRows
+    spec = dict(prompt=PromptRows(resident) if drafts else None, speculator=None)
+    for line in lines:
+        op = line.split()
+        if op[0] == b'F':
+            resident.forward(int(op[1]), logits={b'0': False, b'1': True, b'2': 'greedy'}[op[2]])
+            if drafts and spec['speculator'] is None and op[2] in (b'0', b'2'):
+                spec['prompt'].token(int(op[1]), resident.final_hidden() if op[2] == b'0' else
+                                     np.frombuffer(resident.norm.download(), dtype=np.float32).copy())
+        elif op[0] == b'V':
+            if spec['speculator'] is None:
+                spec['speculator'] = spec['prompt'].speculator(drafts)
+            spec['speculator'].step(int(op[1]), int(op[2]))
+        elif op[0] == b'C':
+            chunk = [int(t) for t in op[2:]]
+            resident.prefill_chunk(chunk, logits={b'0': False, b'1': True, b'2': 'greedy'}[op[1]])
+            if drafts and spec['speculator'] is None and op[1] == b'0':
+                spec['prompt'].chunk(chunk)
+        elif op[0] == b'D':
+            resident.device_step(int(op[1]), readback=False)
+        elif op[0] == b'S':
+            resident.device_step(readback=False)
+        elif op[0] == b'W':
+            resident.rewind(int(op[1]))
+        elif op[0] == b'R':
+            resident.reset()
+            spec = dict(prompt=PromptRows(resident) if drafts else None, speculator=None)
+        elif op[0] == b'P':
+            resident.preload()
+        elif op[0] == b'Q':
+            break
+        else:
+            raise ValueError(f'unknown command {line!r}')
+
+
 def follower_main(argv=None):
     p = argparse.ArgumentParser(description='one follower rank of glm_vx.server --tp (started by rank 0)')
     p.add_argument('--checkpoint', required=True)
@@ -214,26 +263,7 @@ def follower_main(argv=None):
     try:
         # GLM_VX_TP_SPIN: the seconds of non-blocking reads after a command (0: block at once).
         spin = float(os.environ.get('GLM_VX_TP_SPIN', '0.05'))
-        for line in commands(sys.stdin.fileno(), spin):  # end of input: rank 0 is gone
-            op = line.split()
-            if op[0] == b'F':
-                resident.forward(int(op[1]), logits={b'0': False, b'1': True, b'2': 'greedy'}[op[2]])
-            elif op[0] == b'C':
-                resident.prefill_chunk([int(t) for t in op[2:]], logits={b'0': False, b'1': True, b'2': 'greedy'}[op[1]])
-            elif op[0] == b'D':
-                resident.device_step(int(op[1]), readback=False)
-            elif op[0] == b'S':
-                resident.device_step(readback=False)
-            elif op[0] == b'W':
-                resident.rewind(int(op[1]))
-            elif op[0] == b'R':
-                resident.reset()
-            elif op[0] == b'P':
-                resident.preload()
-            elif op[0] == b'Q':
-                break
-            else:
-                raise ValueError(f'unknown command {line!r}')
+        replay(resident, commands(sys.stdin.fileno(), spin))  # end of input: rank 0 is gone
     finally:
         resident.close()
         tp.collective.finish()

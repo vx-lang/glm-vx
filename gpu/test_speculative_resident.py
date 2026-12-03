@@ -140,7 +140,7 @@ def assert_rows_equal(got, want):
         np.testing.assert_array_equal(got[key].view(np.uint32), want[key].view(np.uint32), err_msg=str(key))
 
 
-@pytest.mark.parametrize('k', [1, 3])
+@pytest.mark.parametrize('k', [1, 3, 5])  # 5: SGLang's GLM-5.3 MTP drafts (MANY_TOKENS 8, #63 item 8)
 def test_greedy_generation_is_the_residents_greedy_decoding(model, k):
     want, want_rows, want_position = plain(model, PROMPT, 8)
     got, rows, position, stats = speculated(model, PROMPT, 8, draft_tokens=k)
@@ -189,7 +189,7 @@ def test_limits(model):
     resident = resident_of(model)
     try:
         with pytest.raises(ValueError, match='draft_tokens'):
-            speculative.generate(resident, PROMPT, 4, draft_tokens=4)
+            speculative.generate(resident, PROMPT, 4, draft_tokens=8)
         with pytest.raises(ValueError, match='rng'):
             speculative.generate(resident, PROMPT, 4, temperature=1.0)
     finally:
@@ -205,3 +205,315 @@ def test_limits(model):
     with pytest.raises(ValueError, match='num_nextn_predict_layers'):
         no_mtp = dict(tiny_config(), index_n_heads=16)
         ResidentGLM(GlmMoeDsaModel(no_mtp, tiny_weights(no_mtp), NumpyBackend()), ctx=Context(), mtp=True)
+
+
+def test_the_mtp_layer_on_two_ranks_is_one_gpus(model):
+    # Tensor parallelism (#63, item 8): the MTP layer split as any MoE layer (its heads, its experts' columns, the
+    # sums), eh_proj and its norms replicated, lm_head's vocabulary rows gathered (the greedy draft: the ranks'
+    # argmax pairs). Both ranks agree, near one GPU's.
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+
+    def steps(resident):
+        out = []
+        for t in PROMPT[:-1]:
+            resident.forward(t, logits=False)
+        hidden = resident.forward_hidden(PROMPT[-1])[1]
+        p = len(PROMPT) - 1
+        logits, draft_hidden = resident.mtp_step(PROMPT[-1], hidden, p)
+        token, _ = resident.mtp_step(PROMPT[-1], hidden, p, greedy=True)
+        out.append((logits, draft_hidden, token))
+        return out
+
+    one = resident_of(model)
+    try:
+        want = steps(one)
+    finally:
+        one.close()
+    job = LocalJob(2)
+
+    def rank_main(rank):
+        resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, tp=TensorParallel(rank, 2, job.member(rank)))
+        try:
+            return steps(resident)
+        finally:
+            resident.close()
+    ranks = run_ranks(job, rank_main)
+    for (l0, h0, t0), (l1, h1, t1) in zip(ranks[0], ranks[1]):
+        np.testing.assert_array_equal(l1.view(np.uint32), l0.view(np.uint32))
+        assert t0 == t1
+    for (logits, hidden, token), (want_logits, want_hidden, want_token) in zip(ranks[0], want):
+        np.testing.assert_allclose(hidden, want_hidden, rtol=2e-5, atol=2e-5)
+        np.testing.assert_allclose(logits, want_logits, rtol=2e-5, atol=2e-5)
+        assert token == want_token == int(np.argmax(want_logits))
+
+
+@pytest.mark.parametrize('k', [1, 3])
+def test_speculative_greedy_on_two_ranks_is_their_greedy_decoding(model, k):
+    # MTP under tensor parallelism (#63, item 8), every rank running the same generate() (SPMD, as validation/tp_real
+    # runs its ranks): the MTP layer drafts, forward_many verifies on split ranks, and the tokens are plain greedy
+    # decoding's on the same two ranks; both ranks agree.
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+    results = {}
+    for spec in (False, True):
+        job = LocalJob(2)
+
+        def rank_main(rank):
+            resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, tp=TensorParallel(rank, 2, job.member(rank)))
+            try:
+                if spec:
+                    tokens, stats = speculative.generate(resident, PROMPT, 8, draft_tokens=k)
+                    return tokens, stats.accepted, stats.drafted
+                return speculative.greedy(resident, PROMPT, 8), 0, 0
+            finally:
+                resident.close()
+        results[spec] = run_ranks(job, rank_main)
+    assert results[True][0][0] == results[True][1][0]
+    assert results[True][0][0] == results[False][0][0]
+    assert results[True][0][2] > 0  # drafts were verified
+
+
+@pytest.mark.parametrize('k', [1, 3])
+def test_the_speculator_a_step_at_a_time_is_generate(model, k):
+    # Speculator (the server's form, #63 item 8): begin() after the prompt, step() until the budget; the tokens are
+    # generate()'s (greedy decoding's).
+    resident = resident_of(model)
+    try:
+        want, _ = speculative.generate(resident, PROMPT, 9, draft_tokens=k)
+        resident.reset()
+        hiddens = []
+        for t in PROMPT[:-1]:
+            hiddens.append(resident.forward_hidden(t)[1])
+        logits, h = resident.forward_hidden(PROMPT[-1])
+        hiddens.append(h)
+        out = [int(np.argmax(logits))]
+        spec = speculative.Speculator(resident, draft_tokens=k)
+        spec.begin(PROMPT, hiddens)
+        while len(out) < 9:
+            out += spec.step(out[-1], 9 - len(out))
+        assert out == want
+        assert spec.stats.drafted > 0
+    finally:
+        resident.close()
+
+
+@pytest.mark.parametrize('rows', [0, 3])
+def test_the_sequence_model_serves_greedy_requests_speculatively(model, rows):
+    # ResidentGLM(mtp_drafts=2): ResidentSequenceModel keeps the prompt's hidden states (prefill_token, or
+    # prefill_chunk's rows with prefill_rows), then speculative_tokens decodes; the tokens are greedy decoding's.
+    from gpu.resident import ResidentSequenceModel
+    plain = resident_of(model)
+    try:
+        want = speculative.greedy(plain, PROMPT, 9)
+    finally:
+        plain.close()
+    resident = resident_of(model, mtp_drafts=2, prefill_rows=rows)
+    try:
+        sequence = ResidentSequenceModel(model, resident)
+        assert callable(getattr(sequence, 'speculative_tokens', None)) and not sequence.greedy_ahead
+        cache = sequence.new_cache()
+        if rows:
+            sequence.prefill_tokens(PROMPT[:-1], cache)
+        else:
+            for t in PROMPT[:-1]:
+                sequence.prefill_token(t, cache)
+        out = [sequence.forward_greedy(PROMPT[-1], cache)]
+        while len(out) < 9:
+            out += sequence.speculative_tokens(out[-1], cache, 9 - len(out))
+        assert out == want
+    finally:
+        resident.close()
+
+
+def test_two_ranks_serve_speculatively_through_the_lockstep(model):
+    # The server under tensor parallelism with mtp_drafts (#63, item 8): rank 0's ResidentSequenceModel over a
+    # tp_serve.Lockstep sends V for each speculative step, and rank 1 replays rank 0's lines (tp_serve.replay) with
+    # its own Speculator; two requests (R between them). The tokens are greedy decoding's on the same two ranks.
+    import queue
+    import threading
+    from gpu import tp_serve
+    from gpu.resident import ResidentSequenceModel
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+
+    job = LocalJob(2)
+
+    def greedy_main(rank):
+        resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, tp=TensorParallel(rank, 2, job.member(rank)))
+        try:
+            return speculative.greedy(resident, PROMPT, 9)
+        finally:
+            resident.close()
+    want = run_ranks(job, greedy_main)[0]
+
+    job, lines = LocalJob(2), queue.Queue()
+
+    class Follower:
+        class stdin:
+            write, flush = staticmethod(lines.put), staticmethod(lambda: None)
+
+        def poll(self):
+            return None
+
+    def serve_main(rank):
+        resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, mtp_drafts=2, prefill_rows=3,
+                               tp=TensorParallel(rank, 2, job.member(rank)))
+        try:
+            if rank:
+                tp_serve.replay(resident, iter(lines.get, None))
+                return None
+            step = tp_serve.Lockstep(resident, None, [Follower()])
+            try:
+                sequence, served = ResidentSequenceModel(model, step), []
+                for n in (9, 5):
+                    cache = sequence.new_cache()
+                    sequence.prefill_tokens(PROMPT[:-1], cache)
+                    out = [sequence.forward_greedy(PROMPT[-1], cache)]
+                    while len(out) < n:
+                        out += sequence.speculative_tokens(out[-1], cache, n - len(out))
+                    served.append(out)
+                return served
+            finally:
+                step._closed = True
+                lines.put(b'Q\n')
+        finally:
+            resident.close()
+    served = run_ranks(job, serve_main)[0]
+    assert served == [want, want[:5]]
+
+
+def fp8_mtp_model(seed=5, ranks=2):
+    # mtp_model with every split Linear's slice on 128-wide FP8 scale blocks (gpu/test_tp.aligned_fp8_model's shapes),
+    # its Linears block-FP8 as GLM-5.3's checkpoint (lm_head, the router and the norms unquantized).
+    from glm_vx.quant import BlockFP8Weights
+    from validation.write_checkpoint import UNQUANTIZED, fp8_quantize
+    config = dict(tiny_config(), index_n_heads=16, num_nextn_predict_layers=1, hidden_size=128,
+                  num_attention_heads=2 * ranks, num_key_value_heads=2 * ranks, qk_nope_head_dim=64, qk_rope_head_dim=64,
+                  qk_head_dim=128, v_head_dim=64, kv_lora_rank=128, index_head_dim=64, intermediate_size=128 * ranks,
+                  moe_intermediate_size=128 * ranks)
+    weights = tiny_weights(config, seed=seed, mtp=True)
+    linears = {name[:-len('.weight')]: fp8_quantize(w) for name, w in weights.items()
+               if w.ndim == 2 and name.endswith('.weight') and not any(u in name for u in UNQUANTIZED)}
+    rest = {n: w for n, w in weights.items() if n[:-len('.weight')] not in linears}
+    return GlmMoeDsaModel(config, BlockFP8Weights(rest, linears), NumpyBackend())
+
+
+def test_speculative_greedy_on_two_ranks_with_the_served_options():
+    # MTP under TP with graphs, device experts, cvt FP8 kernels, the folded shared expert and x4 matvecs (the served
+    # options, #63 item 8): speculative greedy gives plain greedy's tokens on the same two ranks, and they agree.
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+    model = fp8_mtp_model()
+    options = dict(device_experts=True, fp8_kernels='cvt', fold_shared=True, graph=True, fused_attention=True,
+                   mla_kernel='chunks', matvec_kernels='x4')
+    results = {}
+    for spec in (False, True):
+        job = LocalJob(2)
+
+        def rank_main(rank):
+            resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True,
+                                   tp=TensorParallel(rank, 2, job.member(rank)), **options)
+            try:
+                if spec:
+                    tokens, stats = speculative.generate(resident, PROMPT, 8, draft_tokens=2)
+                    return tokens, stats.drafted
+                return speculative.greedy(resident, PROMPT, 8), 0
+            finally:
+                resident.close()
+        results[spec] = run_ranks(job, rank_main)
+    assert results[True][0][0] == results[True][1][0] == results[False][0][0]
+    assert results[True][0][1] > 0
+
+
+def test_the_mtp_layers_prompt_rows_in_a_chunk_are_mtp_steps():
+    # mtp_prefill_chunk (#63 item 8, a prompt's MTP rows with prefill_chunk's kernels): the MTP layer's cache rows are
+    # what mtp_step(head=False) writes a token at a time, from the same hidden states, up to rounding.
+    model = mtp_model()
+    caches = []
+    for chunked in (False, True):
+        resident = resident_of(model, prefill_rows=8)
+        try:
+            resident.prefill_chunk(PROMPT)
+            rows = resident.prefill_hidden_rows(len(PROMPT))
+            if chunked:
+                resident.mtp_prefill_chunk(PROMPT[1:], rows, 0)
+            else:
+                hiddens = np.frombuffer(rows.view((len(PROMPT) * resident.hidden,)).download(),
+                                        np.float32).reshape(len(PROMPT), resident.hidden)
+                for p in range(len(PROMPT) - 1):
+                    resident.mtp_step(PROMPT[p + 1], hiddens[p].copy(), p, head=False)
+            n = len(PROMPT) - 1
+            layer = model.n_layers
+            caches.append([np.frombuffer(cache.download(), cache_dtype(cache)).reshape(cache.shape)[:n].astype(np.float32)
+                           for cache in (resident.latents[layer], resident.rope_keys[layer])])
+        finally:
+            resident.close()
+    for stepped, chunked in zip(*caches):
+        np.testing.assert_allclose(chunked, stepped, rtol=2e-5, atol=2e-5)
+        assert np.abs(stepped).max() > 0
+
+
+def cache_dtype(cache):
+    return np.float32 if str(getattr(cache, 'dtype', 'float32')) == 'float32' else np.uint16
+
+
+@pytest.mark.parametrize('prompt', [PROMPT, PROMPT + [11, 2, 30, 4, 8]])
+def test_prompt_rows_in_chunks_then_the_speculator_give_greedy_tokens(model, prompt):
+    # PromptRows (#63 item 8): the prompt in chunks of 3 tokens but the last (chunk), the last token alone (token),
+    # then the Speculator; the tokens are greedy decoding's.
+    plain = resident_of(model)
+    try:
+        want = speculative.greedy(plain, prompt, 7)
+    finally:
+        plain.close()
+    resident = resident_of(model, prefill_rows=3)
+    try:
+        rows = speculative.PromptRows(resident)
+        for s in range(0, len(prompt) - 1, 3):
+            chunk = prompt[s:min(s + 3, len(prompt) - 1)]
+            resident.prefill_chunk(chunk)
+            rows.chunk(chunk)
+        logits, hidden = resident.forward_hidden(prompt[-1])
+        rows.token(prompt[-1], hidden)
+        out = [int(np.argmax(logits))]
+        spec = rows.speculator(2)
+        while len(out) < 7:
+            out += spec.step(out[-1], 7 - len(out))
+        assert out == want
+        assert resident.launches.get('concat_rows', 0) > 0
+    finally:
+        resident.close()
+
+
+@pytest.mark.parametrize('ranks', [1, 2])
+def test_a_round_on_device_inputs_is_the_host_round(ranks):
+    # device_drafts (#63, item 8): MTP rounds whose inputs are made on the device and whose drafts stay there
+    # (rows_inputs, token_next; mtp_step(draft_slot=), forward_many(drafts=)) give the host rounds' tokens and
+    # acceptance, round for round, on one GPU and on two ranks with the served options; a round then uploads
+    # nothing. The selection is reused after a round's first draft, past index_topk (count_row).
+    from gpu.testing.collective import LocalJob, run_ranks
+    from gpu.tp import TensorParallel
+    if ranks == 1:
+        model, options = mtp_model(), GRAPH
+    else:
+        model = fp8_mtp_model()
+        options = dict(device_experts=True, fp8_kernels='cvt', fold_shared=True, graph=True, fused_attention=True,
+                       mla_kernel='chunks', matvec_kernels='x4')
+    results = {}
+    for device in (False, True):
+        job = LocalJob(ranks) if ranks > 1 else None
+
+        def rank_main(rank):
+            tp = TensorParallel(rank, ranks, job.member(rank)) if job else None
+            resident = ResidentGLM(model, ctx=Context(), max_tokens=32, mtp=True, tp=tp, **options)
+            resident.mtp_device_inputs = device
+            try:
+                assert resident.device_drafts() == device
+                tokens, stats = speculative.generate(resident, PROMPT, 10, draft_tokens=3, index_share=True)
+                return tokens, stats.accepted_per_round
+            finally:
+                resident.close()
+        results[device] = run_ranks(job, rank_main) if job else [rank_main(0)]
+    assert results[True] == results[False]
+    assert len(results[True][0][1]) >= 2  # several rounds

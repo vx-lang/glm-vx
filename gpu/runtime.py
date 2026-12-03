@@ -161,6 +161,8 @@ class CUDADriver:
             # read back while the next step runs (ResidentGLM.device_step).
             "cuMemAllocHost_v2": [C.POINTER(_P), _SIZE], "cuMemFreeHost": [_P],
             "cuMemcpyDtoHAsync_v2": [_P, _U64, _SIZE, _P],
+            # A launch with attributes: programmatic dependent launch (Kernel.launch(early=True)).
+            "cuLaunchKernelEx": [C.POINTER(_LaunchConfig), _P, C.POINTER(_P), C.POINTER(_P)],
         }
         for name, argtypes in optional.items():
             fn = getattr(self.library, name, None)
@@ -780,6 +782,20 @@ _SCALARS = (C.c_int8, C.c_uint8, C.c_int16, C.c_uint16, C.c_int32, C.c_uint32,
             C.c_int64, C.c_uint64, C.c_float, C.c_double)
 
 
+class _LaunchAttribute(C.Structure):
+    """CUlaunchAttribute: an id, padding to 8 bytes, a 64-byte value union."""
+    _fields_ = [("id", _I32), ("pad", C.c_ubyte * 4), ("value", C.c_ubyte * 64)]
+
+
+class _LaunchConfig(C.Structure):
+    """CUlaunchConfig (cuLaunchKernelEx)."""
+    _fields_ = [("grid", _U32 * 3), ("block", _U32 * 3), ("shared_bytes", _U32), ("stream", _P),
+                ("attrs", C.POINTER(_LaunchAttribute)), ("num_attrs", _U32)]
+
+
+_PROGRAMMATIC_STREAM_SERIALIZATION = 6  # CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION
+
+
 class Kernel:
     """Configure and asynchronously launch a PTX entry with explicit ctypes ABI.
 
@@ -816,7 +832,11 @@ class Kernel:
             self.max_dynamic_shared_bytes = nbytes
         return self
 
-    def launch(self, grid, block, args=(), *, shared_bytes=0, stream=None):
+    def launch(self, grid, block, args=(), *, shared_bytes=0, stream=None, early=False):
+        """early=True: programmatic dependent launch (sm_90+, a CUDA 12 driver): the kernel may start while the
+        kernel before it on the stream still runs, so it must wait for it itself (griddepcontrol.wait: a Vx kernel
+        built with VX_GPU_PDL=1, whose manifest says "waits_for_earlier_kernels"). Under stream capture the graph
+        keeps the programmatic edge."""
         grid = _dimensions(grid, "grid", self.context.max_grid)
         block = _dimensions(block, "block", self.context.max_block)
         if math.prod(block) > min(self.max_threads, self.context.max_threads_per_block):
@@ -841,8 +861,17 @@ class Kernel:
                 else:
                     raise TypeError("kernel arguments require device buffers/tensors or explicit ctypes numeric scalars")
             params = (_P * len(storage))(*(C.cast(C.pointer(value), _P).value for value in storage))
-            self.context.driver.call("cuLaunchKernel", self.handle, *grid, *block, shared_bytes,
-                                     stream_handle, params, None)
+            if early:
+                if self.context.driver.cuLaunchKernelEx is None:
+                    raise CUDAUnavailable("early launch needs cuLaunchKernelEx (a CUDA 12 driver or later)")
+                attribute = _LaunchAttribute(id=_PROGRAMMATIC_STREAM_SERIALIZATION)
+                attribute.value[0] = 1  # programmaticStreamSerializationAllowed (an int, little-endian) = 1
+                config = _LaunchConfig((_U32 * 3)(*grid), (_U32 * 3)(*block), shared_bytes, stream_handle,
+                                       C.pointer(attribute), 1)
+                self.context.driver.call("cuLaunchKernelEx", C.byref(config), self.handle, params, None)
+            else:
+                self.context.driver.call("cuLaunchKernel", self.handle, *grid, *block, shared_bytes,
+                                         stream_handle, params, None)
             # Both storage and params remain live until cuLaunchKernel has copied
             # their values. Device resources remain context-owned after return.
         return self

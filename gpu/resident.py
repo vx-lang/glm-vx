@@ -170,7 +170,8 @@ TOPK_SORT_TOKENS = 2048  # gpu/spawn/topk_sort.vx sorts contexts up to this many
 # fp8_kernels='fma': the input width from which fp8_matvec_fma beats fp8_matvec_fma_tiles (H200: o_proj's
 # 16384 and mlp.down's 12288; at 6144 and below, fp8_matvec_fma_tiles).
 FMA_LONG_ROWS = 12288
-MANY_TOKENS = 4  # forward_many's limit: fp8_matvec4_rows takes up to four vectors (#16)
+MANY_TOKENS = 8  # forward_many's limit (#16; #63 item 8: SGLang's GLM-5.3 MTP verifies 6 tokens a round)
+ROWS_KERNEL = 4  # fp8_matvec4_rows and bf16_matvec4_rows take up to four vectors: more go in slabs of four
 PREFILL_TOKENS = 2048  # prefill_chunk's limit a call (#63, item 5b)
 TOPK_CHUNK = 2048  # past it, topk_chunks sorts chunks of this many, topk_merge merges them (#32)
 _MAX_GRID = 65535
@@ -213,8 +214,8 @@ class ResidentGLM:
                  topk='auto', long_topk='position', mla_kernel='decode', matvec_kernels='hand', mtp=False,
                  norm_block=256, fuse_glue=True, index_kernel='mma',
                  topk_blocks_from=65536, topk_bitmap=False, fold_shared=False, fuse_router=False, moe_down2=False, moe_mma=False, fuse_mla_q=False,
-                 device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens',
-                 fuse_tp_norm=0, tp=None):
+                 device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens', mtp_drafts=0,
+                 mtp_device_inputs=True, many_moe='rows', many_attention='tokens', fuse_tp_norm=0, tp=None):
         if getattr(model, 'packed_weights', False):
             raise NotImplementedError('ResidentGLM supports expanded float32 weights only')
         if getattr(model, 'expert_placement', None) is not None:
@@ -290,6 +291,30 @@ class ResidentGLM:
         if prefill_moe not in ('tokens', 'grouped'):
             raise ValueError("prefill_moe must be 'tokens' or 'grouped'")
         self.prefill_moe = prefill_moe
+        # many_moe (#63, item 8, step 3): forward_many's routed experts for 2 or more tokens, a token at a time with
+        # forward()'s kernels ('rows': each token reads its own experts), or every (token, expert) pair grouped by
+        # expert as prefill_moe='grouped' does ('grouped': the router over the rows, one grouped block-FP8 GEMM each
+        # for gate, up and down, so each distinct expert is read once for all the tokens that picked it). 'grouped'
+        # quantizes the experts' inputs to e4m3 per 128 columns, as SGLang does: a verify step is then close to
+        # forward()'s values, not equal. One token stays on forward()'s kernels.
+        if many_moe not in ('rows', 'grouped'):
+            raise ValueError("many_moe must be 'rows' or 'grouped'")
+        if many_moe == 'grouped' and not device_experts:
+            raise ValueError("many_moe='grouped' needs device_experts=True")
+        self.many_moe = many_moe
+        # many_attention (#63, item 8): forward_many's attention a token at a time with forward()'s kernels ('tokens'),
+        # or over all the tokens in one launch a kernel ('rows': kv_cache_rows_at, index_key_rows_at, the indexer's
+        # queries and weights over the rows, fp8_matvec_cols_cvt_rows, mla_q_rope_bf16_rows_at, mla_tc_rows_at,
+        # mla_flash_merge_rows_at, fp8_matvec_heads_cvt_rows; past index_topk each token's scores and top-k still a token
+        # at a time). Each repeats the decode kernel a row at a time with each token's position and counts read from its
+        # input row, so the same bits: a verify step of k tokens then costs about one token's launches, not k times them.
+        # For the production decode step's kernels: graph=True, fused_attention=True and mla_kernel='tc'; a layer without
+        # the block-FP8 absorb (fp8_kernels='cvt') runs a token at a time.
+        if many_attention not in ('tokens', 'rows'):
+            raise ValueError("many_attention must be 'tokens' or 'rows'")
+        if many_attention == 'rows' and not (graph and fused_attention and mla_kernel == 'tc'):
+            raise ValueError("many_attention='rows' needs graph=True, fused_attention=True and mla_kernel='tc'")
+        self.many_attention = many_attention
         # prefill_attention: prefill_chunk's attention a token at a time with forward()'s kernels ('tokens'), or in the
         # MHA form DeepSeek's and SGLang's prefill use ('mha': kv_b_proj expands every cached key's latent to its keys
         # and values, then one causal mha_prefill launch for the chunk; past index_topk, the indexer's scores and a
@@ -300,6 +325,14 @@ class ResidentGLM:
         if prefill_attention not in ('tokens', 'mha', 'mha_tc', 'mla_tc'):
             raise ValueError("prefill_attention must be 'tokens', 'mha', 'mha_tc' or 'mla_tc'")
         self.prefill_attention = prefill_attention
+        # mtp_drafts (#63, item 8): with mtp=True, ResidentSequenceModel serves greedy requests by MTP speculative
+        # decoding with this many drafts a step (gpu/speculative.Speculator); 0 decodes a token a step.
+        if type(mtp_drafts) is not int or not 0 <= mtp_drafts < MANY_TOKENS or (mtp_drafts and not mtp):
+            raise ValueError(f'mtp_drafts must be 0, or 1 to {MANY_TOKENS - 1} with mtp=True')
+        self.mtp_drafts = mtp_drafts
+        # mtp_device_inputs (#63, item 8): MTP rounds on device inputs where device_drafts() allows; False keeps
+        # them on host inputs (an A/B).
+        self.mtp_device_inputs = bool(mtp_device_inputs)
         if topk not in ('auto', 'sort', 'radix'):
             raise ValueError("topk must be 'auto', 'sort' or 'radix'")
         self._topk_choice = topk
@@ -486,6 +519,8 @@ class ResidentGLM:
                 graph.close()
             if getattr(self, '_tp_peers', None) is not None:
                 self._tp_peers.close()
+            for peers in self.__dict__.get('_tp_peers_many', {}).values():
+                peers.close()
             for matmul in getattr(self, '_lt_matmuls', {}).values():
                 matmul.close()
             if getattr(self, '_lt', None) is not None:
@@ -1221,8 +1256,8 @@ class ResidentGLM:
         return (self.fold_shared and int(self.config.get('n_shared_experts', 1)) == 1
                 and not self._fused_experts(f'{prefix}.experts.0'))
 
-    def _device_moe(self, prefix, x, k):
-        """moe_sum = the routed experts' weighted sum in two launches, the ids read on the device:
+    def _device_moe(self, prefix, x, k, out=None):
+        """out (default moe_sum) = the routed experts' weighted sum in two launches, the ids read on the device:
         gpu/spawn's moe_gate_up (every expert's gate, up and SwiGLU) then moe_down (each output
         row sums its k terms in ascending id order). The same arithmetic as the per-expert
         kernels (*_expert_matvec, swiglu, expert_scaled_add from zeros), to the last bit. With
@@ -1270,8 +1305,8 @@ class ResidentGLM:
                 codes = down[1][0]
                 down_kernel = 'moe_mma/fp8_moe_vxmm16_down_at'
                 down_args = dict(down_args, down=codes.view((int(np.prod(codes.shape)) // 4096, 16, 256), 'uint8'))
-        self._spawn(down_kernel, out=self.moe_sum, act=act, weights=self.route_weights, rows=hidden,
-                    cols=inter, **down_args, **common)
+        self._spawn(down_kernel, out=self.moe_sum if out is None else out, act=act, weights=self.route_weights,
+                    rows=hidden, cols=inter, **down_args, **common)
 
     # ---------------------------------------------------------------- blocks
     def _index_project(self, prefix, x, q_res, iq, ik, head_weights_raw, key_done=False, key_only=False):
@@ -1352,42 +1387,48 @@ class ResidentGLM:
         self._rope(self.iq_rot, iq, self.index_heads, self.rot, self.index_dim, self.index_dim)
         self._launch('scale', self._grid(self.index_heads), _ELEMENTWISE_BLOCK,
                      [self.head_weights, head_weights_raw, F(_f32(self.index_heads ** -0.5, 'scale')), I(self.index_heads)])
+        self._index_scores(layer, tokens, self.iq_rot, self.head_weights)
+        self._select(tokens)
+
+    def _index_scores(self, layer, tokens, q, weights):
+        """The indexer's scores of the keys up to `tokens` into self.scores, for the rotated queries q
+        [index_heads * index_dim] and the scaled head weights `weights` [index_heads] (_index_core's, or a verify row's
+        under many_attention='rows'); the step buffer self.step gives tokens under replay. _select then takes the top-k."""
         scale = F(_f32(self.index_dim ** -0.5, 'scale'))
         hist = {} if self.score_bins is None else {'hist': self.score_bins}
         self._hist_counted = False
         if self.index_fp8:
             self._hist_counted = bool(hist)
             self._spawn('index_mma/index_scores_fp8' + ('_hist' if hist else '') + '_at', out=self.scores, **hist,
-                        q=self.iq_rot.view((self.index_heads, self.index_dim)), codes=self.index_codes[layer],
-                        scales=self.index_key_scales[layer], weights=self.head_weights, step=self.step,
+                        q=q.view((self.index_heads, self.index_dim)), codes=self.index_codes[layer],
+                        scales=self.index_key_scales[layer], weights=weights, step=self.step,
                         max_tokens=self.index_keys[layer].shape[0], heads=self.index_heads, dim=self.index_dim,
                         scale=_f32(self.index_dim ** -0.5, 'scale'))
         elif self.index_bf16:
             self._hist_counted = bool(hist)
             self._spawn('index_mma/index_scores_mma16' + ('_hist' if hist else '') + '_at', out=self.scores, **hist,
-                        q=self.iq_rot.view((self.index_heads, self.index_dim)), keys=self.index_words[layer],
-                        weights=self.head_weights, step=self.step, max_tokens=self.index_keys[layer].shape[0],
+                        q=q.view((self.index_heads, self.index_dim)), keys=self.index_words[layer],
+                        weights=weights, step=self.step, max_tokens=self.index_keys[layer].shape[0],
                         heads=self.index_heads, dim=self.index_dim, scale=_f32(self.index_dim ** -0.5, 'scale'))
         elif self.graph and self.index_kernel == 'mma' and self.index_heads == 32 and self.index_dim == 128:
             self._hist_counted = bool(hist)
             self._spawn('index_mma/index_scores_mma' + ('_hist' if hist else '') + '_at', out=self.scores, **hist,
-                        q=self.iq_rot.view((self.index_heads, self.index_dim)), keys=self.index_keys[layer],
-                        weights=self.head_weights, step=self.step, max_tokens=self.index_keys[layer].shape[0],
+                        q=q.view((self.index_heads, self.index_dim)), keys=self.index_keys[layer],
+                        weights=weights, step=self.step, max_tokens=self.index_keys[layer].shape[0],
                         heads=self.index_heads, dim=self.index_dim, scale=_f32(self.index_dim ** -0.5, 'scale'))
         elif self.graph and self.index_kernel == 'tc' and self.index_heads <= 32 and self.index_dim in (64, 128):
-            self._spawn('index_scores_tc_at', out=self.scores, q=self.iq_rot.view((self.index_heads, self.index_dim)),
-                        keys=self.index_keys[layer], weights=self.head_weights, step=self.step,
+            self._spawn('index_scores_tc_at', out=self.scores, q=q.view((self.index_heads, self.index_dim)),
+                        keys=self.index_keys[layer], weights=weights, step=self.step,
                         max_tokens=self.index_keys[layer].shape[0], heads=self.index_heads, dim=self.index_dim,
                         scale=_f32(self.index_dim ** -0.5, 'scale'))
         elif self.graph:
             self._launch('index_scores_at', (self.max_tokens + 3) // 4, 128,
-                         [self.scores, self.iq_rot, self.index_keys[layer], self.head_weights, self.step,
+                         [self.scores, q, self.index_keys[layer], weights, self.step,
                           I(self.index_heads), I(self.index_dim), scale])
         else:
             self._launch('index_scores', (tokens + 3) // 4, 128,
-                         [self.scores, self.iq_rot, self.index_keys[layer], self.head_weights, I(tokens), I(self.index_heads),
+                         [self.scores, q, self.index_keys[layer], weights, I(tokens), I(self.index_heads),
                           I(self.index_dim), scale])
-        self._select(tokens)
 
     def _multi_block_topk(self, tokens):
         """Whether a step of `tokens` selects with the multi-block top-k (long_topk='ilp_hist' past
@@ -1520,11 +1561,12 @@ class ResidentGLM:
         if not defer_sum:  # else the caller sums it with the residual RMSNorm after it (fuse_tp_norm)
             self._tp_sum(self.attn_out)
 
-    def _attention_core(self, layer, position, shared_ok, query, compressed, index, kv_normed=False):
+    def _attention_core(self, layer, position, shared_ok, query, compressed, index, kv_normed=False, heads_out=None):
         """One token's attention after its projections: its cache rows, the indexer's top-k (index:
         its (queries, key, head weights), for a full indexer), MLA over the selection, and the
-        per-head values in self.heads_out. The caller runs o_proj. kv_normed: the latent row already
-        holds kv_a's RMSNorm (fuse_glue's rmsnorm_pair)."""
+        per-head values in heads_out (default self.heads_out). The caller runs o_proj. kv_normed: the latent
+        row already holds kv_a's RMSNorm (fuse_glue's rmsnorm_pair)."""
+        heads_out = self.heads_out if heads_out is None else heads_out
         prefix = f'model.layers.{layer}.self_attn'
         qk = self.nope + self.rot
         latent_row = self._new_row(self.latents[layer], position, self.rank, self.latent_new)
@@ -1636,7 +1678,7 @@ class ResidentGLM:
                          [self.attended, self.numerator, self.stats, I(self.heads), I(self.rank), I(splits)])
         if absorb is not None:
             codes, scales = absorb
-            self._spawn('fp8_matvec_heads_cvt' + self._cvt_suffix, out=self.heads_out.view((self.heads * self.value_dim,)),
+            self._spawn('fp8_matvec_heads_cvt' + self._cvt_suffix, out=heads_out.view((self.heads * self.value_dim,)),
                         weight=codes, scales=scales, x=self.attended.view((self.heads * self.rank,)),
                         rows=self.heads * self.value_dim, cols=self.rank, group=self.value_dim, x_stride=self.rank,
                         period=self.nope + self.value_dim, offset=self.nope)
@@ -1644,7 +1686,7 @@ class ResidentGLM:
         kv_b = self._weight(prefix + '.kv_b_proj.weight')
         value_w = kv_b.view((self.heads * (self.nope + self.value_dim) - self.nope, self.rank), offset=self.nope * self.rank * 4)
         self._launch('matvec_heads', (self.heads * self.value_dim + warps - 1) // warps, 128,
-                     [self.heads_out, value_w, self.attended, I(self.heads), I(self.value_dim), I(self.rank),
+                     [heads_out, value_w, self.attended, I(self.heads), I(self.value_dim), I(self.rank),
                       I((self.nope + self.value_dim) * self.rank), I(self.rank), I(self.value_dim)])
 
     def _route(self, prefix, x):
@@ -2081,12 +2123,26 @@ class ResidentGLM:
         if self.device_topk:
             self._topk_kernel()
 
+    def final_hidden(self):
+        """The final hidden state after model.norm of the last token forward() took (MTP's input), downloaded: for a
+        forward(logits=False), which skips the norm."""
+        self._rmsnorm(self.x, self._weight('model.norm.weight'), self.norm, self.model.eps)
+        return np.frombuffer(self.norm.download(), dtype=np.float32).copy()
+
+    def prefill_hiddens(self, count):
+        """The final hidden states after model.norm of the last prefill_chunk's count tokens, downloaded, one array a
+        token (MTP's inputs for the prompt)."""
+        rows = self.prefill_hidden_rows(count)
+        out = np.frombuffer(rows.view((count * self.hidden,)).download(), dtype=np.float32).reshape(count, self.hidden)
+        return [row.copy() for row in out]
+
     def forward_hidden(self, token_id):
         """forward(), and the final hidden state after model.norm: (logits, hidden), MTP's input."""
         logits = self.forward(token_id)
         return logits, np.frombuffer(self.norm.download(), dtype=np.float32).copy()
 
-    def mtp_step(self, token_id, hidden, position, *, reuse_selection=False, greedy=False):
+    def mtp_step(self, token_id, hidden, position, *, reuse_selection=False, greedy=False, head=True, token_slot=None,
+                 draft_slot=None):
         """The MTP layer (mtp=True; glm_vx/speculative.py's MTPDrafter.step on the device): from the
         token at position + 1 and the hidden state at position, its logits for the token at
         position + 2 and its own hidden state, (logits, hidden). It writes its cache rows at
@@ -2099,16 +2155,35 @@ class ResidentGLM:
         until the next step; only the token is downloaded.
 
         With graph=True the step is a graph of its own, one for each reuse_selection: one upload
-        of [embedding, cos, sin, step buffer, hidden], one launch, then the head."""
+        of [embedding, cos, sin, step buffer, hidden], one launch, then the head.
+
+        head=False writes the cache rows only and returns None: no shared head, no lm_head read, nothing
+        downloaded (the MTP layer's rows for the prompt, and for accepted drafts, #63 item 8).
+
+        On device inputs (device_drafts(), a position > 0) the step's inputs are made on the device (rows_inputs:
+        the embedding row and the position's cos, sin and step buffer, the host's values), with no upload, which
+        would wait for all the context's work. Then token_slot takes the token from the round's token list on the
+        device (a draft an earlier step wrote) instead of token_id, and draft_slot (greedy=True) writes the draft
+        to that slot instead of downloading it, returning (None, hidden): a speculative round's drafts stay on the
+        device until forward_many(drafts=) verifies them. The draft is the one greedy=True returns."""
         m, c = self.model, self.config
         if self._closed:
             raise RuntimeError('ResidentGLM is closed')
         if not self.mtp:
             raise ValueError('mtp_step needs ResidentGLM(..., mtp=True)')
-        if not 0 <= position < self.max_tokens or not 0 <= int(token_id) < int(c['vocab_size']):
+        device = position > 0 and self.device_drafts()
+        if (token_slot is not None or draft_slot is not None) and not device:
+            raise ValueError('mtp_step: token_slot and draft_slot need device inputs (device_drafts()) and a position > 0')
+        if draft_slot is not None and not (greedy and head):
+            raise ValueError('mtp_step: draft_slot needs greedy=True and the head')
+        if any(slot is not None and not 1 <= slot < MANY_TOKENS for slot in (token_slot, draft_slot)):
+            raise ValueError(f'mtp_step: a slot is 1 to {MANY_TOKENS - 1}')
+        if not 0 <= position < self.max_tokens or (token_slot is None and not 0 <= int(token_id) < int(c['vocab_size'])):
             raise ValueError('mtp_step: position or token out of range')
-        embedding = np.zeros(self.hidden, np.float32) if position == 0 else m._embedding(int(token_id))
-        embedding = np.ascontiguousarray(embedding, dtype=np.float32)
+        embedding = None
+        if not device:
+            embedding = np.zeros(self.hidden, np.float32) if position == 0 else m._embedding(int(token_id))
+            embedding = np.ascontiguousarray(embedding, dtype=np.float32)
         on_device = hasattr(hidden, 'download')  # a device row from a greedy step
         if on_device:
             if tuple(hidden.shape) != (self.hidden,):
@@ -2120,12 +2195,25 @@ class ResidentGLM:
         if self.graph:
             # Reusing, the step attends to the last selection: its count, not this position's.
             count = self.selected_count if reuse_selection else min(self.index_topk, position + 1)
-            inputs = [embedding, cosine, sine, self._step_buffer(position, count)]
-            if on_device:
-                self.step_inputs.upload(np.concatenate(inputs))
-                self._copy(self.mtp_hidden, device_hidden, self.hidden)
+            if device:
+                if on_device:
+                    self._copy(self.mtp_hidden, device_hidden, self.hidden)
+                else:  # a host hidden state: the prompt's last row, once a request
+                    self.mtp_hidden.upload(hidden)
+                # Reusing, the step buffer's count and splits are those of table row count - 1 (whose count is
+                # count: count <= index_topk).
+                width = self.step_inputs.shape[0] - self.hidden
+                self._rows_inputs(self.step_inputs.view((1, self.hidden)),
+                                  self.step_inputs.view((1, width), offset=self.hidden * 4),
+                                  token=-1 if token_slot is not None else int(token_id), first=token_slot or 0,
+                                  start=position, count=1, count_row=count - 1 if reuse_selection else -1)
             else:
-                self._inputs.upload(np.concatenate(inputs + [hidden]))
+                inputs = [embedding, cosine, sine, self._step_buffer(position, count)]
+                if on_device:
+                    self.step_inputs.upload(np.concatenate(inputs))
+                    self._copy(self.mtp_hidden, device_hidden, self.hidden)
+                else:
+                    self._inputs.upload(np.concatenate(inputs + [hidden]))
             short = None if reuse_selection else position + 1 <= self.index_topk  # #43
             self._replay(('mtp', reuse_selection, short), lambda: self._mtp_layer(position, reuse_selection))
             self.selected_count = count
@@ -2138,8 +2226,13 @@ class ResidentGLM:
             self.cos.upload(cosine)
             self.sin.upload(sine)
             self._mtp_layer(position, reuse_selection)
+        if not head:
+            return None
         prefix = f'model.layers.{m.n_layers}'
         self._rmsnorm(self.x, self._weight(prefix + '.shared_head.norm.weight'), self.norm, m.eps)
+        if draft_slot is not None:
+            self._draft_head(draft_slot)
+            return None, self.norm
         if self.tp is not None:  # each rank's vocabulary rows, gathered (the token: the ranks' argmax pairs)
             out = self._head_of_norm('greedy' if greedy else True)
             return (out, self.norm) if greedy else (out, np.frombuffer(self.norm.download(), dtype=np.float32).copy())
@@ -2153,6 +2246,55 @@ class ResidentGLM:
     def spawn_built(self, name):
         """Whether gpu/spawn kernel `name` is built in ptx_dir/spawn."""
         return (self._ptx_dir / 'spawn' / (name + '.ptx')).exists()
+
+    def device_drafts(self):
+        """Whether MTP rounds run on device inputs (#63, item 8): graph=True, gpu/spawn's rows_inputs and
+        token_next built, and under tensor parallelism an embedding not tied to lm_head (device_step's table).
+        Then mtp_step (at positions > 0) and forward_many (one token, or a round's drafts) make their inputs on the
+        device, mtp_step(draft_slot=) keeps a draft there and forward_many(drafts=) verifies the drafts there: a
+        round uploads nothing and reads the device once."""
+        return bool(self.graph and self.mtp_device_inputs and self.spawn_built('rows_inputs')
+                    and self.spawn_built('token_next')
+                    and not (self.config.get('tie_word_embeddings', False) and self.tp is not None))
+
+    def _draft_tokens(self):
+        """A speculative round's token list on the device: slot j (1 <= j < MANY_TOKENS) holds draft j, which
+        token_next wrote; slot 0 is unused (the round's own token goes to the kernels as a value)."""
+        if self.__dict__.get('_draft_tokens_buffer') is None:
+            self._draft_tokens_buffer = self._tensor((MANY_TOKENS,), 'int32', np.zeros(MANY_TOKENS, np.int32).tobytes())
+        return self._draft_tokens_buffer
+
+    def _rows_inputs(self, emb, steps, *, token, first, start, count, count_row=-1):
+        """gpu/spawn/rows_inputs into emb [rows, hidden] and steps [rows, >= width]: device_step's embedding table
+        and position table (_device_setup), the round's token list."""
+        d = self._device_setup()
+        self._spawn('rows_inputs', emb=emb, steps=steps, embed16=d['embed16'], embed32=d['embed32'],
+                    table=d['positions'].view((d['positions'].shape[0] * d['width'],), 'int32'),
+                    tokens=self._draft_tokens(), token=int(token), first=int(first), start=int(start), count=int(count),
+                    count_row=int(count_row), hidden=self.hidden, width=d['width'], vocab=int(self.config['vocab_size']),
+                    positions=self.max_tokens, wide=d['wide'])
+
+    def _draft_head(self, slot):
+        """An MTP draft chosen on the device: lm_head on self.norm, argmax_pair (each rank over its vocabulary rows,
+        the pairs gathered), token_next into the round's token list at `slot`; nothing downloaded. The token is
+        _head_of_norm('greedy')'s, as device_step's is forward(logits='greedy')'s."""
+        c = self.config
+        head = 'model.embed_tokens' if c.get('tie_word_embeddings', False) else 'lm_head'
+        self._device_setup()  # one GPU: its _greedy_pair
+        if self.tp is None:
+            self._project(head, self.norm, self.logits)
+            self._spawn('argmax_pair', out=self._greedy_pair, x=self.logits, dim=int(c['vocab_size']), offset=0,
+                        threads=1024)
+            pairs, ranks = self._greedy_pair, 1
+        else:
+            self._project(head, self.norm, self.logits_local)
+            rows = self.logits_local.shape[0]
+            self._spawn('argmax_pair', out=self._greedy_pair, x=self.logits_local, dim=rows,
+                        offset=self.tp.rank * rows, threads=1024)
+            self.tp.collective.all_gather(self._greedy_pair, self._greedy_pairs, stream=self.stream)
+            pairs, ranks = self._greedy_pairs, self.tp.size
+        self._spawn('token_next', tokens=self._draft_tokens(), pairs=pairs.view((2 * ranks,), 'int32'), ranks=ranks,
+                    slot=int(slot))
 
     def _argmax(self, logits, count):
         """numpy.argmax of each of the first `count` rows of the [rows, vocab] logits, on the device."""
@@ -2170,7 +2312,7 @@ class ResidentGLM:
         self._project(prefix + '.eh_proj', self.mtp_input, self.x)
         self._layer(m.n_layers, position, False, reuse_selection)
 
-    def forward_many(self, token_ids, *, greedy=False):
+    def forward_many(self, token_ids, *, greedy=False, drafts=0):
         """Append one to four tokens as one step: (logits, hidden), each [len(token_ids), ...], the
         logits and the final hidden state (after model.norm) of every position, bit for bit what
         forward() gives one token at a time. MTP verification (glm_vx/speculative.py, #16).
@@ -2186,16 +2328,22 @@ class ResidentGLM:
         next forward_many; only the tokens are downloaded.
 
         With graph=True the layers are one graph for each token count: one upload of the
-        embedding rows and each token's cos, sin and step buffer, one launch, then the head."""
+        embedding rows and each token's cos, sin and step buffer, one launch, then the head. On device
+        inputs (device_drafts(), one token or drafts=) rows_inputs makes them on the device instead: no upload.
+
+        drafts=K (greedy=True, one token, device inputs; #63 item 8): the K tokens after token_ids[0] are the
+        drafts mtp_step(draft_slot=1 .. K) left on the device; returns (tokens, hiddens, drafts), the drafts
+        downloaded after the tokens (a draft from a non-finite logit raises ValueError, as mtp_step's would)."""
         m, c = self.model, self.config
         if self._closed:
             raise RuntimeError('ResidentGLM is closed')
-        if self.tp is not None:
-            raise NotImplementedError('tensor parallelism runs forward() only so far')
-        tokens = [int(t) for t in token_ids]
-        if not 1 <= len(tokens) <= MANY_TOKENS or any(not 0 <= t < int(c['vocab_size']) for t in token_ids):
+        tokens, drafts = [int(t) for t in token_ids], int(drafts)
+        if not 1 <= len(tokens) + drafts <= MANY_TOKENS or any(not 0 <= t < int(c['vocab_size']) for t in token_ids):
             raise ValueError(f'forward_many takes 1 to {MANY_TOKENS} tokens of the vocabulary')
-        start, count = self.position, len(tokens)
+        device = self.device_drafts() and (drafts > 0 or len(tokens) == 1)
+        if drafts and not (greedy and device and len(tokens) == 1 and drafts > 0):
+            raise ValueError('forward_many: drafts= needs greedy=True, one token and device inputs (device_drafts())')
+        start, count = self.position, len(tokens) + drafts
         if start + count > self.max_tokens:
             raise ValueError(f'sequence exceeds max_tokens={self.max_tokens}')
         self._device_position = None
@@ -2203,16 +2351,22 @@ class ResidentGLM:
             raise ValueError('Request exceeds max_position_embeddings')
         hidden = self.hidden
         x, norm = self._many('x', hidden), self._many('norm', hidden)
-        embeddings = np.zeros((MANY_TOKENS, hidden), np.float32)
-        for i, token in enumerate(tokens):
-            embeddings[i] = m._embedding(token)
+        if not device:
+            embeddings = np.zeros((MANY_TOKENS, hidden), np.float32)
+            for i, token in enumerate(tokens):
+                embeddings[i] = m._embedding(token)
+        self._many_peers(count)
         if self.graph:
-            steps = np.zeros((MANY_TOKENS, self._many_block), np.float32)
-            for i in range(count):
-                cosine, sine = self._rope_inputs(start + i)
-                steps[i, :2 * len(cosine) + 4] = np.concatenate(
-                    [cosine, sine, self._step_buffer(start + i, min(self.index_topk, start + i + 1))])
-            self._many_inputs.upload(np.concatenate([embeddings.ravel(), steps.ravel()]))
+            if device:
+                self._rows_inputs(x, self._many_inputs.view((MANY_TOKENS, self._many_block), offset=MANY_TOKENS * hidden * 4),
+                                  token=tokens[0], first=0, start=start, count=count)
+            else:
+                steps = np.zeros((MANY_TOKENS, self._many_block), np.float32)
+                for i in range(count):
+                    cosine, sine = self._rope_inputs(start + i)
+                    steps[i, :2 * len(cosine) + 4] = np.concatenate(
+                        [cosine, sine, self._step_buffer(start + i, min(self.index_topk, start + i + 1))])
+                self._many_inputs.upload(np.concatenate([embeddings.ravel(), steps.ravel()]))
             shorts = tuple(start + i + 1 <= self.index_topk for i in range(count))  # #43
             self._replay(('many', count, shorts), lambda: self._layers_many(start, count))
             self.selected_count = min(self.index_topk, start + count)
@@ -2220,16 +2374,63 @@ class ResidentGLM:
             x.upload(embeddings)
             self._layers_many(start, count)
         self.position += count
-        for i in range(count):
-            self._rmsnorm(self._many_row(x, i), self._weight('model.norm.weight'), self._many_row(norm, i), m.eps)
+        self._rmsnorm_rows(x, self._weight('model.norm.weight'), norm, count, m.eps)
         vocab = int(c['vocab_size'])
-        logits = self._many('logits', vocab)
         head = 'model.embed_tokens' if c.get('tie_word_embeddings', False) else 'lm_head'
+        rows = lambda t, width: np.frombuffer(t.download(), dtype=np.float32).reshape(MANY_TOKENS, width)[:count].copy()
+        if self.tp is not None:  # each rank's vocabulary rows (#63, item 8)
+            local = self.logits_local.shape[0]
+            logits = self._many('logits_local', local)
+            self._project_many(head, norm, logits, count)
+            if greedy:
+                return self._with_drafts(self._greedy_many_tp(logits, count), norm, count, drafts)
+            gathered = self._many_gathered(local)
+            self.tp.collective.all_gather(logits.view((MANY_TOKENS * local,)), gathered, stream=self.stream)
+            parts = np.frombuffer(gathered.download(), dtype=np.float32).reshape(self.tp.size, MANY_TOKENS, local)
+            return np.concatenate(list(parts[:, :count]), axis=1).copy(), rows(norm, hidden)
+        logits = self._many('logits', vocab)
         self._project_many(head, norm, logits, count)
         if greedy:
-            return self._argmax(logits, count), [self._many_row(norm, i) for i in range(count)]
-        rows = lambda t, width: np.frombuffer(t.download(), dtype=np.float32).reshape(MANY_TOKENS, width)[:count].copy()
+            return self._with_drafts(self._argmax(logits, count), norm, count, drafts)
         return rows(logits, vocab), rows(norm, hidden)
+
+    def _with_drafts(self, verified, norm, count, drafts):
+        """forward_many(greedy=True)'s result: (tokens, hidden rows), and with drafts= the round's drafts read back
+        (the device is idle by now: the tokens were just read)."""
+        hiddens = [self._many_row(norm, i) for i in range(count)]
+        if not drafts:
+            return verified, hiddens
+        got = np.frombuffer(self._draft_tokens().download(), dtype=np.int32)[1:1 + drafts]
+        if (got < 0).any():
+            raise ValueError('nonfinite logits')
+        return verified, hiddens, [int(t) for t in got]
+
+    def _many_gathered(self, local):
+        if getattr(self, '_many_gathered_buffer', None) is None:
+            self._many_gathered_buffer = self._tensor((self.tp.size * MANY_TOKENS * local,))
+        return self._many_gathered_buffer
+
+    def _greedy_many_tp(self, logits, count):
+        """Each row's greedy token under tensor parallelism, as forward(logits='greedy') picks one: every rank's
+        argmax_pair over its vocabulary rows, one all-gather of the pairs (a 16-byte slot a row), then the first largest
+        (the lower rank, so the lower id, on a tie). A largest logit that is not finite raises ValueError."""
+        local = logits.shape[1]
+        if getattr(self, '_many_pairs', None) is None:
+            # a row's pair in a 16-byte slot: argmax_pair's out must start on a 16-byte boundary
+            self._many_pairs = self._tensor((MANY_TOKENS * 4,))
+            self._many_pairs_gathered = self._tensor((self.tp.size * MANY_TOKENS * 4,))
+        for i in range(count):
+            self._spawn('argmax_pair', out=self._many_pairs.view((2,), offset=i * 16), x=self._many_row(logits, i),
+                        dim=local, offset=self.tp.rank * local, threads=1024)
+        self.tp.collective.all_gather(self._many_pairs, self._many_pairs_gathered, stream=self.stream)
+        pairs = np.frombuffer(self._many_pairs_gathered.download(), dtype=np.float32).reshape(self.tp.size, MANY_TOKENS, 4)
+        tokens = []
+        for i in range(count):
+            best = int(np.argmax(pairs[:, i, 0]))
+            if not np.isfinite(pairs[best, i, 0]):
+                raise ValueError('nonfinite logits')
+            tokens.append(int(pairs[best, i, 1:2].view(np.int32)[0]))
+        return np.array(tokens, np.int32)
 
     def _layers_many(self, start, count):
         """Every layer for forward_many's tokens, from the embedding rows in x to the final residuals
@@ -2238,22 +2439,64 @@ class ResidentGLM:
         x, x_next, norm = self._many('x', hidden), self._many('x_next', hidden), self._many('norm', hidden)
         selected, counts = self.selected, [0] * count
         try:
+            # The row-wise steps run once over the count rows (#63, item 8): rmsnorm_rows has rmsnorm's bits a row,
+            # and an add over count * hidden floats each row's add's.
+            flat = lambda matrix: matrix.view((count * hidden,))
             for layer in range(m.n_layers):
                 prefix = f'model.layers.{layer}'
-                for i in range(count):
-                    self._rmsnorm(self._many_row(x, i), self._weight(prefix + '.input_layernorm.weight'),
-                                  self._many_row(norm, i), m.eps)
+                self._rmsnorm_rows(x, self._weight(prefix + '.input_layernorm.weight'), norm, count, m.eps)
                 attended = self._attention_many(layer, norm, start, count, layer > 0, counts)
-                for i in range(count):
-                    self._add(self._many_row(x_next, i), self._many_row(x, i), self._many_row(attended, i), hidden)
-                    self._rmsnorm(self._many_row(x_next, i), self._weight(prefix + '.post_attention_layernorm.weight'),
-                                  self._many_row(norm, i), m.eps)
+                self._tp_sum_rows(attended, count)  # under TP each row's sum over the ranks: forward()'s bits
+                self._add(flat(x_next), flat(x), flat(attended), count * hidden)
+                self._rmsnorm_rows(x_next, self._weight(prefix + '.post_attention_layernorm.weight'), norm, count, m.eps)
                 ffn = self._feed_forward_many(layer, norm, count)
-                for i in range(count):
-                    self._add(self._many_row(x, i), self._many_row(x_next, i), self._many_row(ffn, i), hidden)
+                self._tp_sum_rows(ffn, count)
+                self._add(flat(x), flat(x_next), flat(ffn), count * hidden)
         finally:
             self.selected = selected
         self.selected_count = counts[-1]
+
+    def _tp_sum_rows(self, matrix, count):
+        """_tp_sum of rows 0 .. count - 1 of a [MANY_TOKENS, hidden] matrix in one all-reduce, not one a row (#63,
+        item 8: a verify step's sums cost one call's latency each). Each element is summed over the ranks in rank
+        order whatever the length, so every row has _tp_sum's bits. The one-shot sum needs a PeerSum of count rows
+        (_many_peers, made before a graph capture); without one, a row at a time."""
+        if self.tp is None:
+            return
+        if count == 1:
+            return self._tp_sum(self._many_row(matrix, 0))
+        n = count * self.hidden
+        flat = matrix.view((n,))
+        if self._tp_peers is not None:
+            peers = self.__dict__.get('_tp_peers_many', {}).get(count)
+            if peers is None:
+                for i in range(count):
+                    self._tp_sum(self._many_row(matrix, i))
+                return
+            self._spawn('tp_all_reduce', **peers.arguments(flat))
+            return
+        ranks = self.tp.size
+        gathered = self._many('tp_gathered', ranks * self.hidden).view((ranks * n,))
+        self.tp.collective.all_gather(flat, gathered, stream=self.stream)
+        self.launches['tp_all_gather'] = self.launches.get('tp_all_gather', 0) + 1
+        if self.spawn_built('sum_ranks'):
+            self._spawn('sum_ranks', out=flat, gathered=gathered, ranks=ranks, n=n)
+            return
+        rows = [gathered.view((n,), offset=r * n * 4) for r in range(ranks)]
+        self._add(flat, rows[0], rows[1], n)
+        for row in rows[2:]:
+            self._add(flat, flat, row, n)
+
+    def _many_peers(self, count):
+        """With the one-shot sum, the PeerSum _tp_sum_rows takes for count rows, made on first use: every rank
+        reaches it at the same forward_many (SPMD), before any graph capture (it exchanges IPC handles)."""
+        if self.tp is None or self._tp_peers is None or count < 2:
+            return
+        peers = self.__dict__.setdefault('_tp_peers_many', {})
+        if count not in peers:
+            from .tp import PeerSum, handles_by_collective
+            peers[count] = PeerSum(self.ctx, self.tp.rank, self.tp.size, count * self.hidden,
+                                   handles_by_collective(self.tp.collective, self.ctx, self.stream))
 
     def _many(self, name, width):
         """A [MANY_TOKENS, width] scratch matrix of forward_many, allocated on first use."""
@@ -2275,12 +2518,26 @@ class ResidentGLM:
             codes, scales, shape = self._fp8_weight(prefix)
             if tuple(shape) != (rows, cols):
                 raise ValueError(f'{prefix}: FP8 weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
-            self._spawn('fp8_matvec4_rows', out=out, weight=codes.view((rows * cols // 4,), 'uint32'),
-                        scales=scales.view((int(np.prod(scales.shape)),)), x=x.view((MANY_TOKENS * cols,)),
-                        rows=rows, cols=cols, m=count)
+            for first in range(0, count, ROWS_KERNEL):  # each weight read once a slab of up to four rows
+                m = min(ROWS_KERNEL, count - first)
+                self._spawn('fp8_matvec4_rows', out=out.view((m, rows), offset=first * rows * 4),
+                            weight=codes.view((rows * cols // 4,), 'uint32'),
+                            scales=scales.view((int(np.prod(scales.shape)),)),
+                            x=x.view((m * cols,), offset=first * cols * 4), rows=rows, cols=cols, m=m)
             if bias:
                 for i in range(count):
                     self._add(self._many_row(out, i), self._many_row(out, i), self._weight(prefix + '.bias'), rows)
+            return out
+        if fmt == 'bf16' and self.matvec_kernels == 'x4' and cols % 8 == 0 and not bias:
+            # lm_head's (or a BF16 Linear's) weight read once for every row: bf16_matvec4's bits a row (#63, item 8)
+            bits, shape = self._bf16_weight(prefix)
+            if tuple(shape) != (rows, cols):
+                raise ValueError(f'{prefix}: BF16 weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
+            for first in range(0, count, ROWS_KERNEL):
+                m = min(ROWS_KERNEL, count - first)
+                self._spawn('bf16_matvec4_rows', out=out.view((m, rows), offset=first * rows * 4),
+                            weight=bits.view((rows * cols // 2,), 'uint32'),
+                            x=x.view((m * cols,), offset=first * cols * 4), rows=rows, cols=cols, m=m)
             return out
         for i in range(count):
             self._linear(prefix, self._many_row(x, i), self._many_row(out, i), bias)
@@ -2294,9 +2551,7 @@ class ResidentGLM:
         q_a, q_res = self._many('q_a', q_rank), self._many('q_res', q_rank)
         query, compressed = self._many('query', self.heads * qk), self._many('compressed', self.rank + self.rot)
         self._project_many(prefix + '.q_a_proj', x, q_a, count, bias)
-        for i in range(count):
-            self._rmsnorm(self._many_row(q_a, i), self._weight(prefix + '.q_a_layernorm.weight'),
-                          self._many_row(q_res, i), 1e-6)
+        self._rmsnorm_rows(q_a, self._weight(prefix + '.q_a_layernorm.weight'), q_res, count, 1e-6)
         self._project_many(prefix + '.q_b_proj', q_res, query, count)
         self._project_many(prefix + '.kv_a_proj_with_mqa', x, compressed, count, bias)
         full = self.model.indexer_type(layer) == 'full'
@@ -2307,6 +2562,12 @@ class ResidentGLM:
             self._project_many(prefix + '.indexer.wk', x, ik, count)
             self._project_many(prefix + '.indexer.weights_proj', x, head_weights, count)
         heads_out = self._many('heads_out', self.heads * self.value_dim)
+        if self._many_rows_ok(layer):
+            self._attention_rows(layer, start, count, shared_ok, counts, query, compressed,
+                                 (iq, ik, head_weights) if full else None, heads_out)
+            attended = self._many('attn_out', self.hidden)
+            self._project_many(prefix + '.o_proj', heads_out, attended, count, bias)
+            return attended
         inputs = (self.cos, self.sin, self.step) if self.graph else None
         try:
             for i in range(count):
@@ -2321,10 +2582,10 @@ class ResidentGLM:
                 self.selected = self._many_selection(i)
                 self.selected_count = counts[i]
                 index = tuple(self._many_row(t, i) for t in (iq, ik, head_weights)) if full else None
+                # the per-head values straight into the token's row: no copy (#63, item 8)
                 self._attention_core(layer, position, shared_ok, self._many_row(query, i), self._many_row(compressed, i),
-                                     index)
+                                     index, heads_out=self._many_row(heads_out, i))
                 counts[i] = self.selected_count
-                self._copy(self._many_row(heads_out, i), self.heads_out, self.heads * self.value_dim)
         finally:
             if self.graph:
                 self.cos, self.sin, self.step = inputs
@@ -2333,14 +2594,151 @@ class ResidentGLM:
         return attended
 
     def _many_selection(self, i):
-        selections = self.__dict__.setdefault('_many_selections', {})
-        if i not in selections:
-            selections[i] = self._tensor((self.index_topk,), 'int32')
-        return selections[i]
+        """Token i's top-k: row i of _many_selected(), whichever path wrote it (a full indexer's layer writes it, the
+        shared layers after it read it)."""
+        matrix = self._many_selected()
+        return matrix.view((self.index_topk,), offset=i * matrix.shape[1] * 4)
+
+    def _many_selected(self):
+        """forward_many's selections, [MANY_TOKENS, index_topk rounded up to 64] int32: row i is token i's top-k (rows
+        256-byte aligned). With it, the positions 0, 1, ... in every row (_many_short), the selection of a token within
+        index_topk."""
+        if getattr(self, '_many_selected_rows', None) is None:
+            width = -(-self.index_topk // 64) * 64
+            self._many_selected_rows = self._tensor((MANY_TOKENS, width), 'int32')
+            self._many_short = self._tensor((MANY_TOKENS, width), 'int32',
+                                            np.tile(np.arange(width, dtype=np.int32), (MANY_TOKENS, 1)))
+        return self._many_selected_rows
+
+    def _many_rows_ok(self, layer):
+        """many_attention='rows' runs this layer's attention: the production kernels' bf16 caches and the block-FP8
+        absorb (fp8_kernels='cvt'), heads and widths mla_tc_at takes."""
+        prefix = f'model.layers.{layer}.self_attn'
+        return (self.many_attention == 'rows' and self.latents[layer].dtype == 'uint16'
+                and self.rope_keys[layer].dtype == 'uint16' and self.rank == 512 and self.rot == 64
+                and self.mla_heads % 16 == 0 and self.heads * self.value_dim % 16 == 0
+                and self._fp8_absorb(prefix) is not None)
+
+    def _many_tensor(self, name, shape, dtype='float32'):
+        """A scratch tensor of forward_many's rows path, allocated on first use."""
+        buffers = self.__dict__.setdefault('_many_tensors', {})
+        key = (name, tuple(shape), dtype)
+        if key not in buffers:
+            buffers[key] = self._tensor(shape, dtype)
+        return buffers[key]
+
+    def _attention_rows(self, layer, start, count, shared_ok, counts, query, compressed, index, heads_out):
+        """many_attention='rows': the attention of forward_many's count tokens after their projections, each kernel
+        once for all of them, into heads_out's rows (o_proj's inputs). Every token's cache rows go in first, then each
+        token attends to its own selection of positions up to its own: the cache rows of the tokens after it are there,
+        but no selection holds them (mla_tc_at reads only ids below the token's own tokens). index: (iq, ik, head
+        weights) rows for a full indexer. Each token's position, counts and cos and sin come from its input row
+        (forward_many's _many_inputs), so the graph replays at any position, with the bits of the token path."""
+        prefix = f'model.layers.{layer}.self_attn'
+        qk, hp, half = self.nope + self.rot, self.mla_heads, self.rot // 2
+        block = self._many_block
+        base = MANY_TOKENS * self.hidden * 4
+        steps = self._many_inputs.view((MANY_TOKENS, block), offset=base)
+        at = self._many_inputs.view((MANY_TOKENS, block), 'int32', offset=base)
+        rows = dict(at=at, step_at=2 * half)
+        # 1. Every token's latent and rope cache rows (kv_a_layernorm, RoPE, bf16).
+        latents, rope_keys = self.latents[layer], self.rope_keys[layer]
+        self._spawn('kv_cache_rows_at', latents=latents, rope_keys=rope_keys, compressed=compressed,
+                    weight=self._weight(prefix + '.kv_a_layernorm.weight'), steps=steps, rows=count,
+                    positions=latents.shape[0], rank=self.rank, rot=self.rot, eps=_f32(1e-6, 'epsilon', True),
+                    threads=self.norm_block, **rows)
+        # 2. A full indexer's key rows, then each token's selection; the shared layers after it read the same.
+        selected = self._many_selected()
+        if index is not None:
+            self._index_rows(layer, prefix + '.indexer', start, count, counts, index, steps, rows)
+        elif not shared_ok:
+            raise ValueError('Shared DSA layer has no preceding full indexer selection')
+        # 3. The absorbed queries: q_latent[h] = W_k[h]^T q_nope[h] for every token, then bf16 in mla_tc_at's tiles
+        # with the rope rotated (each token's cos and sin).
+        codes, scales = self._fp8_absorb(prefix)
+        latent_q = self._many('latent_q', self.heads * self.rank)
+        self._spawn('fp8_matvec_cols_cvt_rows' + self._cvt_suffix, out=latent_q.view((MANY_TOKENS * self.heads * self.rank,)),
+                    weight=codes, scales=scales, x=query.view((MANY_TOKENS * self.heads * qk,)), rows=count,
+                    x_rows=self.heads * qk, groups=self.heads, cols=self.rank, depth=self.nope,
+                    period=self.nope + self.value_dim, offset=0, x_stride=qk)
+        groups = hp // 16
+        q_t = self._many_tensor('q_t', (MANY_TOKENS * groups, 1024, 8), 'uint16')
+        qr_t = self._many_tensor('qr_t', (MANY_TOKENS * groups, 128, 8), 'uint16')
+        self._spawn('mla_q_rope_bf16_rows_at', q_t=q_t, qr_t=qr_t, q_latent=latent_q, x=query, steps=steps, rows=count,
+                    heads=hp, real=self.heads, rank=self.rank, rope_dim=self.rot, x_stride=qk, rope_at=self.nope)
+        # 4. MLA over each token's selection on the tensor cores, its splits merged.
+        nb = groups * self.splits_max
+        numerator = self._many_tensor('numerator', (MANY_TOKENS * nb * 16, self.rank))
+        stats = self._many_tensor('stats', (MANY_TOKENS * nb, 32))
+        self._spawn('mla_tc_rows_at', numerator=numerator, stats=stats, q_t=q_t.view((MANY_TOKENS * groups * 1024, 8)),
+                    qr_t=qr_t.view((MANY_TOKENS * groups * 128, 8)), cache_latent=latents, cache_rope=rope_keys,
+                    selected=selected, rows=count, heads=hp, rank=self.rank, rope_dim=self.rot, selection_stride=0,
+                    splits_max=self.splits_max, scale=_f32(qk ** -0.5, 'MLA scale', True), **rows)
+        attended = self._many_tensor('attended', (MANY_TOKENS * hp, self.rank))
+        self._spawn('mla_flash_merge_rows_at', out=attended,
+                    numerator=numerator.view((MANY_TOKENS * groups, self.splits_max, 16 * self.rank)),
+                    stats=stats.view((MANY_TOKENS * groups, self.splits_max, 32)), rows=count, heads=hp, rank=self.rank,
+                    splits_max=self.splits_max, **rows)
+        # 5. The value absorb: each head's latent sum back out through kv_b_proj's value rows.
+        self._spawn('fp8_matvec_heads_cvt_rows' + self._cvt_suffix,
+                    out=heads_out.view((MANY_TOKENS * self.heads * self.value_dim,)), weight=codes, scales=scales,
+                    x=attended.view((MANY_TOKENS * hp * self.rank,)), tokens=count, x_rows=hp * self.rank,
+                    rows=self.heads * self.value_dim, cols=self.rank, group=self.value_dim, x_stride=self.rank,
+                    period=self.nope + self.value_dim, offset=self.nope)
+
+    def _index_rows(self, layer, prefix, start, count, counts, index, steps, rows):
+        """A full indexer's part of _attention_rows: every token's key row (index_key_rows_at, and the FP8 or bf16
+        copies its scores kernel reads); a token within index_topk selects every cached token in position order (#43),
+        copied for all of them at once; past it, its queries rotated and head weights scaled over the rows, then its
+        scores and top-k (_index_scores, _select) a token at a time."""
+        iq, ik, head_weights_raw = index
+        keys = self.index_keys[layer]
+        self._spawn('index_key_rows_at', keys=keys.view((keys.shape[0], self.index_dim)), ik=ik,
+                    weight=self._weight(prefix + '.k_norm.weight'), bias=self._weight(prefix + '.k_norm.bias'),
+                    steps=steps, rows=count, positions=keys.shape[0], dim=self.index_dim, rot=self.rot,
+                    eps=_f32(1e-6, 'epsilon', True), threads=256, **rows)
+        if self.index_fp8 or self.index_bf16:  # the copies the scores kernels read, a token at a time
+            for i in range(count):
+                step = self._many_steps[i][2]
+                if self.index_fp8:
+                    self._spawn('index_mma/index_key_fp8_at', codes=self.index_codes[layer],
+                                scales=self.index_key_scales[layer], keys=keys, step=step, max_tokens=keys.shape[0],
+                                dim=self.index_dim)
+                if self.index_bf16:
+                    self._spawn('index_mma/index_key_bf16_at', words=self.index_words[layer], keys=keys, step=step,
+                                max_tokens=keys.shape[0], dim=self.index_dim)
+        selected = self._many_selected()
+        short = sum(start + i + 1 <= self.index_topk for i in range(count))  # the first tokens, if any
+        if short:
+            n = short * selected.shape[1]
+            self._copy(selected.view((n,)), self._many_short.view((n,)), n)
+        for i in range(short):
+            counts[i] = start + i + 1
+        if short == count:
+            return
+        heads, dim = self.index_heads, self.index_dim
+        q = self._many('iq_rot', heads * dim)
+        self._spawn('iq_rows_prefill', q_out=q.view((MANY_TOKENS, heads, dim)), iq=iq, steps=steps, rows=count,
+                    heads=heads, dim=dim, rot=self.rot)
+        weights = self._many('head_weights_scaled', heads)
+        self._launch('scale', self._grid(count * heads), _ELEMENTWISE_BLOCK,
+                     [weights.view((count * heads,)), head_weights_raw.view((count * heads,)),
+                      F(_f32(heads ** -0.5, 'scale')), I(count * heads)])
+        state = (self.step, self.selected)
+        try:
+            for i in range(short, count):
+                self.step, self.selected = self._many_steps[i][2], self._many_selection(i)
+                tokens = start + i + 1
+                self._index_scores(layer, tokens, self._many_row(q, i), self._many_row(weights, i))
+                self._select(tokens)
+                counts[i] = self.selected_count
+        finally:
+            self.step, self.selected = state
 
     def _feed_forward_many(self, layer, x, count):
         """_feed_forward for forward_many's tokens, one row a token: the dense MLP and the shared
-        experts once for all of them, the router and the routed experts per token."""
+        experts once for all of them, the router and the routed experts per token (many_moe='rows') or
+        grouped by expert over the tokens (many_moe='grouped', two tokens or more)."""
         c = self.config
         prefix = f'model.layers.{layer}.mlp'
         out = self._many('ffn_out', self.hidden)
@@ -2348,30 +2746,45 @@ class ResidentGLM:
             return self._mlp_many(prefix, x, out, count)
         experts, k = int(c['n_routed_experts']), int(c['num_experts_per_tok'])
         moe = self._many('moe_sum', self.hidden)
-        for i in range(count):
-            row = self._many_row(x, i)
-            self._route(prefix, row)
-            if self.device_experts:
-                self._device_moe(prefix, row, k)
-            else:
-                self._copy(self.moe_sum, self.zeros, self.hidden)
-                self._host_experts(prefix, row, k)
-            self._copy(self._many_row(moe, i), self.moe_sum, self.hidden)
+        if count > 1 and self._many_grouped_ok(prefix):  # each distinct expert read once for the tokens (many_moe)
+            self._prefill_moe_grouped(prefix, x, count, out=moe, capacity=self._many_grouped_capacity())
+        else:
+            for i in range(count):
+                row = self._many_row(x, i)
+                self._route(prefix, row)
+                if self.device_experts:  # the sum straight into the token's row: no copy (#63, item 8)
+                    self._device_moe(prefix, row, k, out=self._many_row(moe, i))
+                else:
+                    self._copy(self.moe_sum, self.zeros, self.hidden)
+                    self._host_experts(prefix, row, k)
+                    self._copy(self._many_row(moe, i), self.moe_sum, self.hidden)
+        n = count * self.hidden
         if int(c.get('n_shared_experts', 1)) > 0 and not self._folds_shared(prefix):
             shared = self._mlp_many(prefix + '.shared_experts', x, self._many('mlp_out', self.hidden), count)
-            for i in range(count):
-                self._add(self._many_row(moe, i), self._many_row(moe, i), self._many_row(shared, i), self.hidden)
-        for i in range(count):
-            self._copy(self._many_row(out, i), self._many_row(moe, i), self.hidden)
+            self._add(moe.view((n,)), moe.view((n,)), shared.view((n,)), n)
+        self._copy(out.view((n,)), moe.view((n,)), n)
         return out
+
+    def _many_grouped_ok(self, prefix):
+        """many_moe='grouped' applies to this MoE layer: as _prefill_grouped_ok, for forward_many's tokens."""
+        if self.many_moe != 'grouped' or not self.device_experts or self._fused_experts(f'{prefix}.experts.0'):
+            return False
+        gate = self._stacked_experts(prefix, 'gate_proj', shared=self._folds_shared(prefix))
+        return gate[0] == 'fp8' and gate[2][0] % 128 == 0 and gate[2][1] % 128 == 0
+
+    def _many_grouped_capacity(self):
+        """The grouped rows of forward_many's tokens: MANY_TOKENS tokens' slots (k and the shared expert's), rounded
+        up to the grouped GEMM's 64-row tile, so its grid is sized for a verify step, not for prefill_chunk's rows."""
+        slots = int(self.config['num_experts_per_tok']) + 1
+        return -(-MANY_TOKENS * slots // 64) * 64
 
     def _mlp_many(self, prefix, x, out, count):
         width = self._out_features(prefix + '.gate_proj')
         gate, up, act = (self._many(name, width) for name in ('gate', 'up', 'act'))
         self._project_many(prefix + '.gate_proj', x, gate, count)
         self._project_many(prefix + '.up_proj', x, up, count)
-        for i in range(count):
-            self._swiglu(self._many_row(gate, i), self._many_row(up, i), self._many_row(act, i), width)
+        flat = lambda matrix: matrix.view((count * width,))  # elementwise: one launch over the rows
+        self._swiglu(flat(gate), flat(up), flat(act), count * width)
         self._project_many(prefix + '.down_proj', act, out, count)
         return out
 
@@ -2405,8 +2818,8 @@ class ResidentGLM:
             raise ValueError(f'sequence exceeds max_tokens={self.max_tokens}')
         if start + count > int(c.get('max_position_embeddings', 2 ** 31 - 1)):
             raise ValueError('Request exceeds max_position_embeddings')
-        if self.mtp:
-            raise NotImplementedError('prefill_chunk does not keep the MTP layer\'s inputs yet')
+        # With mtp=True the MTP layer's rows for these tokens are its own: prefill_hiddens gives their inputs
+        # (ResidentSequenceModel / gpu/speculative.Speculator.begin run it).
         self._device_position = None
         hidden = self.hidden
         x = self._prefill_rows('x', hidden)
@@ -2418,17 +2831,7 @@ class ResidentGLM:
         inputs = (self.cos, self.sin, getattr(self, 'step', None))
         try:
             for layer in range(m.n_layers):
-                prefix = f'model.layers.{layer}'
-                self._rmsnorm_rows(x, self._weight(prefix + '.input_layernorm.weight'), norm, count, m.eps)
-                attended = self._prefill_attention(layer, norm, start, count, layer > 0, counts)
-                self._prefill_sum_rows(attended, count)
-                self._launch('residual_rmsnorm', count, self.norm_block,
-                             [norm, x_next, attended, x, self._weight(prefix + '.post_attention_layernorm.weight'),
-                              I(count), I(hidden), F(_f32(m.eps, 'epsilon', True))])
-                ffn = self._prefill_feed_forward(layer, norm, count)
-                self._prefill_sum_rows(ffn, count)
-                self._add(x.view((count * hidden,)), x_next.view((count * hidden,)), ffn.view((count * hidden,)),
-                          count * hidden)
+                self._prefill_layer(layer, x, x_next, norm, start, count, layer > 0, counts)
         finally:
             self.selected = selected
             self.cos, self.sin = inputs[0], inputs[1]
@@ -2439,6 +2842,72 @@ class ResidentGLM:
         self.position += count
         self._copy(self.x, self._prefill_row(x, count - 1), hidden)
         return self._head(logits)
+
+    def _prefill_layer(self, layer, x, x_next, norm, start, count, shared_ok, counts):
+        """One decoder layer of prefill_chunk over the first count rows of x (positions start ..): x becomes the
+        layer's residual output; x_next and norm are scratch rows."""
+        m, hidden = self.model, self.hidden
+        prefix = f'model.layers.{layer}'
+        self._rmsnorm_rows(x, self._weight(prefix + '.input_layernorm.weight'), norm, count, m.eps)
+        attended = self._prefill_attention(layer, norm, start, count, shared_ok, counts)
+        self._prefill_sum_rows(attended, count)
+        self._launch('residual_rmsnorm', count, self.norm_block,
+                     [norm, x_next, attended, x, self._weight(prefix + '.post_attention_layernorm.weight'),
+                      I(count), I(hidden), F(_f32(m.eps, 'epsilon', True))])
+        ffn = self._prefill_feed_forward(layer, norm, count)
+        self._prefill_sum_rows(ffn, count)
+        self._add(x.view((count * hidden,)), x_next.view((count * hidden,)), ffn.view((count * hidden,)), count * hidden)
+
+    def mtp_prefill_chunk(self, token_ids, hiddens, start):
+        """The MTP layer's cache rows at positions start .. start + count - 1 (count = len(token_ids)) in one pass
+        with prefill_chunk's kernels (#63, item 8: a prompt's MTP rows, not one mtp_step a token): row i from
+        token_ids[i] (the token at position start + i + 1) and row i of hiddens (a device matrix [rows, hidden]: the
+        final hidden state after model.norm at start + i, as prefill_hidden_rows leaves them), what
+        mtp_step(token_ids[i], <that row>, start + i, head=False) writes, up to prefill_chunk's rounding. The rows
+        attend to the MTP layer's rows before them, as prefill_chunk's tokens do. self.position is unchanged."""
+        m, c = self.model, self.config
+        if self._closed:
+            raise RuntimeError('ResidentGLM is closed')
+        if not self.mtp:
+            raise ValueError('mtp_prefill_chunk needs ResidentGLM(..., mtp=True)')
+        tokens = [int(t) for t in token_ids]
+        count, hidden = len(tokens), self.hidden
+        if not 1 <= count <= self._prefill_capacity() or any(not 0 <= t < int(c['vocab_size']) for t in tokens):
+            raise ValueError(f'mtp_prefill_chunk takes 1 to {self._prefill_capacity()} tokens of the vocabulary')
+        if not 0 <= start or start + count > self.max_tokens or tuple(hiddens.shape[1:]) != (hidden,):
+            raise ValueError('mtp_prefill_chunk: positions out of range, or hiddens not [rows, hidden]')
+        prefix = f'model.layers.{m.n_layers}'
+        x = self._prefill_rows('x', hidden)
+        embeddings = np.zeros((count, hidden), np.float32)
+        for i, token in enumerate(tokens):
+            if start + i > 0:  # mtp_step's: no embedding at position 0
+                embeddings[i] = m._embedding(token)
+        x.view((count * hidden,)).upload(embeddings.ravel())
+        self._prefill_upload_steps(start, count)
+        x_next, norm = self._prefill_rows('x_next', hidden), self._prefill_rows('norm', hidden)
+        halves = self._prefill_rows('mtp_input', 2 * hidden)
+        self._rmsnorm_rows(x, self._weight(prefix + '.enorm.weight'), x_next, count, m.eps)
+        self._rmsnorm_rows(hiddens, self._weight(prefix + '.hnorm.weight'), norm, count, m.eps)
+        self._spawn('concat_rows', out=halves, a=x_next, b=norm, rows=count, n=hidden)
+        self._prefill_linear(prefix + '.eh_proj', halves, x, count)
+        selected, counts = self.selected, [0] * count
+        self._prefill_selected_layer = None
+        inputs = (self.cos, self.sin, getattr(self, 'step', None))
+        try:
+            self._prefill_layer(m.n_layers, x, x_next, norm, start, count, False, counts)
+        finally:
+            self.selected = selected
+            self.cos, self.sin = inputs[0], inputs[1]
+            if inputs[2] is not None:
+                self.step = inputs[2]
+
+    def prefill_hidden_rows(self, count):
+        """The final hidden states after model.norm of the last prefill_chunk's count tokens, as a device matrix
+        [rows, hidden] (rows 0 .. count - 1 valid until the next prefill_chunk or mtp_prefill_chunk)."""
+        rows = self._prefill_rows('hidden_norm', self.hidden)
+        self._rmsnorm_rows(self._prefill_rows('x', self.hidden), self._weight('model.norm.weight'), rows, count,
+                           self.model.eps)
+        return rows
 
     def _prefill_capacity(self):
         """prefill_chunk's rows: prefill_rows (PREFILL_TOKENS if 0), or max_tokens if fewer, rounded up to
@@ -2703,9 +3172,8 @@ class ResidentGLM:
             self.selected_count = counts[i]
             index = tuple(self._prefill_row(t, i) for t in (iq, ik, head_weights)) if full else None
             self._attention_core(layer, start + i, shared_ok, self._prefill_row(query, i), self._prefill_row(compressed, i),
-                                 index)
+                                 index, heads_out=self._prefill_row(heads_out, i))
             counts[i] = self.selected_count
-            self._copy(self._prefill_row(heads_out, i), self.heads_out, self.heads * self.value_dim)
         attended = rows('attn_out', self.hidden)
         self._prefill_linear(prefix + '.o_proj', heads_out, attended, count)
         return attended
@@ -2931,16 +3399,18 @@ class ResidentGLM:
         weights.view((count * kk,)).upload(host_weights.tobytes())
         return ids, weights
 
-    def _grouped_rows(self, name, width, dtype='float32'):
+    def _grouped_rows(self, name, width, dtype='float32', capacity=None):
         """A [rows, width] matrix for prefill_chunk's grouped (token, expert) rows: the capacity's bucket times the
-        most slots a token (k, and the shared expert's)."""
+        most slots a token (k, and the shared expert's); or `capacity` rows (forward_many's, _many_grouped_capacity)."""
         buffers = self.__dict__.setdefault('_grouped_buffers', {})
-        if (name, width, dtype) not in buffers:
+        if capacity is None:
             slots = int(self.config['num_experts_per_tok']) + 1
-            buffers[name, width, dtype] = self._tensor((self._prefill_bucket(self._prefill_capacity()) * slots, width), dtype)
-        return buffers[name, width, dtype]
+            capacity = self._prefill_bucket(self._prefill_capacity()) * slots
+        if (name, width, dtype, capacity) not in buffers:
+            buffers[name, width, dtype, capacity] = self._tensor((capacity, width), dtype)
+        return buffers[name, width, dtype, capacity]
 
-    def _prefill_moe_grouped(self, prefix, x, count):
+    def _prefill_moe_grouped(self, prefix, x, count, out=None, capacity=None):
         """The routed experts of the first count rows of x, grouped by expert (prefill_moe='grouped'), all on the device:
         each row's k experts (and the shared expert last, with fold_shared; _prefill_route); the (token, expert) pairs
         grouped by expert in pair order (moe_group_count / _offsets / _place: Vx's std::nn counting sort, place also
@@ -2948,7 +3418,8 @@ class ResidentGLM:
         token: plain stores the race check proves, #72); the rows gathered and quantized to e4m3 per 128 columns
         (fp8_quant_rows); gate and up as grouped block-FP8 GEMMs, SwiGLU, the activations quantized, down (bf16 C); each
         token's rows weighted and added in ascending expert id (moe_combine_rows_bf16: moe_down's order).
-        Returns this rank's part, one row a token."""
+        Returns this rank's part, one row a token: out (forward_many's, many_moe='grouped') or prefill_chunk's moe_sum
+        rows. capacity: the grouped rows' buffers (default prefill_chunk's; _many_grouped_capacity for forward_many)."""
         c = self.config
         experts, k = int(c['n_routed_experts']), int(c['num_experts_per_tok'])
         shared = self._folds_shared(prefix)
@@ -2957,15 +3428,16 @@ class ResidentGLM:
         inter, hidden = gate[2]
         ids, weights = self._prefill_route(prefix, x, count, k, kk)
         rows = count * kk
-        capacity = self._grouped_rows('y', hidden, 'uint16').shape[0]
+        grouped = lambda name, width, dtype='float32': self._grouped_rows(name, width, dtype, capacity)
+        capacity = grouped('y', hidden, 'uint16').shape[0]
         blocks = -(-capacity // 256)
         meta = self.__dict__.setdefault('_group_meta', {})
-        if total not in meta:
-            meta[total] = (self._tensor((blocks, total), 'int32'), self._tensor((blocks, total), 'int32'),
-                           self._tensor((total + 1,), 'int32'), self._tensor((capacity,), 'int32'),
-                           self._tensor((capacity,), 'int32'), self._tensor((capacity,), 'int32'),
-                           self._tensor((capacity,), 'int32'), self._tensor((capacity,), 'int32'))
-        counts, base, starts, order_all, tiles_all, slots_all, picks_all, row_of_all = meta[total]
+        if (total, capacity) not in meta:
+            meta[total, capacity] = (self._tensor((blocks, total), 'int32'), self._tensor((blocks, total), 'int32'),
+                                     self._tensor((total + 1,), 'int32'), self._tensor((capacity,), 'int32'),
+                                     self._tensor((capacity,), 'int32'), self._tensor((capacity,), 'int32'),
+                                     self._tensor((capacity,), 'int32'), self._tensor((capacity,), 'int32'))
+        counts, base, starts, order_all, tiles_all, slots_all, picks_all, row_of_all = meta[total, capacity]
         flat_ids = ids.view((ids.shape[0] * kk,), 'int32').view((rows,), 'int32')
         order, tile_expert = order_all.view((rows,), 'int32'), tiles_all.view((rows,), 'int32')
         row_of = row_of_all.view((rows,), 'int32')
@@ -2975,18 +3447,18 @@ class ResidentGLM:
                     n=rows, experts=total, align=1)
         self._spawn('moe_group_place', order=order, row_of=row_of, ids=flat_ids, base=base, n=rows)
         self._spawn('moe_group_finish', slots=slots, picks=picks, row_of=row_of, ids=flat_ids, tokens=count, kk=kk)
-        a_codes, a_scales = self._grouped_rows('a_codes', hidden, 'uint8'), self._grouped_rows('a_scales', hidden // 128)
+        a_codes, a_scales = grouped('a_codes', hidden, 'uint8'), grouped('a_scales', hidden // 128)
         self._spawn('fp8_quant_rows', codes=a_codes, scales=a_scales, x=x, src=order_all, rows=rows, cols=hidden, gather=kk)
-        g, u, act = (self._grouped_rows(n, inter) for n in ('gate', 'up', 'act'))
+        g, u, act = (grouped(n, inter) for n in ('gate', 'up', 'act'))
         self._grouped_gemm(a_codes, a_scales, gate[1], g, starts, rows, inter, hidden, total)
         self._grouped_gemm(a_codes, a_scales, up[1], u, starts, rows, inter, hidden, total)
         n = rows * inter
         self._swiglu(g.view((n,)), u.view((n,)), act.view((n,)), n)
-        q_codes, q_scales = self._grouped_rows('q_codes', inter, 'uint8'), self._grouped_rows('q_scales', inter // 128)
+        q_codes, q_scales = grouped('q_codes', inter, 'uint8'), grouped('q_scales', inter // 128)
         self._spawn('fp8_quant_rows', codes=q_codes, scales=q_scales, x=act, src=order_all, rows=rows, cols=inter, gather=0)
-        y = self._grouped_rows('y', hidden, 'uint16')  # down's C in bf16: half the bytes of its largest write
+        y = grouped('y', hidden, 'uint16')  # down's C in bf16: half the bytes of its largest write
         self._grouped_gemm(q_codes, q_scales, down[1], y, starts, rows, hidden, inter, total)
-        moe = self._prefill_rows('moe_sum', self.hidden)
+        moe = self._prefill_rows('moe_sum', self.hidden) if out is None else out
         self._spawn('moe_combine_rows_bf16', out=moe, y=y, slots=slots, picks=picks, weights=weights, tokens=count,
                     cols=hidden, kk=kk)
         self.launches['grouped_moe'] = self.launches.get('grouped_moe', 0) + 1
@@ -3066,9 +3538,24 @@ class ResidentSequenceModel:
         # (prefill_chunk, #63 item 5b): the scheduler calls prefill_tokens when the model has it.
         if getattr(resident, 'prefill_rows', 0):
             self.prefill_tokens = self._prefill_tokens
+        # A ResidentGLM(mtp=True, mtp_drafts=K) decodes greedy requests by MTP speculative decoding (#63, item 8): the
+        # scheduler calls speculative_tokens in place of forward_greedy once the prompt is in; the prompt's hidden
+        # states are kept for the MTP layer's rows. The speculator runs its own steps, so nothing runs ahead.
+        self.mtp_drafts = int(getattr(resident, 'mtp_drafts', 0) or 0)
+        self._spec_reset()
+        if self.mtp_drafts:
+            self.greedy_ahead = False
+            self.speculative_tokens = self._speculative_tokens
+
+    def _spec_reset(self):
+        self._spec = None
+        if self.mtp_drafts:
+            from .speculative import PromptRows
+            self._prompt = PromptRows(getattr(self.resident, 'resident', self.resident))  # this rank's ResidentGLM
 
     def new_cache(self):
         self._ahead = None  # reset() drops it with every other position
+        self._spec_reset()
         self.resident.reset()
         self._current = object()
         return self._current
@@ -3087,6 +3574,8 @@ class ResidentSequenceModel:
         self._check(cache)
         self._settle()
         self.resident.forward(token_id, logits=False)
+        if self.mtp_drafts:
+            self._prompt.token(token_id, self.resident.final_hidden())
 
     def _prefill_tokens(self, token_ids, cache):
         """prefill_token for each of token_ids, as prefill_chunk calls of up to prefill_rows tokens."""
@@ -3094,7 +3583,10 @@ class ResidentSequenceModel:
         self._settle()
         tokens, rows = [int(t) for t in token_ids], self.resident.prefill_rows
         for start in range(0, len(tokens), rows):
-            self.resident.prefill_chunk(tokens[start:start + rows])
+            chunk = tokens[start:start + rows]
+            self.resident.prefill_chunk(chunk)
+            if self.mtp_drafts:
+                self._prompt.chunk(chunk)
 
     def forward(self, token_id, cache):
         self._check(cache)
@@ -3110,7 +3602,10 @@ class ResidentSequenceModel:
         self._check(cache)
         r = self.resident
         if not self.greedy_ahead:
-            return r.forward(token_id, logits='greedy')
+            token = r.forward(token_id, logits='greedy')
+            if self.mtp_drafts and self._spec is None:  # the prompt's last token: its hidden state, for the MTP layer
+                self._prompt.token(token_id, np.frombuffer(r.norm.download(), dtype=np.float32).copy())
+            return token
         ahead, self._ahead = self._ahead, None
         if ahead is not None and ahead[0] != int(token_id):
             r.rewind(r.position - 1)
@@ -3128,6 +3623,17 @@ class ResidentSequenceModel:
         if following is not None:
             self._ahead = (token, following)
         return token
+
+    def _speculative_tokens(self, token_id, cache, budget):
+        """The next tokens of a greedy request after token_id (the last one emitted), at most budget: the MTP
+        speculator's accepted drafts and the model's own next token (gpu/speculative.Speculator)."""
+        self._check(cache)
+        tell = getattr(self.resident, 'speculative', None)  # tp_serve.Lockstep: the followers take the same step
+        if callable(tell):
+            tell(int(token_id), int(budget))
+        if self._spec is None:
+            self._spec = self._prompt.speculator(self.mtp_drafts)
+        return self._spec.step(int(token_id), int(budget))
 
     def close(self):
         self.resident.close()

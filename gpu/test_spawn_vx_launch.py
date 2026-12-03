@@ -354,6 +354,22 @@ CASES['fp8_matvec_cols_cvt'] = CASES['fp8_matvec_cols_cvt_ref'] = lambda r: dict
     x=normal(r, 512), groups=2, cols=512, depth=192, period=448, offset=0, x_stride=256)
 
 
+# MTP under tensor parallelism (#63, item 8): lm_head's rows read once for a verify step's vectors, the MTP layer's
+# input rows side by side, and the drafts chosen on the device (rows_inputs, token_next).
+CASES['bf16_matvec4_rows'] = lambda r: dict(out=np.zeros((4, 96), 'f4'), weight=bf16(r, 96 * 6144).view('u4'),
+                                            x=normal(r, 4 * 6144), rows=96, cols=6144, m=3)
+CASES['concat_rows'] = lambda r: dict(out=np.zeros((6, 600), 'f4'), a=normal(r, 6 * 300).reshape(6, 300),
+                                      b=normal(r, 6 * 300).reshape(6, 300), rows=5, n=300)
+CASES['rows_inputs'] = lambda r: dict(emb=np.zeros((4, 333), 'f4'), steps=np.zeros((4, 72), 'f4'),
+                                      embed16=bf16(r, 5 * 333), embed32=np.zeros(1, 'i4'),
+                                      table=r.integers(-2 ** 31, 2 ** 31, size=9 * 68).astype('i4'),
+                                      tokens=np.array([2, 4, -1, 9, 3], 'i4'), token=3, first=0, start=4, count=4,
+                                      count_row=2, hidden=333, width=68, vocab=5, positions=9, wide=0)
+CASES['token_next'] = lambda r: dict(tokens=np.zeros(4, 'i4'), ranks=4, slot=2,
+                                     pairs=np.stack([np.array([1.5, 2.5, 2.5, -1], 'f4').view('i4'),
+                                                     np.array([0, 7, 9, 3], 'i4')], 1).ravel())
+
+
 def test_every_kernel_has_a_case():
     built = {p.stem for p in SPAWN.glob('*.ptx')}
     assert built <= set(CASES), built - set(CASES)
