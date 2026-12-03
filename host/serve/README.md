@@ -21,6 +21,27 @@ The flags are server.py's for that backend: `--host`, `--port`, `--tp`, `--max-c
 standard output gets server.py's two JSON lines (`preloaded_weight_bytes`, `listening`); standard error the front end's
 restarts.
 
+## MTP speculative decoding (`--mtp K`, #16; off by default)
+
+`--mtp K` (1 to 7) serves greedy requests by MTP speculative decoding, as `ResidentGLM(mtp=True, mtp_drafts=K)` under
+`ResidentSequenceModel` does. The MTP layer drafts tokens and one verify step checks them, so a step can emit several
+tokens. The engine is glm_decode's (host/decode/README.md, "MTP speculative decoding"):
+- **The prompt**: each prefill chunk is followed by its MTP rows. The last prompt token is a decode step, and its hidden
+  state is kept for the MTP layer.
+- **Each later step of a greedy request**: up to K drafts, never more than the request's tokens left minus one. One verify
+  step checks the drafts against the model's own greedy tokens. The step emits the accepted drafts and the model's next
+  token, each one checked for stop, length and backpressure as a decoded token is.
+- No step is launched ahead.
+- A sampled request takes one token per step from its logits, as without `--mtp`.
+
+Each rank keeps its own copy of the sequence's MTP state. The followers get two more commands, Lockstep's:
+- `F token 2`, the prompt's last token;
+- `V token budget`, a speculative step.
+
+The verify step's routed experts take e4m3 inputs, as SGLang's do. So the greedy tokens are close to plain greedy
+decoding's, not guaranteed equal. On the CPU test model, `--mtp K` drafts by a fixed rule and its tokens are the plain
+greedy ones (`tests/test_vx_engine.py`).
+
 ## What replaced what
 
 | Python | Vx | What it does |
@@ -62,6 +83,11 @@ model in Python is `tests/vx_engine.py`'s HashResident, behind ResidentGLM's int
   active request, and `/health`'s JSON. Malformed frames and an id in use end the link.
 - **The followers.** With `--tp 3`, each follower gets the lines gpu/tp_serve.py's Lockstep writes for the same
   requests (`--command-log`), and the server stops when a follower exits.
+- **`--mtp K`.** The CPU model's drafts (glm_serve/hash.vx's rule, which accepts all, some or none of a step's drafts)
+  give each greedy request the plain greedy tokens, with the Python engine's frames. That holds for K = 1, 3, 5 and 7,
+  for five prefill chunk and row sizes, and with one-token prompts and one-token requests. It also holds when a stop
+  token comes among a step's accepted drafts, and with sampled requests mixed in. With `--tp 3`, the followers get
+  Lockstep's `F token 2` and `V token budget` lines.
 - **HTTP.** Through `front/build/glm-vx-front`, JSON and SSE replies, `/health` and `/v1/models` are the Python
   engine's (with `GLM_TOKENIZER_JSON`, text prompts too); a front end killed is replaced and the server serves on.
 

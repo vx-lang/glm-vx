@@ -4,12 +4,16 @@
 // the same arguments, in the same order, on the same buffers:
 // - the prompt in prefill chunks, each followed by its MTP rows (the chunk's final hidden rows, the
 //   chunk's last row as an mtp_step once the next token is known, then mtp_prefill_chunk);
-// - the prompt's last token as a one-token verify step (forward_many);
-// - rounds of K drafts (mtp_step, each draft left on the device by token_next), one verify step of the
-//   round's token and its drafts (forward_many, the drafts read on the device), and the accepted drafts'
-//   MTP rows written again from the model's hidden states.
+// - the prompt's last token as a decode step, its final hidden state downloaded for the MTP layer (a
+//   greedy request's served flow: ResidentSequenceModel with mtp_drafts);
+// - speculative steps of up to K drafts (mtp_step, each draft left on the device by token_next), one
+//   verify step of the step's token and its drafts (forward_many, the drafts read on the device), and the
+//   accepted drafts' MTP rows written again from the model's hidden states.
+// glm_decode --mtp and glm-vx-serve --mtp (its `F token 2`, `C 0` and `V token budget` commands) drive
+// them through Speculation.
 // Each step's layers are a graph keyed as `_replay` keys it: run eagerly the first time, captured the
-// second, replayed after. Tensor parallelism only (a GPU holds no GLM-5.3 on its own).
+// second, replayed after. At one rank (a few layers of GLM-5.3, or a proxy, on one GPU) there are no sums,
+// and the heads read lm_head's every row (argmax_pair over the vocabulary; argmax_rows for a verify step).
 import front::bytes;
 import glm_decode::engine;
 import glm_decode::launch;
@@ -37,10 +41,10 @@ requires initialized(p, n)
 }
 
 /// MTP speculative decoding on (#16): forward_many's kernels and _many_inputs. Needs new_engine(mtp)
-/// and enable_prefill, and a tensor-parallel job.
+/// and enable_prefill.
 pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
-  if !e.mtp || e.pf.len() == 0 || e.mt.len() > 0 || e.tp_ranks < 2i64 {
-    return err<i32>(lit("--mtp needs the MTP layer, prefill and tensor parallelism, once" as *const u8, 63));
+  if !e.mtp || e.pf.len() == 0 || e.mt.len() > 0 {
+    return err<i32>(lit("--mtp needs the MTP layer and prefill, once" as *const u8, 43));
   }
   let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn" as *const u8, 5)).unwrap_or(String::new())) {
     Result<Folder, FileError>::Ok(f) => { f }
@@ -64,12 +68,15 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
   let iq_k = e.pf[0].iq_rows;
   let norm_k = e.pf[0].rmsnorm_rows;
   let swiglu_k = e.pf[0].swiglu;
+  let argmax_rows_k = if e.tp_ranks == 1i64 { kernel(e, &spawn_dir, "argmax_rows" as *const u8, 11)? } else { -1 };
+  let token_ids = if e.tp_ranks == 1i64 { e.buf(lit("token_ids" as *const u8, 9), MANY * 4i64)? } else { -1 };
   let m = Mtp {
     many : MANY, block : block, many_inputs : many_inputs, draft_tokens : -1,
     rows_inputs : rows_inputs_k, token_next : token_next_k, fp8_rows : fp8_rows_k, bf16_rows : bf16_rows_k,
     kv_cache_rows : kv_k, index_key_rows : key_k, iq_rows : iq_k, cols_cvt_rows : cols_k, heads_cvt_rows : heads_k,
     q_rope_rows : rope_k, mla_tc_rows : tc_k, merge_rows : merge_k, concat_rows : concat_k, rmsnorm_rows : norm_k,
     swiglu : swiglu_k, peers : Vec<i32>::new(), peer_epochs : Vec<i32>::new(), selected_count : 0i64,
+    argmax_rows : argmax_rows_k, token_ids : token_ids,
   };
   e.mt.push(m);
   for _c in 0..(MANY + 1i64) {
@@ -324,11 +331,15 @@ fn mtp_layer(e : &mut Engine, short : bool, reuse : bool) -> Result<i32, Vec<u8>
   e.rmsnorm(norm, inputs, la.input_norm, hidden, eps)?;
   e.attention(l, short, norm, reuse)?;
   let attn = e.attn_out;
-  e.tp_sum(attn)?;
+  if e.tp_ranks > 1i64 {
+    e.tp_sum(attn)?;
+  }
   let x_next = e.x_next;
   e.residual8(norm, x_next, attn, inputs, la.post_norm)?;
   let out = e.feed_forward(l)?;
-  e.tp_sum(out)?;
+  if e.tp_ranks > 1i64 {
+    e.tp_sum(out)?;
+  }
   add_n(e, inputs, x_next, out, hidden)?;
   return Result<i32, Vec<u8>>::Ok(0);
 }
@@ -337,7 +348,8 @@ fn mtp_layer(e : &mut Engine, short : bool, reuse : bool) -> Result<i32, Vec<u8>
 // this rank's vocabulary rows, the pairs gathered, token_next into the round's token list at `slot`.
 fn draft_head(e : &mut Engine, slot : i64) -> Result<i32, Vec<u8>> {
   let head = e.lm_head;
-  let logits = e.logits_local;
+  let ranks = e.tp_ranks;
+  let logits = if ranks > 1i64 { e.logits_local } else { e.logits };
   let norm = e.norm;
   e.bf16_matvec(logits, &head, norm)?;
   let mut a = Args::new();
@@ -348,10 +360,11 @@ fn draft_head(e : &mut Engine, slot : i64) -> Result<i32, Vec<u8>> {
   a.i(1024);
   let argmax_k = e.k.argmax_pair;
   e.spawn_args(argmax_k, &a)?;
-  let ranks = e.tp_ranks;
   let pair = e.greedy_pair;
-  let pairs = e.greedy_pairs;
-  e.lk.all_gather(&e.bufs, &e.stream, pair, 0i64, 2i64, pairs, 0i64, ranks)?;
+  let pairs = if ranks > 1i64 { e.greedy_pairs } else { pair };
+  if ranks > 1i64 {
+    e.lk.all_gather(&e.bufs, &e.stream, pair, 0i64, 2i64, pairs, 0i64, ranks)?;
+  }
   let tokens = draft_tokens(e)?;
   let mut t = Args::new();
   t.t1(tokens, 0i64, MANY);
@@ -368,22 +381,33 @@ fn draft_head(e : &mut Engine, slot : i64) -> Result<i32, Vec<u8>> {
 /// hidden state at `position` (a device row: byte `hidden_at` of buffer `hidden_buf`; else `host_hidden`,
 /// uploaded). `reuse`: attend to the last selection (index_share_for_mtp_iteration). With `draft_slot` > 0
 /// the draft from its logits goes to that slot of the round's token list (head); 0: the cache rows only.
+/// At position 0 (a host hidden state, no head) the inputs are not the device's: one upload of no embedding,
+/// the position's cosines, sines and step buffer, and the hidden state.
 pub fn mtp_step(e : &mut Engine, token : i64, token_slot : i64, hidden_buf : i32, hidden_at : i64, host_hidden : &Vec<u8>,
                 position : i64, reuse : bool, draft_slot : i64) -> Result<i32, Vec<u8>> {
-  if e.mt.len() == 0 || position < 1i64 || position >= e.cap {
-    return err<i32>(lit("mtp_step: MTP off, or a position out of range" as *const u8, 45));
+  let first = position == 0i64;
+  if e.mt.len() == 0 || position < 0i64 || position >= e.cap
+     || (first && (hidden_buf >= 0 || token_slot > 0i64 || draft_slot > 0i64 || reuse)) {
+    return err<i32>(lit("mtp_step: MTP off, a position out of range, or at 0 device inputs" as *const u8, 65));
   }
   let hidden = e.hidden;
   let inputs = e.inputs;
   let hidden_row = (hidden + e.rot + 4i64) * 4i64;
   let count = if reuse { e.mt[0].selected_count } else { lo(e.index_topk, position + 1i64) };
-  if hidden_buf >= 0 {
-    copy_at(e, inputs, hidden_row, hidden_buf, hidden_at, hidden)?;
+  if first {
+    let mut data = zeros(hidden * 4i64);
+    push_text(&mut data, &e.rope_row(0i64));
+    push_text(&mut data, host_hidden);
+    upload(e, inputs, 0i64, data)?;
   } else {
-    upload(e, inputs, hidden_row, dup(host_hidden))?;
+    if hidden_buf >= 0 {
+      copy_at(e, inputs, hidden_row, hidden_buf, hidden_at, hidden)?;
+    } else {
+      upload(e, inputs, hidden_row, dup(host_hidden))?;
+    }
+    rows_inputs(e, inputs, 0i64, hidden * 4i64, 1i64, e.rot + 4i64, if token_slot > 0i64 { -1i64 } else { token },
+                token_slot, position, 1i64, if reuse { count - 1i64 } else { -1i64 })?;
   }
-  rows_inputs(e, inputs, 0i64, hidden * 4i64, 1i64, e.rot + 4i64, if token_slot > 0i64 { -1i64 } else { token },
-              token_slot, position, 1i64, if reuse { count - 1i64 } else { -1i64 })?;
   let short = position + 1i64 <= e.index_topk;
   let key = if reuse { 10 } else if short { 11 } else { 12 };
   let mode = graph_begin(e, key)?;
@@ -406,7 +430,7 @@ pub fn mtp_step(e : &mut Engine, token : i64, token_slot : i64, hidden_buf : i32
 // _many_peers / _tp_sum_rows' one-shot sum for `count` rows (gpu/tp.PeerSum of count * hidden floats,
 // _tp_peers_many[count]): made on first use, its zeros uploaded as PeerSum uploads them.
 fn many_peers(e : &mut Engine, count : i64) -> Result<i32, Vec<u8>> {
-  if count < 2i64 || e.mt[0].peers[count as i32] >= 0 {
+  if count < 2i64 || e.tp_ranks == 1i64 || e.mt[0].peers[count as i32] >= 0 {
     return Result<i32, Vec<u8>>::Ok(0);
   }
   let n = count * e.hidden;
@@ -452,6 +476,9 @@ fn many_peers(e : &mut Engine, count : i64) -> Result<i32, Vec<u8>> {
 // _tp_sum_rows: rows 0 .. count - 1 of a [MANY, hidden] matrix summed over the ranks in one tp_all_reduce
 // (one row: the decode step's sum).
 fn tp_sum_rows(e : &mut Engine, x : i32, count : i64) -> Result<i32, Vec<u8>> {
+  if e.tp_ranks == 1i64 {
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
   if count == 1i64 {
     return e.tp_sum(x);
   }
@@ -827,10 +854,13 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
   norm_rows(e, norm, mi, w, count, hidden, eps)?;
   let head = e.lm_head;
   let local = head.rows;
+  let ranks = e.tp_ranks;
+  if ranks == 1i64 {
+    return verify_one_rank(e, head, norm, count, drafts);
+  }
   let logits = many_of(e, "logits_local" as *const u8, 12, local)?;
   bf16_many(e, head, norm, logits, count)?;
   // _greedy_many_tp: a row's pair in a 16-byte slot.
-  let ranks = e.tp_ranks;
   let pairs = named(e, lit("_many_pairs" as *const u8, 11), MANY * 4i64 * 4i64)?;
   let gathered = named(e, lit("_many_pairs_gathered" as *const u8, 20), ranks * MANY * 4i64 * 4i64)?;
   for i in 0..count {
@@ -892,97 +922,251 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
   return Result<Verify, Vec<u8>>::Ok(v);
 }
 
-// ---- The prompt and the rounds ----
+// forward_many's head at one rank: lm_head's every row on each row's hidden state, argmax_rows (each row's
+// first largest logit) into token_ids, read back with the round's drafts.
+fn verify_one_rank(e : &mut Engine, head : Bf16, norm : i32, count : i64, drafts : i64) -> Result<Verify, Vec<u8>> {
+  let vocab = head.rows;
+  let logits = many_of(e, "logits" as *const u8, 6, vocab)?;
+  bf16_many(e, head, norm, logits, count)?;
+  let ids = e.mt[0].token_ids;
+  let mut a = Args::new();
+  a.t1(ids, 0i64, MANY);
+  a.t2(logits, 0i64, MANY, vocab);
+  a.i(count as i32);
+  a.i(vocab as i32);
+  a.i(1024);
+  let k = e.mt[0].argmax_rows;
+  e.spawn_args(k, &a)?;
+  let mut v = Verify { tokens : Vec<i64>::new(), drafts : Vec<i64>::new() };
+  if !e.live {
+    for _i in 0..count {
+      v.tokens.push(0i64);
+    }
+    for _d in 0..drafts {
+      v.drafts.push(0i64);
+    }
+    return Result<Verify, Vec<u8>>::Ok(v);
+  }
+  let got = e.bufs.download(ids, 0i64, MANY * 4i64)?;
+  for i in 0..count {
+    let at = (i * 4i64) as i32;
+    let id = (got[at] as u32 | ((got[at + 1] as u32) << 8u32) | ((got[at + 2] as u32) << 16u32) | ((got[at + 3] as u32) << 24u32)) as i32;
+    v.tokens.push(id as i64);
+  }
+  if drafts > 0i64 {
+    let list = e.mt[0].draft_tokens;
+    let raw = e.bufs.download(list, 0i64, MANY * 4i64)?;
+    for d in 0..drafts {
+      let at = ((1i64 + d) * 4i64) as i32;
+      let id = (raw[at] as u32 | ((raw[at + 1] as u32) << 8u32) | ((raw[at + 2] as u32) << 16u32) | ((raw[at + 3] as u32) << 24u32)) as i32;
+      if id < 0 {
+        return err<Verify>(lit("nonfinite logits" as *const u8, 16));
+      }
+      v.drafts.push(id as i64);
+    }
+  }
+  return Result<Verify, Vec<u8>>::Ok(v);
+}
 
-/// The state of greedy MTP decoding of one sequence after its prompt (gpu/speculative.Speculator): the
-/// hidden state's position (its row of _many_buffers[norm] is `row`), the last token emitted, and the
-/// counts.
-struct Spec {
+// ---- The prompt and the speculative steps ----
+
+/// One sequence's MTP state, as ResidentSequenceModel keeps it with mtp_drafts (gpu/speculative.PromptRows
+/// until the first speculative step, then its Speculator), on rank 0 and on every follower alike:
+/// - the prompt's tokens so far, and the MTP rows not run yet (their positions and host hidden states: the
+///   token after each was not known when it came);
+/// - once started, the hidden state at `position`: row `row` of _many_buffers[norm] (the verify step's), or
+///   with `host` not empty those bytes (the prompt's last token's, downloaded);
+/// - the counts of the steps that drafted.
+struct Speculation {
+  drafts : i64,
+  share : bool,
+  tokens : Vec<i64>,
+  pending_at : Vec<i64>,
+  pending_hidden : Vec<Vec<u8>>,
+  started : bool,
   position : i64,
   row : i64,
-  token : i64,
+  host : Vec<u8>,
   rounds : i64,
   drafted : i64,
   accepted : i64,
 }
 
-/// PromptRows over the prompt, then its speculator: each prefill chunk of `prompt` but its last token
-/// (logged "P chunk start count") with the MTP rows it allows, the last token as a one-token verify step
-/// (logged "R last position"), then the rows still owed but the last. Returns the speculator.
-pub fn mtp_prompt(e : &mut Engine, model : &Folder, prompt : &Vec<i64>) -> Result<Spec, Vec<u8>> {
-  let n = prompt.len() as i64;
-  if e.mt.len() == 0 || n < 2i64 || e.position != 0i64 {
-    return err<Spec>(lit("MTP decoding needs a prompt of 2 tokens or more, from position 0" as *const u8, 64));
-  }
-  let hidden = e.hidden;
-  let rows = e.pf[0].rows;
-  let concat_k = e.mt[0].concat_rows;
-  // The pending MTP row: its position and hidden state (host bytes), its next token not yet known.
-  let mut pending = -1i64;
-  let mut pending_hidden = Vec<u8>::new();
-  let mut start = 0i64;
-  while start < n - 1i64 {
-    let end = lo(start + rows, n - 1i64);
-    let mut chunk = Vec<i64>::new();
-    for i in start..end {
-      chunk.push(prompt[i as i32]);
-    }
-    let count = end - start;
-    let mut note = lit("P chunk " as *const u8, 8);
-    push_dec(&mut note, start);
-    note.push(32u8);
-    push_dec(&mut note, count);
-    e.lk.note(&note);
-    prefill_chunk(e, model, &chunk)?;
-    let hiddens = prefill_hidden_rows(e, count)?;
-    let last = if e.live { e.bufs.download(hiddens, (count - 1i64) * hidden * 4i64, hidden * 4i64)? } else { zeros(hidden * 4i64) };
-    if pending >= 0i64 {
-      let following = prompt[(pending + 1i64) as i32];
-      mtp_step(e, following, 0i64, -1, 0i64, &pending_hidden, pending, false, 0i64)?;
-    }
-    if count > 1i64 {
-      let mut tail = Vec<i64>::new();
-      for i in 1..chunk.len() {
-        tail.push(chunk[i]);
-      }
-      mtp_prefill_chunk(e, model, &tail, hiddens, start, concat_k)?;
-    }
-    pending = end - 1i64;
-    pending_hidden = last;
-    start = end;
-  }
-  let last_token = prompt[(n - 1i64) as i32];
-  let mut note = lit("R last " as *const u8, 7);
-  push_dec(&mut note, e.position);
-  e.lk.note(&note);
-  let v = forward_many(e, last_token, 0i64)?;
-  // The chunk's last row, now that its next token (the prompt's last) is known; the last token's row
-  // waits for the speculator's first round.
-  mtp_step(e, last_token, 0i64, -1, 0i64, &pending_hidden, pending, false, 0i64)?;
-  return Result<Spec, Vec<u8>>::Ok(Spec { position : n - 1i64, row : 0i64, token : v.tokens[0], rounds : 0i64,
-                                          drafted : 0i64, accepted : 0i64 });
+/// A sequence's state for `drafts` drafts a step, before its prompt.
+pub fn new_speculation(e : &Engine, drafts : i64) -> Speculation {
+  return Speculation { drafts : drafts, share : index_share(e), tokens : Vec<i64>::new(), pending_at : Vec<i64>::new(),
+                       pending_hidden : Vec<Vec<u8>>::new(), started : false, position : 0i64, row : 0i64,
+                       host : Vec<u8>::new(), rounds : 0i64, drafted : 0i64, accepted : 0i64 };
 }
 
-/// Speculator.step: `k` drafts from the last token, the verify step, the accepted drafts' MTP rows.
-/// `force` >= 0 (a dry run's): accept that many drafts. Returns the tokens emitted: the accepted drafts
-/// and the model's own next token. Logged "R round position".
-pub fn mtp_round(e : &mut Engine, s : &mut Spec, k : i64, force : i64, index_share : bool) -> Result<Vec<i64>, Vec<u8>> {
-  let mut note = lit("R round " as *const u8, 8);
-  push_dec(&mut note, e.position);
-  e.lk.note(&note);
+/// A new sequence (reset): no prompt, not started; the counts kept.
+pub fn spec_reset(s : &mut Speculation) -> void {
+  s.tokens = Vec<i64>::new();
+  s.pending_at = Vec<i64>::new();
+  s.pending_hidden = Vec<Vec<u8>>::new();
+  s.started = false;
+  s.position = 0i64;
+  s.row = 0i64;
+  s.host = Vec<u8>::new();
+}
+
+// PromptRows._run_pending: the owed MTP rows (all, or all but the last), each an mtp_step from the token
+// after it and its host hidden state, with no head.
+fn run_pending(e : &mut Engine, s : &mut Speculation, keep_last : bool) -> Result<i32, Vec<u8>> {
+  let n = s.pending_at.len();
+  let owed = if keep_last && n > 0 { n - 1 } else { n };
+  let none = Vec<u8>::new();
+  for i in 0..owed {
+    let p = s.pending_at[i];
+    let following = s.tokens[(p + 1i64) as i32];
+    mtp_step(e, following, 0i64, -1, 0i64, &s.pending_hidden[i], p, false, 0i64)?;
+  }
+  let mut at = Vec<i64>::new();
+  let mut hiddens = Vec<Vec<u8>>::new();
+  if keep_last && n > 0 {
+    at.push(s.pending_at[n - 1]);
+    hiddens.push(dup(&s.pending_hidden[n - 1]));
+  }
+  s.pending_at = at;
+  s.pending_hidden = hiddens;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// PromptRows.chunk, after prefill_chunk of `chunk`: its final hidden rows (the last one downloaded), the
+// rows owed before it, then the chunk's own rows but its last in one mtp_prefill_chunk; its last row waits
+// for the token after it.
+fn rows_chunk(e : &mut Engine, model : &Folder, s : &mut Speculation, chunk : &Vec<i64>) -> Result<i32, Vec<u8>> {
+  let count = chunk.len() as i64;
+  let start = s.tokens.len() as i64;
   let hidden = e.hidden;
+  let hiddens = prefill_hidden_rows(e, count)?;
+  let last = if e.live { e.bufs.download(hiddens, (count - 1i64) * hidden * 4i64, hidden * 4i64)? } else { zeros(hidden * 4i64) };
+  for i in 0..chunk.len() {
+    s.tokens.push(chunk[i]);
+  }
+  run_pending(e, s, false)?;
+  if count > 1i64 {
+    let mut tail = Vec<i64>::new();
+    for i in 1..chunk.len() {
+      tail.push(chunk[i]);
+    }
+    let concat_k = e.mt[0].concat_rows;
+    mtp_prefill_chunk(e, model, &tail, hiddens, start, concat_k)?;
+  }
+  s.pending_at = Vec<i64>::new();
+  s.pending_hidden = Vec<Vec<u8>>::new();
+  s.pending_at.push(start + count - 1i64);
+  s.pending_hidden.push(last);
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+/// ResidentSequenceModel.prefill_tokens with mtp_drafts: `tokens` of the prompt from the current position as
+/// prefill_chunk calls of up to prefill_rows tokens (each logged "P chunk start count"), each followed by its
+/// MTP rows (PromptRows.chunk) until the sequence's first speculative step.
+pub fn spec_chunks(e : &mut Engine, model : &Folder, s : &mut Speculation, tokens : &Vec<i64>) -> Result<i32, Vec<u8>> {
+  let rows = e.pf[0].rows;
+  let n = tokens.len() as i64;
+  let mut start = 0i64;
+  while start < n {
+    let end = lo(start + rows, n);
+    let mut chunk = Vec<i64>::new();
+    for i in start..end {
+      chunk.push(tokens[i as i32]);
+    }
+    let mut note = lit("P chunk " as *const u8, 8);
+    push_dec(&mut note, e.position);
+    note.push(32u8);
+    push_dec(&mut note, end - start);
+    e.lk.note(&note);
+    prefill_chunk(e, model, &chunk)?;
+    if !s.started {
+      rows_chunk(e, model, s, &chunk)?;
+    }
+    start = end;
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+/// ResidentSequenceModel.forward_greedy with mtp_drafts (the server's `F token 2`): a decode step from
+/// `token` (Engine::step: forward(logits='greedy')'s kernels on its inputs), its greedy token (0 in a dry
+/// run), and until the first speculative step its final hidden state downloaded for the MTP layer
+/// (PromptRows.token).
+pub fn spec_token(e : &mut Engine, s : &mut Speculation, token : i64) -> Result<i64, Vec<u8>> {
+  let ticket = e.step(token as i32)?;
+  let next = if e.live { e.token_of(ticket)? as i64 } else { 0i64 };
+  if !s.started {
+    let hidden = e.hidden;
+    let norm = e.norm;
+    let h = if e.live { e.bufs.download(norm, 0i64, hidden * 4i64)? } else { zeros(hidden * 4i64) };
+    s.tokens.push(token);
+    s.pending_at.push(s.tokens.len() as i64 - 1i64);
+    s.pending_hidden.push(h);
+  }
+  return Result<i64, Vec<u8>>::Ok(next);
+}
+
+// PromptRows.speculator: the rows still owed but the last, whose position and hidden state the
+// speculator starts from.
+fn spec_start(e : &mut Engine, s : &mut Speculation) -> Result<i32, Vec<u8>> {
+  if s.pending_at.len() == 0 {
+    return err<i32>(lit("a speculative step before the prompt" as *const u8, 36));
+  }
+  run_pending(e, s, true)?;
+  s.position = s.pending_at[0];
+  s.host = dup(&s.pending_hidden[0]);
+  s.row = 0i64;
+  s.pending_at = Vec<i64>::new();
+  s.pending_hidden = Vec<Vec<u8>>::new();
+  s.started = true;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+/// Speculator.step (the server's `V token budget`; the first one makes the speculator): the next tokens
+/// after `token`, at most `budget` of them. Up to `drafts` drafts but at most budget - 1 (mtp_step, each
+/// draft left on the device), one verify step of the token and its drafts (forward_many), the drafts
+/// accepted up to the first that is not the model's greedy token, and their MTP rows written again from
+/// the model's hidden states; then the accepted drafts and the model's own next token. With no draft (one
+/// token left, or a one-token prompt's first step, whose MTP row at 0 is written alone), a one-token
+/// verify step. `force` >= 0 (a dry run's): accept that many drafts.
+pub fn spec_step(e : &mut Engine, s : &mut Speculation, token : i64, budget : i64, force : i64) -> Result<Vec<i64>, Vec<u8>> {
+  if budget < 1i64 {
+    return err<Vec<i64>>(lit("a speculative step needs a budget of 1 or more" as *const u8, 46));
+  }
+  if !s.started {
+    spec_start(e, s)?;
+  }
+  let hidden = e.hidden;
+  let none = Vec<u8>::new();
+  let mut k = lo(s.drafts, budget - 1i64);
+  if k > 0i64 && s.position == 0i64 {
+    mtp_step(e, token, 0i64, -1, 0i64, &s.host, 0i64, false, 0i64)?;
+    k = 0i64;
+  }
+  if k == 0i64 {
+    let v = forward_many(e, token, 0i64)?;
+    s.position = s.position + 1i64;
+    s.row = 0i64;
+    s.host = Vec<u8>::new();
+    let mut out = Vec<i64>::new();
+    out.push(v.tokens[0]);
+    return Result<Vec<i64>, Vec<u8>>::Ok(out);
+  }
   let start = e.position;
   let norm_rows_buf = many_of(e, "norm" as *const u8, 4, hidden)?;
   let draft_hidden = e.norm;
-  let none = Vec<u8>::new();
   for j in 0..k {
     if j == 0i64 {
-      mtp_step(e, s.token, 0i64, norm_rows_buf, s.row * hidden * 4i64, &none, s.position, false, 1i64)?;
+      if s.host.len() > 0 {
+        mtp_step(e, token, 0i64, -1, 0i64, &s.host, s.position, false, 1i64)?;
+      } else {
+        mtp_step(e, token, 0i64, norm_rows_buf, s.row * hidden * 4i64, &none, s.position, false, 1i64)?;
+      }
     } else {
-      mtp_step(e, -1i64, j, draft_hidden, 0i64, &none, s.position + j, index_share, j + 1i64)?;
+      let share = s.share;
+      mtp_step(e, -1i64, j, draft_hidden, 0i64, &none, s.position + j, share, j + 1i64)?;
     }
   }
-  let v = forward_many(e, s.token, k)?;
+  let v = forward_many(e, token, k)?;
   let mut drafts = Vec<i64>::new();
   for d in 0..k {
     drafts.push(v.drafts[d as i32]);
@@ -1003,13 +1187,36 @@ pub fn mtp_round(e : &mut Engine, s : &mut Spec, k : i64, force : i64, index_sha
   }
   let mut out = Vec<i64>::new();
   for i in 0..accepted {
-    out.push(drafts[i as i32]);
+    if (out.len() as i64) < budget {
+      out.push(drafts[i as i32]);
+    }
   }
-  out.push(v.tokens[accepted as i32]);
+  if (out.len() as i64) < budget {
+    out.push(v.tokens[accepted as i32]);
+  }
   s.row = accepted;
+  s.host = Vec<u8>::new();
   s.position = start + accepted;
-  s.token = v.tokens[accepted as i32];
   return Result<Vec<i64>, Vec<u8>>::Ok(out);
+}
+
+/// A greedy request's prompt as ResidentSequenceModel takes it with mtp_drafts: all but its last token in
+/// prefill chunks with their MTP rows (spec_chunks), then the last as a decode step with its hidden state
+/// (spec_token, logged "R last position"). Returns the first generated token (0 in a dry run).
+pub fn mtp_prompt(e : &mut Engine, model : &Folder, s : &mut Speculation, prompt : &Vec<i64>) -> Result<i64, Vec<u8>> {
+  let n = prompt.len() as i64;
+  if e.mt.len() == 0 || n < 1i64 || e.position != 0i64 {
+    return err<i64>(lit("MTP decoding needs a prompt, from position 0" as *const u8, 44));
+  }
+  let mut head = Vec<i64>::new();
+  for i in 0..(n - 1i64) {
+    head.push(prompt[i as i32]);
+  }
+  spec_chunks(e, model, s, &head)?;
+  let mut note = lit("R last " as *const u8, 7);
+  push_dec(&mut note, e.position);
+  e.lk.note(&note);
+  return spec_token(e, s, prompt[(n - 1i64) as i32]);
 }
 
 /// The config's index_share_for_mtp_iteration: draft steps after the first attend to the first's top-k.

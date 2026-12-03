@@ -36,9 +36,9 @@ against `record_launches.py` (every launch, buffer and weight byte, with no GPU)
 
 1. **`glm_decode --mtp K`**: greedy MTP decoding of one prompt at any TP size, with Python's served flow:
    - the prompt in chunks: `prefill_chunk`, its final hidden rows, then `mtp_prefill_chunk`;
-   - the last prompt token as a one-token verify step;
-   - then rounds of K drafts (`mtp_step` with a device draft), one verify step (`forward_many(drafts=K)`) and the
-     accepted drafts' MTP rows.
+   - the last prompt token as a decode step, its hidden state downloaded for the MTP layer;
+   - then steps of up to K drafts (`mtp_step` with a device draft), one verify step (`forward_many(drafts=K)`) and
+     the accepted drafts' MTP rows, each with what the request has left as its budget.
 
    It runs with `many_attention='rows'` and `many_moe='grouped'`, the configuration meant to reach the target.
 
@@ -49,7 +49,9 @@ against `record_launches.py` (every launch, buffer and weight byte, with no GPU)
    - ms a token.
 
    **Target:** a 6-token verify step at about 1.3x a decode step, and drafts at about 0.3 ms.
-2. **`glm-vx-serve --mtp K`**: the scheduler's speculative steps, and the followers' `V` command over the link.
+2. **`glm-vx-serve --mtp K`**: the scheduler's speculative steps, and the followers' `F token 2` and `V token
+   budget` commands (host/serve/README.md). On the CPU test model it gives the Python engine's frames and the plain
+   greedy tokens. Its device calls are glm_decode's, checked with `--dry-run --generate N`.
 3. **What the GPU numbers ask for**:
    - accepting on the device, so the next round's first draft launches before the host reads the verify step;
    - a rows kernel for the indexer's scores past `index_topk`, which still runs a token at a time.

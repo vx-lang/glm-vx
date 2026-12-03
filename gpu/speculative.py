@@ -164,6 +164,11 @@ class Speculator:
         greedy choice after them (fewer when budget cuts them off)."""
         r = self.resident
         k = max(0, min(self.draft_tokens, budget - 1))
+        if k and self.position == 0 and r.device_drafts():
+            # A one-token prompt: a draft at position 0 has no device inputs (mtp_step(draft_slot=) needs a position
+            # > 0), so the MTP layer's row at 0 is written alone and this step is a plain one.
+            r.mtp_step(int(token), self.hidden, 0, head=False)
+            k = 0
         if k == 0:  # one token left: a plain step
             verified, verified_hidden = r.forward_many([int(token)], greedy=True)
             self.hidden, self.position = verified_hidden[0], self.position + 1

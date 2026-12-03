@@ -192,18 +192,24 @@ python host/decode/check_decode.py --gpu --vx VX --py PY --ranks 8
 
 ## MTP speculative decoding (#16, off unless `--mtp`)
 
-`--mtp K` decodes greedily with the checkpoint's MTP layer drafting K tokens a round (glm_decode/mtp.vx, after
-docs/MTP.md). It needs `--prefill-rows` and tensor parallelism. The flow is gpu/speculative's PromptRows and
-Speculator over ResidentGLM(mtp=True, many_attention='rows', many_moe='grouped'), launch for launch:
+`--mtp K` decodes greedily with the checkpoint's MTP layer drafting up to K tokens a step (glm_decode/mtp.vx, after
+docs/MTP.md). It needs `--prefill-rows`. It follows a greedy request of `glm-vx-serve --mtp K` (host/serve/README.md):
+ResidentSequenceModel with mtp_drafts, gpu/speculative's PromptRows and Speculator, over ResidentGLM(mtp=True,
+many_attention='rows', many_moe='grouped'), launch for launch:
 - **The prompt**: each prefill chunk, then its MTP rows:
   - the chunk's final hidden rows (`prefill_hidden_rows`);
   - the previous chunk's last row as an `mtp_step`, now that its next token is known;
   - the chunk's other rows with prefill's kernels (`mtp_prefill_chunk`: enorm and hnorm over the rows,
     `concat_rows`, eh_proj on cuBLASLt in bf16, then prefill's layer as the MTP layer).
-- **The last prompt token**: a one-token verify step.
-- **Each round**:
-  - K `mtp_step`s. Each step's inputs are made on the device (`rows_inputs`), and its draft stays in the round's
-    token list (`token_next`), so the next step reads it there.
+- **The last prompt token**: a decode step (the server's `forward(logits='greedy')`, the same kernels on the same
+  inputs as `device_step`), and its final hidden state is downloaded for the MTP layer.
+- **Each step** (the server's `V token budget`; the first one runs the prompt's MTP rows still owed):
+  - Up to K `mtp_step`s, at most the budget minus one. Each step's inputs are made on the device (`rows_inputs`),
+    and its draft stays in the step's token list (`token_next`), so the next step reads it there.
+    - The first draft starts from the prompt's last hidden state, uploaded, or from a verify step's row.
+    - With no draft (one token left), a one-token verify step.
+    - A one-token prompt's first step has no draft: Python's `mtp_step` has no device inputs at position 0. That
+      step writes the MTP row at 0 alone, from uploaded inputs.
   - One verify step of the round's token and its drafts (`forward_many`):
     - every layer's projections read each weight once for up to four rows (`fp8_matvec4_rows`,
       `bf16_matvec4_rows`);
@@ -215,7 +221,7 @@ Speculator over ResidentGLM(mtp=True, many_attention='rows', many_moe='grouped')
 
 Each step's layers are a graph keyed as `_replay` keys it.
 
-Live, it writes `tokens-mtp.txt` (position, token) and `rounds-mtp.txt` (each round's position, drafts, accepted drafts
+Live, it writes `tokens-mtp.txt` (position, token) and `rounds-mtp.txt` (each step's position, drafts, accepted drafts
 and device ms). Because of the grouped experts' e4m3 rounding, the tokens are close to plain greedy decoding's
 (`--generate` without `--mtp`), not equal.
 
@@ -228,7 +234,9 @@ python host/decode/check_decode.py --static --trace launches.json --dry DRY --ch
 ```
 
 `PROXY_MTP` is a proxy with the MTP layer (`python -m validation.write_proxy --layers 4 --mtp`). A dry run reads zeros
-back, so every draft agrees, unless `--accept A` makes each round accept A drafts (both engines).
+back, so every draft agrees, unless `--accept A` makes each step accept A drafts (both engines). `--rounds R` runs R
+steps with a budget of K + 1. `--generate N` instead runs steps until N tokens, each with what is left as its budget,
+as a request's `max_tokens` does.
 
 **8 GPUs:**
 

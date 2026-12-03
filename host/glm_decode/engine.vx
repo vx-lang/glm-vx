@@ -692,36 +692,60 @@ impl Engine {
   // step buffer [position, tokens, count, splits].
   fn rope_table(self : &Engine) -> Vec<u8> {
     let half = self.rot / 2i64;
+    let inverse = self.inverse_frequencies();
+    let mut out = Vec<u8>::with_capacity((self.cap * (2i64 * half + 4i64) * 4i64) as i32);
+    for p in 0..self.cap {
+      self.push_rope_row(&mut out, &inverse, p);
+    }
+    return out;
+  }
+
+  /// Position `p`'s row of decode_inputs' table: its cosines, sines and step buffer.
+  pub fn rope_row(self : &Engine, p : i64) -> Vec<u8> {
+    let inverse = self.inverse_frequencies();
+    let mut out = Vec<u8>::new();
+    self.push_rope_row(&mut out, &inverse, p);
+    return out;
+  }
+
+  fn inverse_frequencies(self : &Engine) -> Vec<f32> {
+    let half = self.rot / 2i64;
     let mut inverse = Vec<f32>::new();
     let theta = self.theta as f32;
     for i in 0..half {
       let e = 0.0f32 - ((2i64 * i) as f32) / (self.rot as f32);
       inverse.push(theta.powf(e));
     }
-    let mut out = Vec<u8>::with_capacity((self.cap * (2i64 * half + 4i64) * 4i64) as i32);
-    for p in 0..self.cap {
-      let position = p as f32;
-      for i in 0..half {
-        le32(&mut out, (position * inverse[i as i32]).cos().to_bits());
-      }
-      for i in 0..half {
-        le32(&mut out, (position * inverse[i as i32]).sin().to_bits());
-      }
-      let count = if p + 1i64 < self.index_topk { p + 1i64 } else { self.index_topk };
-      let per = 32i64;
-      let mut splits = ceil_div(count, per);
-      if splits < 1i64 {
-        splits = 1i64;
-      }
-      if splits > self.splits_max {
-        splits = self.splits_max;
-      }
-      le32(&mut out, p as u32);
-      le32(&mut out, (p + 1i64) as u32);
-      le32(&mut out, count as u32);
-      le32(&mut out, splits as u32);
+    return inverse;
+  }
+
+  fn push_rope_row(self : &Engine, out : &mut Vec<u8>, inverse : &Vec<f32>, p : i64) -> void {
+    let half = self.rot / 2i64;
+    let position = p as f32;
+    for i in 0..half {
+      le32(out, (position * inverse[i as i32]).cos().to_bits());
     }
-    return out;
+    for i in 0..half {
+      le32(out, (position * inverse[i as i32]).sin().to_bits());
+    }
+    let count = if p + 1i64 < self.index_topk { p + 1i64 } else { self.index_topk };
+    let per = 32i64;
+    let mut splits = ceil_div(count, per);
+    if splits < 1i64 {
+      splits = 1i64;
+    }
+    if splits > self.splits_max {
+      splits = self.splits_max;
+    }
+    le32(out, p as u32);
+    le32(out, (p + 1i64) as u32);
+    le32(out, count as u32);
+    le32(out, splits as u32);
+  }
+
+  /// Drop the launch log: a live server's would only grow (its lines are for dry runs and checks).
+  pub fn drop_log(self : &mut Engine) -> void {
+    self.lk.log = Vec<u8>::new();
   }
 
   // ---- Launch helpers ----

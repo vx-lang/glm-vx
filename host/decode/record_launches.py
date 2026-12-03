@@ -443,12 +443,19 @@ def name_allocations(resident, recorder):
 MTP_OPTIONS = dict(mtp=True, many_attention='rows', many_moe='grouped')
 
 
-def record_mtp(resident, ctx, prompt, drafts, rounds, accept):
-    """--mtp: MTP speculative greedy decoding of the prompt as glm_decode --mtp runs it (gpu/speculative.PromptRows
-    and Speculator, #16): each prefill_chunk with the MTP layer's rows for it; the last prompt token as a one-token
-    verify step (forward_many, greedy); then `rounds` rounds of `drafts` drafts, a verify step and the accepted
-    drafts' MTP rows, each from the token the round before chose. The recorder reads zeros, so every draft agrees
-    with its verified token; accept (if given) makes each round accept that many instead."""
+def record_mtp(resident, ctx, prompt, drafts, rounds, accept, generate=None):
+    """--mtp: MTP speculative greedy decoding of the prompt as a greedy request of glm-vx-serve --mtp and
+    glm_decode --mtp run it (gpu/resident.ResidentSequenceModel with mtp_drafts, gpu/speculative.PromptRows and
+    Speculator, #16):
+    - each prefill_chunk of the prompt but its last token, with the MTP layer's rows for it;
+    - the last prompt token as a decode step, then its final hidden state downloaded (the server's forward(
+      logits='greedy'), recorded as device_step, the same kernels on the same inputs: glm_decode's Engine::step);
+    - then Speculator steps, the first one making the speculator (the server's first V): `rounds` steps of up to
+      `drafts` drafts, or with `generate` (the request's max_tokens) steps until that many tokens, each with what
+      is left as its budget (a step drafts at most budget - 1). A step is the drafts, a verify step and the
+      accepted drafts' MTP rows, from the token the step before chose.
+    The recorder reads zeros, so every draft agrees with its verified token; accept (if given) makes each step
+    accept that many instead."""
     from gpu import speculative
     if accept is not None:
         real = speculative.draft_and_verify
@@ -468,14 +475,16 @@ def record_mtp(resident, ctx, prompt, drafts, rounds, accept):
         rows.chunk(chunk)
         ctx.log('chunk_end', start=start, count=len(chunk))
     ctx.log('phase_begin', label=f'last {resident.position}')
-    tokens, hiddens = resident.forward_many([prompt[-1]], greedy=True)
-    rows.token(prompt[-1], hiddens[0])
-    spec = rows.speculator(drafts)
+    resident.device_step(prompt[-1])
+    rows.token(prompt[-1], np.frombuffer(resident.norm.download(), dtype=np.float32).copy())
     ctx.log('phase_end')
-    token = int(tokens[0])
-    for _ in range(rounds):
+    token, spec, emitted, done = 0, None, 1, 0
+    while (done < rounds) if generate is None else (emitted < generate):
         ctx.log('phase_begin', label=f'round {resident.position}')
-        token = spec.step(token, drafts + 1)[-1]
+        if spec is None:
+            spec = rows.speculator(drafts)
+        got = spec.step(token, drafts + 1 if generate is None else generate - emitted)
+        token, emitted, done = got[-1], emitted + len(got), done + 1
         ctx.log('phase_end')
 
 
@@ -493,6 +502,8 @@ def main():
                    help='with --prompt: MTP speculative greedy decoding with this many drafts a round (record_mtp)')
     p.add_argument('--rounds', type=int, default=3, help='with --mtp: the rounds after the prompt')
     p.add_argument('--accept', type=int, help='with --mtp: the drafts each round accepts (default: all)')
+    p.add_argument('--generate', type=int, help="with --mtp: steps until this many tokens (a request's max_tokens), "
+                                                 'each drafting at most what is left - 1, in place of --rounds')
     p.add_argument('--rank', type=int, default=0, help='with --ranks: this rank of a tensor-parallel job')
     p.add_argument('--ranks', type=int, default=1,
                    help="the job's ranks, as gpu/tp_serve.build_rank makes them (the README's one-shot sums)")
@@ -521,10 +532,10 @@ def main():
     resident = ResidentGLM(model, ctx=ctx, max_tokens=args.max_tokens, tp=tp, **options)
     if args.prompt:
         prompt = [int(t) for t in Path(args.prompt).read_text().split()]
-        if len(prompt) < 2:
-            raise SystemExit('a prefill needs a prompt of at least 2 tokens')
+        if len(prompt) < (1 if args.mtp else 2):
+            raise SystemExit('a prefill needs a prompt of at least 2 tokens (--mtp: 1)')
     if args.prompt and args.mtp:
-        record_mtp(resident, ctx, prompt, args.mtp, args.rounds, args.accept)
+        record_mtp(resident, ctx, prompt, args.mtp, args.rounds, args.accept, args.generate)
     elif args.prompt:
         rows = resident.prefill_rows
         for start in range(0, len(prompt) - 1, rows):

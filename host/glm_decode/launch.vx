@@ -832,6 +832,9 @@ struct Mtp {
   peer_epochs : Vec<i32>,
   // ResidentGLM.selected_count: the last step's selection count (an MTP step that reuses it attends to it).
   selected_count : i64,
+  // One rank: argmax_rows (a verify step's tokens) and token_ids, its output (-1 under tensor parallelism).
+  argmax_rows : i32,
+  token_ids : i32,
 }
 
 struct Prefill {

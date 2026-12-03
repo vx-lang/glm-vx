@@ -19,12 +19,13 @@
 //                                          Live, every rank runs with the same arguments but R, and
 //                                          VX_NCCL_ID_FILE (std::collective's join_job); a dry run
 //                                          writes rank R's launches and plan
-//       --mtp K [--rounds R] [--accept A]  MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with K
-//                                          drafts a round, after a prefill (--prefill-rows) under tensor
-//                                          parallelism: live, --generate N tokens, written to
-//                                          OUT_DIR/tokens-mtp.txt (position, token) and rounds-mtp.txt
-//                                          (each round's position, drafts, accepted drafts and device ms);
-//                                          a dry run is the prompt and R rounds (default 3), each
+//       --mtp K [--rounds R] [--accept A]  MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with up
+//                                          to K drafts a step, after a prefill (--prefill-rows) under tensor
+//                                          parallelism, as a greedy request of glm-vx-serve --mtp K: live,
+//                                          --generate N tokens, written to OUT_DIR/tokens-mtp.txt (position,
+//                                          token) and rounds-mtp.txt (each step's position, drafts, accepted
+//                                          drafts and device ms); a dry run is the prompt and R steps
+//                                          (default 3), or with --generate N steps until N tokens, each
 //                                          accepting A drafts (default all), as record_launches --mtp
 //       --time W,N                         after those steps, W untimed and N timed replays of the
 //                                          last step's graph (Engine::time_replays): writes
@@ -157,18 +158,18 @@ fn say(what : &Vec<u8>) -> void {
   }
 }
 
-// --mtp K, live: the prompt, then rounds until `generate` tokens, each round's device time between events
-// recorded on the engine's stream at its start and after its last launch (the host waits for the verify
-// step's tokens inside it).
+// --mtp K, live: the prompt, then speculative steps until `generate` tokens (each step's budget what is
+// left, as a served request's), each step's device time between events recorded on the engine's stream
+// at its start and after its last launch (the host waits for the verify step's tokens inside it).
 fn run_mtp(files : &Files, e : &mut Engine, model : &Folder, prompt : &Vec<i64>, k : i64, generate : i64,
            out_dir : &String) -> i32 {
-  let mut s = match mtp_prompt(e, model, prompt) {
-    Result<Spec, Vec<u8>>::Ok(s) => { s }
-    Result<Spec, Vec<u8>>::Err(m) => { say(&m); return 1; }
+  let mut s = new_speculation(e, k);
+  let first_token = match mtp_prompt(e, model, &mut s, prompt) {
+    Result<i64, Vec<u8>>::Ok(t) => { t }
+    Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
   };
-  let share = index_share(e);
   let mut out = Vec<i64>::new();
-  out.push(s.token);
+  out.push(first_token);
   let mut lines = Vec<u8>::new();
   let mut rounds = Vec<u8>::new();
   let mut times = Vec<f32>::new();
@@ -182,14 +183,15 @@ fn run_mtp(files : &Files, e : &mut Engine, model : &Folder, prompt : &Vec<i64>,
   }
   while (out.len() as i64) < generate {
     let left = generate - out.len() as i64;
-    let drafts = if k < left { k } else { left };
+    let drafts = if k < left - 1i64 { k } else { left - 1i64 };
     let at = e.position;
     let before = s.accepted;
     match e.stream[0].record(&e.events[slot]) {
       Result<i32, CuError>::Ok(_z) => {}
       Result<i32, CuError>::Err(_c) => { println!("glm_decode: cannot record an event"); return 1; }
     }
-    let got = match mtp_round(e, &mut s, drafts, -1i64, share) {
+    let token = out[out.len() - 1];
+    let got = match spec_step(e, &mut s, token, left, -1i64) {
       Result<Vec<i64>, Vec<u8>>::Ok(t) => { t }
       Result<Vec<i64>, Vec<u8>>::Err(m) => { say(&m); return 1; }
     };
@@ -231,11 +233,13 @@ fn run_mtp(files : &Files, e : &mut Engine, model : &Folder, prompt : &Vec<i64>,
   for i in 0..times.len() {
     total = total + times[i];
   }
+  let steps = if times.len() > 0 { times.len() } else { 1 };
+  let after = if out.len() > 1 { out.len() as i64 - 1i64 } else { 1i64 };
   let rc = write_all(files, &path_in(out_dir, "tokens-mtp.txt" as *const u8, 14), &lines)
            + write_all(files, &path_in(out_dir, "rounds-mtp.txt" as *const u8, 14), &rounds);
-  println!("glm_decode: MTP {} tokens in {} rounds of up to {} drafts: {} of {} drafts accepted, {} tokens a round; rounds {} ms in all ({} ms a token after the first)",
-           out.len(), s.rounds, k, s.accepted, s.drafted, ((out.len() as i64 - 1i64) as f32) / (s.rounds as f32), total,
-           total / ((out.len() as i64 - 1i64) as f32));
+  println!("glm_decode: MTP {} tokens in {} steps of up to {} drafts ({} that drafted): {} of {} drafts accepted, {} tokens a step; steps {} ms in all ({} ms a token after the first)",
+           out.len(), times.len(), k, s.rounds, s.accepted, s.drafted, (after as f32) / (steps as f32), total,
+           total / (after as f32));
   return rc;
 }
 
@@ -376,17 +380,29 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     }
   }
   if dry && mtp > 0i64 {
-    let mut s = match mtp_prompt(&mut e, &model, &prompt) {
-      Result<Spec, Vec<u8>>::Ok(s) => { s }
-      Result<Spec, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    let mut s = new_speculation(&e, mtp);
+    let mut token = match mtp_prompt(&mut e, &model, &mut s, &prompt) {
+      Result<i64, Vec<u8>>::Ok(t) => { t }
+      Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
     };
-    let share = index_share(&e);
-    for _r in 0..rounds {
-      match mtp_round(&mut e, &mut s, mtp, accept, share) {
-        Result<Vec<i64>, Vec<u8>>::Ok(_t) => {}
+    // --generate N: steps until N tokens, each with what is left as its budget; else R steps of K drafts.
+    let mut emitted = 1i64;
+    let mut done = 0i64;
+    while if generate > 0i64 { emitted < generate } else { done < rounds } {
+      let mut note = lit("R round " as *const u8, 8);
+      push_dec(&mut note, e.position);
+      e.lk.note(&note);
+      let budget = if generate > 0i64 { generate - emitted } else { mtp + 1i64 };
+      match spec_step(&mut e, &mut s, token, budget, accept) {
+        Result<Vec<i64>, Vec<u8>>::Ok(t) => {
+          token = t[t.len() - 1];
+          emitted = emitted + t.len() as i64;
+        }
         Result<Vec<i64>, Vec<u8>>::Err(m) => { say(&m); return 1; }
       }
+      done = done + 1i64;
     }
+    rounds = done;
     let rc = write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
              + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text())
              + write_all(files, &path_in(out_dir, "rope-vx.bin" as *const u8, 11), &e.rope_table_bytes())
