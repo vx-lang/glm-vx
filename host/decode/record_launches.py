@@ -502,6 +502,8 @@ def main():
                    help='with --prompt: MTP speculative greedy decoding with this many drafts a round (record_mtp)')
     p.add_argument('--rounds', type=int, default=3, help='with --mtp: the rounds after the prompt')
     p.add_argument('--accept', type=int, help='with --mtp: the drafts each round accepts (default: all)')
+    p.add_argument('--many-moe', choices=['grouped', 'rows'], default='grouped',
+                   help="with --mtp: the verify step's routed experts (glm_decode --mtp-moe)")
     p.add_argument('--generate', type=int, help="with --mtp: steps until this many tokens (a request's max_tokens), "
                                                  'each drafting at most what is left - 1, in place of --rounds')
     p.add_argument('--rank', type=int, default=0, help='with --ranks: this rank of a tensor-parallel job')
@@ -517,7 +519,7 @@ def main():
     if args.mtp and not args.prompt:
         raise SystemExit('--mtp needs --prompt')
     if args.mtp:
-        options.update(MTP_OPTIONS)
+        options.update(MTP_OPTIONS, many_moe=args.many_moe)
     if args.prompt:
         options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows)
         ctx = PrefillRecorder()

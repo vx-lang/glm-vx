@@ -76,7 +76,7 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
     kv_cache_rows : kv_k, index_key_rows : key_k, iq_rows : iq_k, cols_cvt_rows : cols_k, heads_cvt_rows : heads_k,
     q_rope_rows : rope_k, mla_tc_rows : tc_k, merge_rows : merge_k, concat_rows : concat_k, rmsnorm_rows : norm_k,
     swiglu : swiglu_k, peers : Vec<i32>::new(), peer_epochs : Vec<i32>::new(), selected_count : 0i64,
-    argmax_rows : argmax_rows_k, token_ids : token_ids,
+    argmax_rows : argmax_rows_k, token_ids : token_ids, moe_rows : false, draft_event : -1, verify_event : -1,
   };
   e.mt.push(m);
   for _c in 0..(MANY + 1i64) {
@@ -760,7 +760,8 @@ fn attention_many(e : &mut Engine, l : i32, norm : i32, start : i64, count : i64
 }
 
 // _feed_forward_many: the dense MLP over the rows, or the routed experts (the shared one folded in):
-// grouped by expert over two tokens or more, else forward()'s kernels on the row; ffn_out's rows.
+// grouped by expert over two tokens or more (many_moe='grouped'), else forward()'s kernels a row (one token,
+// or many_moe='rows'); ffn_out's rows.
 fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32, Vec<u8>> {
   let la = e.layers[l];
   let hidden = e.hidden;
@@ -778,12 +779,15 @@ fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Resul
     return Result<i32, Vec<u8>>::Ok(out);
   }
   let moe = many_of(e, "moe_sum" as *const u8, 7, hidden)?;
-  if count > 1i64 {
+  let by_rows = e.mt[0].moe_rows;
+  if count > 1i64 && !by_rows {
     // _many_grouped_capacity: MANY tokens' slots (k and the shared expert's), rounded up to 64.
     let capacity = ceil_div(MANY * (e.top_k + 1i64), 64i64) * 64i64;
     moe_rows(e, l, norm, MANY, count, moe, MANY, capacity)?;
   } else {
-    e.experts_on(l, norm, 0i64, moe, 0i64)?;
+    for i in 0..count {
+      e.experts_on(l, norm, i * hidden * 4i64, moe, i * hidden * 4i64)?;
+    }
   }
   copy_at(e, out, 0i64, moe, 0i64, count * hidden)?;
   return Result<i32, Vec<u8>>::Ok(out);
@@ -884,6 +888,8 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
     }
     return Result<Verify, Vec<u8>>::Ok(v);
   }
+  let verify_event = e.mt[0].verify_event;
+  record_at(e, verify_event)?;
   let got = e.bufs.download(gathered, 0i64, ranks * MANY * 16i64)?;
   for i in 0..count {
     // The first largest (the lower rank, so the lower id, on a tie).
@@ -922,6 +928,14 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
   return Result<Verify, Vec<u8>>::Ok(v);
 }
 
+// Live timing: record event `at` of the engine's events on its stream (-1: none).
+fn record_at(e : &mut Engine, at : i32) -> Result<i32, Vec<u8>> {
+  if at < 0 || !e.live {
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+  return cu<i32>(e.stream[0].record(&e.events[at]));
+}
+
 // forward_many's head at one rank: lm_head's every row on each row's hidden state, argmax_rows (each row's
 // first largest logit) into token_ids, read back with the round's drafts.
 fn verify_one_rank(e : &mut Engine, head : Bf16, norm : i32, count : i64, drafts : i64) -> Result<Verify, Vec<u8>> {
@@ -947,6 +961,8 @@ fn verify_one_rank(e : &mut Engine, head : Bf16, norm : i32, count : i64, drafts
     }
     return Result<Verify, Vec<u8>>::Ok(v);
   }
+  let verify_event = e.mt[0].verify_event;
+  record_at(e, verify_event)?;
   let got = e.bufs.download(ids, 0i64, MANY * 4i64)?;
   for i in 0..count {
     let at = (i * 4i64) as i32;
@@ -1166,6 +1182,8 @@ pub fn spec_step(e : &mut Engine, s : &mut Speculation, token : i64, budget : i6
       mtp_step(e, -1i64, j, draft_hidden, 0i64, &none, s.position + j, share, j + 1i64)?;
     }
   }
+  let draft_event = e.mt[0].draft_event;
+  record_at(e, draft_event)?;
   let v = forward_many(e, token, k)?;
   let mut drafts = Vec<i64>::new();
   for d in 0..k {

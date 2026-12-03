@@ -835,6 +835,13 @@ struct Mtp {
   // One rank: argmax_rows (a verify step's tokens) and token_ids, its output (-1 under tensor parallelism).
   argmax_rows : i32,
   token_ids : i32,
+  // many_moe='rows': a verify step's routed experts a token at a time, forward()'s kernels (its tokens are plain
+  // greedy decoding's bit for bit); else grouped by expert over the tokens (e4m3 inputs, as SGLang's).
+  moe_rows : bool,
+  // Live timing (glm_decode --mtp): events (indices into the engine's events, -1 none) recorded after a step's
+  // drafts and after its verify step's launches, before the host reads its tokens.
+  draft_event : i32,
+  verify_event : i32,
 }
 
 struct Prefill {
