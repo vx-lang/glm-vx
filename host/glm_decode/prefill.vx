@@ -1572,12 +1572,14 @@ pub fn batch_step(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, position
   lt_bf16(e, head, norm, hidden, logits, count)?;
   let ranks = e.tp_ranks;
   let pair_rows = e.pf[0].capacity;
-  let pairs = named(e, lit("_batch_pairs" as *const u8, 12), pair_rows * 2i64 * 4i64)?;
-  let all = named(e, lit("_batch_pairs_all" as *const u8, 16), ranks * pair_rows * 2i64 * 4i64)?;
+  // A row's (value, id) pair in a 16-byte slot, as _greedy_many_tp's: argmax_pair's out starts on a 16-byte
+  // boundary (8-byte slots put every odd row's off it).
+  let pairs = named(e, lit("_batch_pairs" as *const u8, 12), pair_rows * 16i64)?;
+  let all = named(e, lit("_batch_pairs_all" as *const u8, 16), ranks * pair_rows * 16i64)?;
   let argmax_k = e.k.argmax_pair;
   for s in 0..count {
     let mut a = Args::new();
-    a.t1(pairs, s * 2i64 * 4i64, 2i64);
+    a.t1(pairs, s * 16i64, 2i64);
     a.t1(logits, s * vocab_part * 4i64, vocab_part);
     a.i(vocab_part as i32);
     a.i((e.tp_rank * vocab_part) as i32);
@@ -1586,7 +1588,7 @@ pub fn batch_step(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, position
   }
   let mut chosen = Vec<i64>::new();
   if ranks > 1i64 {
-    e.lk.all_gather(&e.bufs, &e.stream, pairs, 0i64, 2i64 * count, all, 0i64, ranks)?;
+    e.lk.all_gather(&e.bufs, &e.stream, pairs, 0i64, 4i64 * count, all, 0i64, ranks)?;
   }
   if !e.live {
     for _s in 0..count {
@@ -1594,13 +1596,13 @@ pub fn batch_step(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, position
     }
     return Result<Vec<i64>, Vec<u8>>::Ok(chosen);
   }
-  let got = e.bufs.download(if ranks > 1i64 { all } else { pairs }, 0i64, ranks * count * 2i64 * 4i64)?;
+  let got = e.bufs.download(if ranks > 1i64 { all } else { pairs }, 0i64, ranks * count * 16i64)?;
   // decode_next's rule a row: the largest value over the ranks, the lower rank on a tie; a NaN is an error.
   for s in 0..count {
     let mut best_value = 0.0f32;
     let mut best_id = -1i64;
     for r in 0..ranks {
-      let at = ((r * count + s) * 2i64 * 4i64) as i32;
+      let at = ((r * count + s) * 16i64) as i32;
       let mut vb = 0u32;
       let mut ib = 0u32;
       for k in 0..4 {
