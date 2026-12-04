@@ -55,11 +55,13 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
   let many_inputs = e.buf(lit("_many_inputs" as *const u8, 12), MANY * (hidden + block) * 4i64)?;
   let rows_inputs_k = kernel(e, &spawn_dir, "rows_inputs" as *const u8, 11)?;
   let token_next_k = kernel(e, &spawn_dir, "token_next" as *const u8, 10)?;
-  let fp8_rows_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles_rows" as *const u8, 25)?;
+  let fp8_rows_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles_m4" as *const u8, 23)?;
   let gate_up_rows_k = kernel(e, &spawn_dir, "fp8_moe_cvt_gate_up_rows" as *const u8, 24)?;
   let bf16_rows_k = kernel(e, &spawn_dir, "bf16_matvec4_rows" as *const u8, 17)?;
   let kv_k = kernel(e, &spawn_dir, "kv_cache_rows_at" as *const u8, 16)?;
   let key_k = kernel(e, &spawn_dir, "index_key_rows_at" as *const u8, 17)?;
+  let scores_rows_k = kernel(e, &spawn_dir, "index_mma/index_scores_mma_hist_rows_at" as *const u8, 39)?;
+  let topk_rows_k = kernel(e, &spawn_dir, "topk_select_bitmap_rows_at" as *const u8, 26)?;
   let cols_k = kernel(e, &spawn_dir, "fp8_matvec_cols_cvt_rows" as *const u8, 24)?;
   let heads_k = kernel(e, &spawn_dir, "fp8_matvec_heads_cvt_rows" as *const u8, 25)?;
   let rope_k = kernel(e, &spawn_dir, "mla_q_rope_bf16_rows_at" as *const u8, 23)?;
@@ -74,7 +76,7 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
   let m = Mtp {
     many : MANY, block : block, many_inputs : many_inputs, draft_tokens : -1,
     rows_inputs : rows_inputs_k, token_next : token_next_k, fp8_rows : fp8_rows_k, gate_up_rows : gate_up_rows_k, bf16_rows : bf16_rows_k,
-    kv_cache_rows : kv_k, index_key_rows : key_k, iq_rows : iq_k, cols_cvt_rows : cols_k, heads_cvt_rows : heads_k,
+    kv_cache_rows : kv_k, index_key_rows : key_k, index_scores_rows : scores_rows_k, topk_rows : topk_rows_k, iq_rows : iq_k, cols_cvt_rows : cols_k, heads_cvt_rows : heads_k,
     q_rope_rows : rope_k, mla_tc_rows : tc_k, merge_rows : merge_k, concat_rows : concat_k, rmsnorm_rows : norm_k,
     swiglu : swiglu_k, peers : Vec<i32>::new(), peer_epochs : Vec<i32>::new(), selected_count : 0i64,
     argmax_rows : argmax_rows_k, token_ids : token_ids, moe_rows : false, linear_tokens : false, draft_event : -1, verify_event : -1,
@@ -156,6 +158,21 @@ fn many_selected(e : &mut Engine) -> Result<i32, Vec<u8>> {
   return Result<i32, Vec<u8>>::Ok(rows);
 }
 
+// _many_index_scores(stride): index_rows' scores [MANY, stride] float32 (`_many_scores`), then its bins
+// [MANY, 4096] uint32 (`_many_score_bins`), uploaded as zeros when made: topk_select_bitmap_rows_at leaves a row's
+// bins zero after use.
+fn many_index_scores(e : &mut Engine, stride : i64) -> Result<i32, Vec<u8>> {
+  let name = lit("_many_scores" as *const u8, 12);
+  let b = e.bufs.find(&name);
+  if b >= 0 {
+    return Result<i32, Vec<u8>>::Ok(b);
+  }
+  let scores = e.buf(name, MANY * stride * 4i64)?;
+  let bins = e.buf(lit("_many_score_bins" as *const u8, 16), MANY * 4096i64 * 4i64)?;
+  upload(e, bins, 0i64, zeros(MANY * 4096i64 * 4i64))?;
+  return Result<i32, Vec<u8>>::Ok(scores);
+}
+
 // _draft_tokens(): the round's token list, MANY int32 zeros when made.
 fn draft_tokens(e : &mut Engine) -> Result<i32, Vec<u8>> {
   if e.mt[0].draft_tokens >= 0 {
@@ -227,25 +244,31 @@ fn rows_inputs(e : &mut Engine, emb : i32, emb_at : i64, steps_at : i64, rows : 
 
 // _project_many for a block-FP8 Linear: out[i] = W x[i] for i < count, the decode step's
 // fp8_matvec_cvt_tiles a row (many_linear='tokens', or a shape the rows kernel does not take), or
-// fp8_matvec_cvt_tiles_rows: its blocks on every row's x in one launch, its bits.
+// fp8_matvec_cvt_tiles_m4 on slabs of up to four rows: each weight word decoded once for the slab, each row
+// with fp8_matvec_cvt_tiles' bits.
 fn fp8_many(e : &mut Engine, w : Fp8, x : i32, out : i32, count : i64) -> Result<i32, Vec<u8>> {
   let tokens = e.mt[0].linear_tokens;
-  if tokens || w.cols % 16i64 != 0i64 || w.rows % 8i64 != 0i64 {
+  if tokens || w.cols % 16i64 != 0i64 {
     for i in 0..count {
       e.tiles(out, i * w.rows * 4i64, &w, x, i * w.cols * 4i64)?;
     }
     return Result<i32, Vec<u8>>::Ok(out);
   }
-  let mut a = Args::new();
-  a.t1(out, 0i64, count * w.rows);
-  a.t1(w.codes, 0i64, w.rows * w.cols / 4i64);
-  a.t1(w.scales, 0i64, ceil_div(w.rows, 128i64) * ceil_div(w.cols, 128i64));
-  a.t1(x, 0i64, count * w.cols);
-  a.i(w.rows as i32);
-  a.i(w.cols as i32);
-  a.i(count as i32);
-  let k = e.mt[0].fp8_rows;
-  e.spawn_args(k, &a)?;
+  let mut first = 0i64;
+  while first < count {
+    let m = lo(4i64, count - first);
+    let mut a = Args::new();
+    a.t2(out, first * w.rows * 4i64, m, w.rows);
+    a.t1(w.codes, 0i64, w.rows * w.cols / 4i64);
+    a.t1(w.scales, 0i64, ceil_div(w.rows, 128i64) * ceil_div(w.cols, 128i64));
+    a.t1(x, first * w.cols * 4i64, m * w.cols);
+    a.i(w.rows as i32);
+    a.i(w.cols as i32);
+    a.i(m as i32);
+    let k = e.mt[0].fp8_rows;
+    e.spawn_args(k, &a)?;
+    first = first + 4i64;
+  }
   return Result<i32, Vec<u8>>::Ok(out);
 }
 
@@ -530,7 +553,10 @@ fn tp_sum_rows(e : &mut Engine, x : i32, count : i64) -> Result<i32, Vec<u8>> {
 
 // _index_rows: a full indexer's part of the rows attention: every token's key row, a token within
 // index_topk selects every cached token (_many_short's rows, copied for all of them at once); past it,
-// its queries rotated and head weights scaled over the rows, then its scores and top-k a token at a time.
+// its queries rotated and head weights scaled over the rows, then its scores and top-k once for all those
+// tokens (index_scores_mma_hist_rows_at, topk_select_bitmap_rows_at: the decode step's index_scores and topk
+// blocks on each token's inputs, so the same scores and selections). Past 65536 tokens the bitmaps stop the
+// kernel, as the decode step's topk does.
 fn index_rows(e : &mut Engine, l : i32, start : i64, count : i64, iq : i32, ik : i32, head_weights : i32) -> Result<i32, Vec<u8>> {
   let la = e.layers[l];
   let steps_at = MANY * e.hidden * 4i64;
@@ -589,30 +615,39 @@ fn index_rows(e : &mut Engine, l : i32, start : i64, count : i64, iq : i32, ik :
   s.i((count * heads) as i32);
   let scale_k = e.k.scale;
   e.hand_args(scale_k, grid_of(count * heads), 256, &s)?;
-  for i in short..count {
-    let step_at = steps_at + (i * block + e.rot) * 4i64;
-    let mut c = Args::new();
-    c.t1(e.scores, 0i64, e.cap);
-    c.t1(e.score_bins, 0i64, 4096i64);
-    c.t2(q, i * heads * dim * 4i64, heads, dim);
-    c.t2(la.index_keys, 0i64, e.cap, dim);
-    c.t1(weights, i * heads * 4i64, heads);
-    c.t1(mi, step_at, 4i64);
-    c.i(e.cap as i32);
-    c.i(heads as i32);
-    c.i(dim as i32);
-    c.f(as_bits_f32((dim as f64).powf(-0.5f64)));
-    let scores_k = e.k.index_scores;
-    e.spawn_args(scores_k, &c)?;
-    let mut t = Args::new();
-    t.t1(selected, i * width * 4i64, e.index_topk);
-    t.t1(e.scores, 0i64, e.cap);
-    t.t1(e.score_bins, 0i64, 4096i64);
-    t.t1(mi, step_at, 4i64);
-    t.i(e.index_topk as i32);
-    let topk_k = e.k.topk;
-    e.spawn_args(topk_k, &t)?;
-  }
+  let n = count - short;
+  let stride = ceil_div(e.cap, 128i64) * 128i64;
+  let scores = many_index_scores(e, stride)?;
+  let bins = e.bufs.find(&lit("_many_score_bins" as *const u8, 16));
+  let at = steps_at + short * block * 4i64;
+  let half = e.rot / 2i64;
+  let mut c = Args::new();
+  c.t1(scores, short * stride * 4i64, n * stride);
+  c.t1(bins, short * 4096i64 * 4i64, n * 4096i64);
+  c.t2(q, short * heads * dim * 4i64, n * heads, dim);
+  c.t2(la.index_keys, 0i64, e.cap, dim);
+  c.t1(weights, short * heads * 4i64, n * heads);
+  c.t2(mi, at, n, block);
+  c.i((2i64 * half) as i32);
+  c.i(n as i32);
+  c.i(e.cap as i32);
+  c.i(heads as i32);
+  c.i(dim as i32);
+  c.f(as_bits_f32((dim as f64).powf(-0.5f64)));
+  let scores_k = e.mt[0].index_scores_rows;
+  e.spawn_args(scores_k, &c)?;
+  let mut t = Args::new();
+  t.t1(selected, short * width * 4i64, n * width);
+  t.t1(scores, short * stride * 4i64, n * stride);
+  t.t2(bins, short * 4096i64 * 4i64, n, 4096i64);
+  t.t2(mi, at, n, block);
+  t.i((2i64 * half) as i32);
+  t.i(n as i32);
+  t.i(stride as i32);
+  t.i(width as i32);
+  t.i(e.index_topk as i32);
+  let topk_k = e.mt[0].topk_rows;
+  e.spawn_args(topk_k, &t)?;
   return Result<i32, Vec<u8>>::Ok(0);
 }
 

@@ -303,35 +303,37 @@ def test_bf16_matvec4_rows_is_bf16_matvec4_a_vector(run, m):
     assert (got[m:] == -9.0).all()
 
 
-# fp8_matvec_cvt_tiles_rows and fp8_moe_cvt_gate_up_rows (#63, item 8: the MTP verify step's projections and dense
-# MLPs over its tokens, one launch each): token t's outputs are the decode kernel's on x[t], bit for bit (the `_ref`
-# builds, which give the sm_90 builds' bits). (264, 1008) crosses a 128-row scale block and ends in a partial tile;
-# NaN codes make a row NaN in both.
-@pytest.mark.parametrize('rows,cols,count', [(8, 144, 1), (264, 1008, 3), (136, 6144, 4), (16, 576, 8)])
-def test_fp8_matvec_cvt_tiles_rows_is_cvt_tiles_a_token(run, rows, cols, count):
-    weight, scales, _, _ = fp8_matvec4_case(rows, cols, rows + cols + count, nan_rows=[r for r in (1, 129) if r < rows])
-    x = np.random.default_rng(count).normal(size=(count, cols)).astype(F)
+# fp8_matvec_cvt_tiles_m4 (#16, the verify step's projections, many_linear='rows'): each weight word decoded once for up
+# to four vectors, and out[t] the decode kernel's on x[t], bit for bit (the `_ref` builds). (264, 1008) crosses a
+# 128-row scale block and ends in a partial tile; 270 rows end in a partial block (and an odd last row); NaN codes make
+# a row NaN in both. Rows of out past m are not written.
+@pytest.mark.parametrize('rows,cols,m', [(8, 144, 1), (264, 1008, 3), (136, 6144, 4), (270, 576, 2), (16, 528, 4)])
+def test_fp8_matvec_cvt_tiles_m4_is_cvt_tiles_a_vector(run, rows, cols, m):
+    weight, scales, _, _ = fp8_matvec4_case(rows, cols, rows + cols + m, nan_rows=[r for r in (1, 129) if r < rows])
+    x = np.random.default_rng(m).normal(size=(m, cols)).astype(F)
     words, flat = weight.view(np.uint32).reshape(-1), scales.reshape(-1)
-    got = run('fp8_matvec_cvt_tiles_rows_ref', out=np.full((count + 1) * rows, 7.0, F), weight=words, scales=flat,
-              x=x.reshape(-1), rows=rows, cols=cols, count=count)['out']
-    for t in range(count):
+    got = run('fp8_matvec_cvt_tiles_m4_ref', out=np.full((m + 1, rows), 7.0, F), weight=words, scales=flat,
+              x=x.reshape(-1), rows=rows, cols=cols, m=m)['out']
+    for t in range(m):
         want = run('fp8_matvec_cvt_tiles_ref', out=np.zeros(rows, F), weight=words, scales=flat, x=x[t].copy(),
                    rows=rows, cols=cols)['out']
-        bits_equal(got[t * rows:(t + 1) * rows], want)
-    assert (got[count * rows:] == 7.0).all()
+        bits_equal(got[t], want)
+    assert (got[m] == 7.0).all()
 
 
-def test_fp8_matvec_cvt_tiles_rows_shapes(run):
-    # rows % 8 != 0 writes nothing (the caller runs such a Linear a token at a time); cols % 16 != 0 writes zeros, as
-    # fp8_matvec_cvt_tiles does.
-    got = run('fp8_matvec_cvt_tiles_rows_ref', out=np.full(2 * 12, 7.0, F), weight=np.ones(12 * 144 // 4, np.uint32),
-              scales=np.ones(2, F), x=np.ones(2 * 144, F), rows=12, cols=144, count=2)['out']
-    assert (got == 7.0).all()
-    got = run('fp8_matvec_cvt_tiles_rows_ref', out=np.full(2 * 8, 7.0, F), weight=np.ones(8 * 40 // 4, np.uint32),
-              scales=np.ones(1, F), x=np.ones(2 * 40, F), rows=8, cols=40, count=2)['out']
-    assert (got == 0.0).all()
+def test_fp8_matvec_cvt_tiles_m4_shapes(run):
+    # cols % 16 != 0 writes zeros, as fp8_matvec_cvt_tiles does; m outside 1..4 writes nothing.
+    got = run('fp8_matvec_cvt_tiles_m4_ref', out=np.full((3, 8), 7.0, F), weight=np.ones(8 * 40 // 4, np.uint32),
+              scales=np.ones(1, F), x=np.ones(2 * 40, F), rows=8, cols=40, m=2)['out']
+    assert (got[:2] == 0.0).all() and (got[2] == 7.0).all()
+    for m in (0, 5):
+        got = run('fp8_matvec_cvt_tiles_m4_ref', out=np.full((5, 8), 7.0, F), weight=np.ones(8 * 144 // 4, np.uint32),
+                  scales=np.ones(2, F), x=np.ones(5 * 144, F), rows=8, cols=144, m=m)['out']
+        assert (got == 7.0).all()
 
 
+# fp8_moe_cvt_gate_up_rows (#63, item 8: the MTP verify step's dense MLPs over its tokens, one launch): token t's
+# outputs are the decode kernel's on x[t], bit for bit (the `_ref` builds, which give the sm_90 builds' bits).
 @pytest.mark.parametrize('inter,cols,count', [(4, 144, 1), (132, 1008, 3), (256, 6144, 4), (8, 576, 8)])
 def test_fp8_moe_cvt_gate_up_rows_is_one_expert_a_token(run, inter, cols, count):
     gate, gate_scales, _, _ = fp8_matvec4_case(inter, cols, inter + cols)
@@ -402,3 +404,33 @@ def test_token_next_is_decode_nexts_choice_in_a_slot(run):
     assert pick([0.5], [11], slot=3) == 11
     for values in ([1.0, np.nan], [np.nan, 1.0], [np.inf, 1.0], [-np.inf, -np.inf]):
         assert pick(values, [1, 2]) == -1, values
+
+
+# topk_select_bitmap_rows_at (#16, the MTP verify step's indexer under many_attention='rows'): block blk is
+# topk_select_bitmap_at on the launch's token blk, with that token's scores, bins and step (its tokens in
+# at[blk][step_at + 1]); the caller's views start at the launch's first token. Each row's selection is that kernel's:
+# the stable top-k set in position order, nothing for tokens <= k, and the row's bins left zero.
+@pytest.mark.parametrize('row0,rows', [(0, 1), (1, 3), (0, 8), (5, 2)])
+def test_topk_select_bitmap_rows_at_is_topk_select_bitmap_at_a_row(run, row0, rows):
+    from gpu.test_spawn_vx_host import bitmap_scores, score_bins, stable_set
+    k, width, step_at, block = 2048, 2048, 6, 12
+    # bin2048's threshold bin holds 2048 keys (listed), bin2049's one more (the scores read again); 2048 tokens is k.
+    cases = [(3001, 'normal'), (6000, 'bin2048'), (2048, 'ints'), (6000, 'bin2049'), (5000, 'tail'), (2049, 'ints'),
+             (4096, 'nan'), (7000, 'recent')][row0:row0 + rows]
+    stride = 7040  # 7000 rounded up to 128 (index_scores_mma_hist_rows_at's row stride)
+    scores = np.full((rows, stride), np.inf, F)  # past a row's tokens: never selected
+    hist = np.zeros((rows, 4096), np.uint32)
+    at = np.full((rows, block), -9, np.int32)
+    for r, (tokens, kind) in enumerate(cases):
+        s = bitmap_scores(tokens, kind, np.random.default_rng(tokens * 7 + row0 + r))
+        scores[r, :tokens] = s
+        at[r, step_at:step_at + 4] = [tokens - 1, tokens, min(k, tokens), 1]
+        hist[r] = score_bins(s) if tokens > k else np.arange(4096, dtype=np.uint32)
+    got = run('topk_select_bitmap_rows_at', out_ids=np.full(rows * width, -7, np.int32),
+              scores=scores.view(np.int32).ravel(), hist=hist, at=at, step_at=step_at, rows=rows, stride=stride,
+              width=width, k=k)
+    out = np.asarray(got['out_ids']).reshape(rows, width)
+    for r, (tokens, _) in enumerate(cases):
+        want = stable_set(scores[r, :tokens], k) if tokens > k else np.full(width, -7, np.int32)
+        np.testing.assert_array_equal(out[r], want)
+    np.testing.assert_array_equal(got['hist'], 0)

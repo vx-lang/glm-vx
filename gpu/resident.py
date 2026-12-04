@@ -171,7 +171,7 @@ TOPK_SORT_TOKENS = 2048  # gpu/spawn/topk_sort.vx sorts contexts up to this many
 # 16384 and mlp.down's 12288; at 6144 and below, fp8_matvec_fma_tiles).
 FMA_LONG_ROWS = 12288
 MANY_TOKENS = 8  # forward_many's limit (#16; #63 item 8: SGLang's GLM-5.3 MTP verifies 6 tokens a round)
-ROWS_KERNEL = 4  # fp8_matvec4_rows and bf16_matvec4_rows take up to four vectors: more go in slabs of four
+ROWS_KERNEL = 4  # fp8_matvec4_rows, fp8_matvec_cvt_tiles_m4 and bf16_matvec4_rows take up to four vectors: more go in slabs of four
 PREFILL_TOKENS = 2048  # prefill_chunk's limit a call (#63, item 5b)
 TOPK_CHUNK = 2048  # past it, topk_chunks sorts chunks of this many, topk_merge merges them (#32)
 _MAX_GRID = 65535
@@ -318,8 +318,9 @@ class ResidentGLM:
         self.many_attention = many_attention
         # many_linear: forward_many's Linears in one launch for all the rows ('rows') or a token at a time with forward()'s
         # kernels ('tokens': _linear a row, and a dense MLP's _mlp a row with its one gate-and-up launch). 'rows' under
-        # fp8_kernels='cvt': fp8_matvec_cvt_tiles_rows (fp8_matvec_cvt_tiles' blocks on every token's x) and a dense
-        # MLP's fp8_moe_cvt_gate_up_rows, the weight read from L2 after the first token's blocks; under other FP8 kernels
+        # fp8_kernels='cvt': fp8_matvec_cvt_tiles_m4 (fp8_matvec_cvt_tiles for up to four tokens, each weight word decoded
+        # once for all of them) and a dense MLP's fp8_moe_cvt_gate_up_rows (fp8_moe_cvt_gate_up's blocks on every token's
+        # x, the weight read from L2 after the first token's blocks); under other FP8 kernels
         # fp8_matvec4_rows (fp8_matvec4's bits a row, each weight read once for up to four rows); BF16 Linears
         # bf16_matvec4_rows (bf16_matvec4's bits a row). Both give forward()'s bits, except 'rows' under
         # fp8_kernels='fma' or 'cublaslt', whose forward() kernels have no rows form (fp8_matvec4_rows sums otherwise).
@@ -2329,8 +2330,9 @@ class ResidentGLM:
         forward() gives one token at a time. MTP verification (glm_vx/speculative.py, #16).
 
         The projections run once for all the tokens (many_linear='rows'): with fp8_kernels='cvt', FP8 Linears through
-        fp8_matvec_cvt_tiles_rows and a dense MLP's gate and up through fp8_moe_cvt_gate_up_rows (forward()'s kernels'
-        blocks on every token's x, one launch); with fp8_kernels='x4', fp8_matvec4_rows, which reads each weight once
+        fp8_matvec_cvt_tiles_m4 (each weight word decoded once for up to four tokens) and a dense MLP's gate and up
+        through fp8_moe_cvt_gate_up_rows (forward()'s kernel's blocks on every token's x, one launch), each with
+        forward()'s bits; with fp8_kernels='x4', fp8_matvec4_rows, which reads each weight once
         for up to four vectors; BF16 Linears through bf16_matvec4_rows; other formats run their kernel per token.
         many_linear='tokens' runs forward()'s kernel a token at a time. Everything else runs per token, in order, so each token's attention
         and indexer see the cache rows of the tokens before it, and each token keeps its own
@@ -2532,14 +2534,17 @@ class ResidentGLM:
             return out
         fmt = self._format(prefix)
         rows, cols = out.shape[1], x.shape[1]
-        if fmt == 'fp8' and self.fp8_kernels == 'cvt' and cols % 16 == 0 and rows % 8 == 0:
-            # forward()'s fp8_matvec_cvt_tiles blocks on every row's x in one launch: its bits a row (#63, item 8)
+        if fmt == 'fp8' and self.fp8_kernels == 'cvt' and cols % 16 == 0:
+            # forward()'s fp8_matvec_cvt_tiles for up to four rows at once, each weight word decoded once for all of them:
+            # its bits a row (#16).
             codes, scales, shape = self._fp8_weight(prefix)
             if tuple(shape) != (rows, cols):
                 raise ValueError(f'{prefix}: FP8 weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
-            self._spawn('fp8_matvec_cvt_tiles_rows' + self._cvt_suffix, out=out.view((count * rows,)),
-                        weight=codes.view((rows * cols // 4,), 'uint32'), scales=scales.view((int(np.prod(scales.shape)),)),
-                        x=x.view((count * cols,)), rows=rows, cols=cols, count=count)
+            for first in range(0, count, ROWS_KERNEL):
+                m = min(ROWS_KERNEL, count - first)
+                self._spawn('fp8_matvec_cvt_tiles_m4' + self._cvt_suffix, out=out.view((m, rows), offset=first * rows * 4),
+                            weight=codes.view((rows * cols // 4,), 'uint32'), scales=scales.view((int(np.prod(scales.shape)),)),
+                            x=x.view((m * cols,), offset=first * cols * 4), rows=rows, cols=cols, m=m)
             if bias:
                 for i in range(count):
                     self._add(self._many_row(out, i), self._many_row(out, i), self._weight(prefix + '.bias'), rows)
@@ -2720,7 +2725,10 @@ class ResidentGLM:
         """A full indexer's part of _attention_rows: every token's key row (index_key_rows_at, and the FP8 or bf16
         copies its scores kernel reads); a token within index_topk selects every cached token in position order (#43),
         copied for all of them at once; past it, its queries rotated and head weights scaled over the rows, then its
-        scores and top-k (_index_scores, _select) a token at a time."""
+        scores and top-k. Where a token's own would be index_scores_mma_hist_at and topk_select_bitmap_at (the serve
+        options), each runs once for all those tokens (index_scores_mma_hist_rows_at, topk_select_bitmap_rows_at: the
+        same blocks on each token's inputs, so the same scores, bins and selections); else a token at a time
+        (_index_scores, _select)."""
         iq, ik, head_weights_raw = index
         keys = self.index_keys[layer]
         self._spawn('index_key_rows_at', keys=keys.view((keys.shape[0], self.index_dim)), ik=ik,
@@ -2754,6 +2762,25 @@ class ResidentGLM:
         self._launch('scale', self._grid(count * heads), _ELEMENTWISE_BLOCK,
                      [weights.view((count * heads,)), head_weights_raw.view((count * heads,)),
                       F(_f32(heads ** -0.5, 'scale')), I(count * heads)])
+        if self._index_rows_once(start + count):
+            n, half, block = count - short, self.rot // 2, self._many_block
+            cap = self.index_keys[layer].shape[0]
+            stride = -(-cap // 128) * 128  # index_scores_mma_hist_rows_at's rows: its blocks' 128 keys each
+            scores, bins = self._many_index_scores(stride)
+            at = self._many_inputs.view((n, block), 'int32', offset=MANY_TOKENS * self.hidden * 4 + short * block * 4)
+            width = selected.shape[1]
+            self._spawn('index_mma/index_scores_mma_hist_rows_at', out=scores.view((n * stride,), offset=short * stride * 4),
+                        hist=bins.view((n * 4096,), 'uint32', offset=short * 4096 * 4),
+                        q=q.view((n * heads, dim), offset=short * heads * dim * 4), keys=self.index_keys[layer],
+                        weights=weights.view((n * heads,), offset=short * heads * 4), at=at, step_at=2 * half, rows=n,
+                        max_tokens=cap, heads=heads, dim=dim, scale=_f32(dim ** -0.5, 'scale'))
+            self._spawn('topk_select_bitmap_rows_at', out_ids=selected.view((n * width,), 'int32', offset=short * width * 4),
+                        scores=scores.view((n * stride,), 'int32', offset=short * stride * 4),
+                        hist=bins.view((n, 4096), 'uint32', offset=short * 4096 * 4), at=at, step_at=2 * half, rows=n,
+                        stride=stride, width=width, k=self.index_topk)
+            for i in range(short, count):
+                counts[i] = min(self.index_topk, start + i + 1)
+            return
         state = (self.step, self.selected)
         try:
             for i in range(short, count):
@@ -2764,6 +2791,23 @@ class ResidentGLM:
                 counts[i] = self.selected_count
         finally:
             self.step, self.selected = state
+
+    def _index_rows_once(self, tokens):
+        """Whether _index_rows runs the scores and the top-k once for all its tokens past index_topk: where each token's
+        own would be index_scores_mma_hist_at and topk_select_bitmap_at (_index_scores, _select), the last of them
+        with `tokens` keys."""
+        return (self.graph and not self.index_fp8 and not self.index_bf16 and self.index_kernel == 'mma'
+                and self.index_heads == 32 and self.index_dim == 128 and self.score_bins is not None
+                and self.long_topk == 'ilp_hist' and self.device_topk and self.topk_bitmap is True
+                and not self._multi_block_topk(tokens))
+
+    def _many_index_scores(self, stride):
+        """_index_rows' scores, [MANY_TOKENS, stride], and bins, [MANY_TOKENS, 4096] zeros (topk_select_bitmap_rows_at
+        leaves a row's bins zero after use, as topk_select_bitmap_at leaves score_bins)."""
+        if getattr(self, '_many_scores', None) is None:
+            self._many_scores = self._tensor((MANY_TOKENS, stride))
+            self._many_score_bins = self._tensor((MANY_TOKENS, 4096), 'uint32', np.zeros((MANY_TOKENS, 4096), np.uint32))
+        return self._many_scores, self._many_score_bins
 
     def _feed_forward_many(self, layer, x, count):
         """_feed_forward for forward_many's tokens, one row a token: the dense MLP and the shared

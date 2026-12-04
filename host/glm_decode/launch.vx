@@ -813,13 +813,18 @@ struct Mtp {
   // Kernels: gpu/spawn's, then hand-written.
   rows_inputs : i32,
   token_next : i32,
-  // fp8_matvec_cvt_tiles_rows, fp8_moe_cvt_gate_up_rows (the decode kernels' blocks on every token's x) and
-  // bf16_matvec4_rows (bf16_matvec4's bits a token, the weight read once for up to four).
+  // fp8_matvec_cvt_tiles_m4 (fp8_matvec_cvt_tiles' bits a token, each weight word decoded once for up to four),
+  // fp8_moe_cvt_gate_up_rows (the decode kernel's blocks on every token's x) and bf16_matvec4_rows
+  // (bf16_matvec4's bits a token, the weight read once for up to four).
   fp8_rows : i32,
   gate_up_rows : i32,
   bf16_rows : i32,
   kv_cache_rows : i32,
   index_key_rows : i32,
+  // index_scores_mma_hist_rows_at and topk_select_bitmap_rows_at: a full indexer's scores and top-k once for the
+  // verify step's tokens past index_topk (the decode kernels' blocks on each token's inputs).
+  index_scores_rows : i32,
+  topk_rows : i32,
   iq_rows : i32,
   cols_cvt_rows : i32,
   heads_cvt_rows : i32,
@@ -843,7 +848,7 @@ struct Mtp {
   moe_rows : bool,
   // many_linear='tokens': a verify step's Linears and dense MLPs a token at a time with the decode step's kernels
   // (fp8_matvec_cvt_tiles, bf16_matvec4, fp8_moe_cvt_gate_up); else 'rows', one launch for all the tokens
-  // (fp8_matvec_cvt_tiles_rows, fp8_moe_cvt_gate_up_rows, bf16_matvec4_rows). Both give the decode step's bits.
+  // (fp8_matvec_cvt_tiles_m4, fp8_moe_cvt_gate_up_rows, bf16_matvec4_rows). Both give the decode step's bits.
   linear_tokens : bool,
   // Live timing (glm_decode --mtp): events (indices into the engine's events, -1 none) recorded after a step's
   // drafts and after its verify step's launches, before the host reads its tokens.
