@@ -311,13 +311,15 @@ def assert_same_rows(want, got):
 
 
 def test_rows_attention_is_the_token_paths_bits():
-    # Against many_attention='tokens' (forward_many's projections, fp8_matvec4_rows, are not forward()'s cvt kernels:
-    # forward() is close, not equal), bit for bit: logits, the next token's and every cache byte.
+    # Against many_attention='tokens' and forward() a token at a time, bit for bit: logits, the next token's and every
+    # cache byte. The projections are many_linear='rows' (fp8_matvec_cvt_tiles_rows: forward()'s fp8_matvec_cvt_tiles
+    # blocks on every token's x in one launch) and the experts a token at a time.
     model = tc_model()
     one, want, got = rows_run(model, None), rows_run(model, 'tokens'), rows_run(model, 'rows')
     assert_same_rows(want, got)
-    np.testing.assert_allclose(got[0], one[0], rtol=0, atol=1e-4 * np.abs(one[0]).max())
+    assert_same_rows(one, got)
     launches = got[3]
+    assert launches.get('fp8_matvec_cvt_tiles_rows_ref', 0) > 0 and 'fp8_matvec4_rows' not in launches
     # One launch a layer for each kernel, whatever the count. forward_many's layers run three times: the first count 4
     # and the first count 3 eagerly, the second count 3 under capture (then replayed: no launches counted).
     layers = model.n_layers
@@ -340,6 +342,21 @@ def test_token_linears_give_forwards_bits():
     assert 'fp8_matvec4_rows' not in got[3] and 'bf16_matvec4_rows' not in got[3]
     with pytest.raises(ValueError, match='many_linear must be'):
         ResidentGLM(model, ctx=Context(), max_tokens=32, **TC, many_linear='grouped')
+
+
+def test_cvt_rows_linears_with_folded_shared_experts_give_forwards_bits():
+    # The serve options' FP8 kernels (fp8_kernels='cvt', fold_shared: each MoE layer's shared expert inside the routed
+    # experts' launches) with many_linear='rows' and the experts a token at a time: forward_many is forward() bit for
+    # bit. The dense layers' MLP is fp8_moe_cvt_gate_up_rows (forward()'s fp8_moe_cvt_gate_up, one expert, on every
+    # token) and fp8_matvec_cvt_tiles_rows for down.
+    from gpu.test_resident import fp8_bf16_router_model
+    model = fp8_bf16_router_model(37, hidden_size=128, moe_intermediate_size=128)
+    results = run(model, TOKENS[6:10], device_experts=True, fuse_router=True, fold_shared=True, fp8_kernels='cvt')
+    assert_same(results)
+    launches = results[1][3]
+    dense = sum(model.mlp_type(i) == 'dense' for i in range(model.n_layers))
+    assert launches.get('fp8_matvec_cvt_tiles_rows_ref', 0) > 0 and 'fp8_matvec4_rows' not in launches
+    assert launches.get('fp8_moe_cvt_gate_up_rows_ref', 0) == dense
 
 
 def test_rows_attention_under_two_ranks_pads_the_heads():

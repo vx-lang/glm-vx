@@ -1,0 +1,46 @@
+// fp8_matvec_cvt_tiles over forward_many's rows (#63, item 8: the MTP verify step), in one launch: block
+// b = t * (rows / 8) + rb is fp8_matvec_cvt_tiles' block rb on token t's x (x[t * cols ..]), so out[t * rows + r] is
+// what fp8_matvec_cvt_tiles writes to out[r] for that x, bit for bit. Each warp's two rows are device.vx's
+// fp8t_tiles_rows_ab_at!, which sums a row as fp8t_tiles_pair_rows! does (the same fp8t_pair_tile! and
+// fp8t_pair_group! calls; the second row's scales are its own 128-row block's, which is the first's). The weight is
+// the same for every token: a projection's fits in L2, so after the first token's blocks it is read from there.
+// rows % 8 == 0 (a block's eight rows are one token's) and count >= 1, or it writes nothing; other widths
+// (cols % 16 != 0) write zeros, as fp8_matvec_cvt_tiles does. The sm_90 build decodes two codes an instruction with
+// Hopper's e4m3x2 -> f16x2 conversion; `_ref` decodes with integers and runs anywhere, the host included, with the
+// same bits.
+// spawn-include: device.vx
+// spawn-variant: - fp8_cvt_sm90.vx machine-sm90.vx
+// spawn-variant: _ref fp8_cvt_ref.vx
+// spawn-maxnreg: 96 (fp8_matvec_cvt_tiles')
+
+pub extern fn glm_vx_spawn_fp8_matvec_cvt_tiles_rows(out: &mut Tensor<f32, [?], Memory::HBM>, weight: &Tensor<u32, [?], Memory::HBM>,
+                                                     scales: &Tensor<f32, [?], Memory::HBM>, x: &Tensor<f32, [?], Memory::HBM>,
+                                                     rows: i32, cols: i32, count: i32) -> void {
+  spawn on(Topology::Device) {
+    for b in 0..count * (rows / 8) across blocks {
+      let mut a = unsafe { Tensor<f32, [8, 32], Memory::SMEM>::uninit() };
+      for w in 0..4 across subgroups {
+        for lane in 0..32 across lanes {
+          let ok: bool = rows % 8 == 0 && rows > 0;
+          let per: i32 = if rows >= 8 { rows / 8 } else { 1 };
+          let t: i64 = (b / per) as i64;
+          let row: i64 = ((b % per) * 8 + w * 2) as i64;
+          let mut sum: f32 = 0.0;
+          let mut sum2: f32 = 0.0;
+          // t * cols written with its factor 16 (cols % 16 == 0 wherever it is read): LLVM sees each token's x 64-byte
+          // aligned, so a lane's four x values of a word are one 16-byte load, as fp8_matvec_cvt_tiles' are.
+          let xo: i64 = t * (((cols as i64) / 16) * 16);
+          fp8t_tiles_rows_ab_at!(sum, sum2, weight, scales, x, row, row + 1, ok, cols, lane, xo);
+          a[w * 2][lane] = sum;
+          a[w * 2 + 1][lane] = sum2;
+        }
+        let total: f32 = lanes::sum(&a[w * 2], 32);
+        let total2: f32 = lanes::sum(&a[w * 2 + 1], 32);
+        // rows % 8 == 0: block b's eight outputs are token b / (rows / 8)'s, at b * 8 .. of out
+        if rows % 8 == 0 && cols >= 0 { out[b * 8 + w * 2] = total; }
+        if rows % 8 == 0 && cols >= 0 { out[b * 8 + w * 2 + 1] = total2; }
+      }
+    }
+  }
+  return;
+}

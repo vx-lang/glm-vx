@@ -27,12 +27,12 @@
 //                                          token) and rounds-mtp.txt (each step's position, drafts, accepted
 //                                          drafts, device ms, and of them the drafts' and the verify step's
 //                                          launches' ms); --mtp-moe rows runs the verify step's routed
-//                                          experts a token at a time (many_moe='rows'), and with
-//                                          --mtp-linear tokens (the default: its Linears a token at a time
-//                                          with the decode step's kernels) its tokens are plain greedy
-//                                          decoding's bit for bit; --mtp-linear rows reads each weight once
-//                                          for up to four tokens (fp8_matvec4_rows, bf16_matvec4_rows: not
-//                                          the decode step's sums); a dry run is the prompt and R steps
+//                                          experts a token at a time (many_moe='rows'), and then its tokens
+//                                          are plain greedy decoding's bit for bit; --mtp-linear tokens (the
+//                                          default) runs its Linears a token at a time with the decode step's
+//                                          kernels, --mtp-linear rows each Linear in one launch for all the
+//                                          tokens (fp8_matvec_cvt_tiles_rows, fp8_moe_cvt_gate_up_rows,
+//                                          bf16_matvec4_rows: the same bits); a dry run is the prompt and R steps
 //                                          (default 3), or with --generate N steps until N tokens, each
 //                                          accepting A drafts (default all), as record_launches --mtp
 //       --time W,N                         after those steps, W untimed and N timed replays of the

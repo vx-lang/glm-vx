@@ -358,6 +358,15 @@ CASES['fp8_matvec_cols_cvt'] = CASES['fp8_matvec_cols_cvt_ref'] = lambda r: dict
 # input rows side by side, and the drafts chosen on the device (rows_inputs, token_next).
 CASES['bf16_matvec4_rows'] = lambda r: dict(out=np.zeros((4, 96), 'f4'), weight=bf16(r, 96 * 6144).view('u4'),
                                             x=normal(r, 4 * 6144), rows=96, cols=6144, m=3)
+# The verify step's projections and dense MLP over its tokens in one launch (fp8_matvec_cvt_tiles' and
+# fp8_moe_cvt_gate_up's blocks on every token's x).
+CASES['fp8_matvec_cvt_tiles_rows'] = CASES['fp8_matvec_cvt_tiles_rows_ref'] = lambda r: dict(
+    out=np.zeros(3 * 304, 'f4'), weight=fp8(r, 304 * 6160).view('u4'), scales=r.uniform(0.001, 0.1, size=3 * 49).astype('f4'),
+    x=normal(r, 3 * 6160), rows=304, cols=6160, count=3)
+CASES['fp8_moe_cvt_gate_up_rows'] = CASES['fp8_moe_cvt_gate_up_rows_ref'] = lambda r: dict(
+    act=np.zeros(3 * 132, 'f4'), gate=fp8(r, 132 * 1040).view('u4'), gate_scales=r.uniform(0.001, 0.1, size=2 * 9).astype('f4'),
+    up=fp8(r, 132 * 1040).view('u4'), up_scales=r.uniform(0.001, 0.1, size=2 * 9).astype('f4'), x=normal(r, 3 * 1040),
+    inter=132, cols=1040, count=3)
 CASES['concat_rows'] = lambda r: dict(out=np.zeros((6, 600), 'f4'), a=normal(r, 6 * 300).reshape(6, 300),
                                       b=normal(r, 6 * 300).reshape(6, 300), rows=5, n=300)
 CASES['rows_inputs'] = lambda r: dict(emb=np.zeros((4, 333), 'f4'), steps=np.zeros((4, 72), 'f4'),

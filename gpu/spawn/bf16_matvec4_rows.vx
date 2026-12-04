@@ -2,12 +2,15 @@
 // vocabulary rows for every verified token): out[v][r] ([4, rows]) is what bf16_matvec4 writes to out[r] for the
 // vector x[v * cols ..], bit for bit, and the weight is read once for all of them: each word is decoded once, then
 // multiplied into the m sums, each in bf16_matvec4's order (lane l: columns tile * 256 + 8l .. + 7, tile by tile,
-// then lanes::sum's tree). One warp of 32 lanes a row, four rows a block. weight is the raw bfloat16 bits viewed as
-// u32 (cols % 8 == 0). m outside 1..4 writes nothing.
+// a product then a sum for each column, then lanes::sum's tree). One warp of 32 lanes a row, four rows a block.
+// weight is the raw bfloat16 bits viewed as u32 (cols % 8 == 0). m outside 1..4 writes nothing.
+// Each m has its own loop (bf16_rows_loop! with m a literal), so the loop body has no branch, and vector v's x is read
+// from v * ((cols / 8) * 8), which LLVM can see is a multiple of eight floats: a lane's eight x values of a vector
+// can be two 16-byte loads, as bf16_matvec4's are.
 // spawn-include: device.vx
 
-macro_rules! bf16_rows_terms {
-    ($w:expr, $x:ident, $col:expr, $cols:expr, $m:expr, $s0:ident, $s1:ident, $s2:ident, $s3:ident) => {
+macro_rules! bf16_rows_word {
+    ($w:expr, $x:ident, $col:expr, $c:expr, $m:expr, $s0:ident, $s1:ident, $s2:ident, $s3:ident) => {
         unsafe {
           let dv_w: i32 = $w;
           let dv_col: i64 = $col;
@@ -15,9 +18,30 @@ macro_rules! bf16_rows_terms {
           let dv_hi: f32 = bf16_decode!(dv_w >> 16);
           $s0 = $s0 + dv_lo * $x[dv_col];
           $s0 = $s0 + dv_hi * $x[dv_col + 1];
-          if $m > 1 { $s1 = $s1 + dv_lo * $x[$cols + dv_col]; $s1 = $s1 + dv_hi * $x[$cols + dv_col + 1]; }
-          if $m > 2 { $s2 = $s2 + dv_lo * $x[2 * $cols + dv_col]; $s2 = $s2 + dv_hi * $x[2 * $cols + dv_col + 1]; }
-          if $m > 3 { $s3 = $s3 + dv_lo * $x[3 * $cols + dv_col]; $s3 = $s3 + dv_hi * $x[3 * $cols + dv_col + 1]; }
+          if $m > 1 { $s1 = $s1 + dv_lo * $x[$c + dv_col]; $s1 = $s1 + dv_hi * $x[$c + dv_col + 1]; }
+          if $m > 2 { $s2 = $s2 + dv_lo * $x[2 * $c + dv_col]; $s2 = $s2 + dv_hi * $x[2 * $c + dv_col + 1]; }
+          if $m > 3 { $s3 = $s3 + dv_lo * $x[3 * $c + dv_col]; $s3 = $s3 + dv_hi * $x[3 * $c + dv_col + 1]; }
+        }
+    };
+}
+
+// A lane's sums of the row at $row_words for $m (a literal, 1 to 4) vectors, $c floats apart (a multiple of 8).
+macro_rules! bf16_rows_loop {
+    ($weight:ident, $x:ident, $row_words:expr, $words:expr, $c:expr, $lane:expr, $m:expr, $s0:ident, $s1:ident, $s2:ident, $s3:ident) => {
+        unsafe {
+          let mut dv_at: i64 = ($lane as i64) * 4;
+          while dv_at < $words {
+            let dv_w0: i32 = $weight[$row_words + dv_at] as i32;
+            let dv_w1: i32 = $weight[$row_words + dv_at + 1] as i32;
+            let dv_w2: i32 = $weight[$row_words + dv_at + 2] as i32;
+            let dv_w3: i32 = $weight[$row_words + dv_at + 3] as i32;
+            let dv_cc: i64 = dv_at * 2;
+            bf16_rows_word!(dv_w0, $x, dv_cc, $c, $m, $s0, $s1, $s2, $s3);
+            bf16_rows_word!(dv_w1, $x, dv_cc + 2, $c, $m, $s0, $s1, $s2, $s3);
+            bf16_rows_word!(dv_w2, $x, dv_cc + 4, $c, $m, $s0, $s1, $s2, $s3);
+            bf16_rows_word!(dv_w3, $x, dv_cc + 6, $c, $m, $s0, $s1, $s2, $s3);
+            dv_at = dv_at + 128;
+          }
         }
     };
 }
@@ -39,21 +63,19 @@ pub extern fn glm_vx_spawn_bf16_matvec4_rows(out: &mut Tensor<f32, [?, ?], Memor
           let mut s3: f32 = 0.0;
           if row < (rows as i64) && cols % 8 == 0 && m >= 1 && m <= 4 {
             let words: i64 = (cols as i64) / 2;
-            let c: i64 = cols as i64;
+            // cols written with its factor 8, so that LLVM sees each vector's x start 32-byte aligned (Vx #2362's
+            // trick for the row below).
+            let c: i64 = ((cols as i64) / 8) * 8;
             // row * words, written with its factor 4 so that LLVM sees a 16-byte-aligned row (Vx #2362).
             let row_words: i64 = row * ((cols as i64) / 8) * 4;
-            let mut at: i64 = (lane as i64) * 4;
-            while at < words {
-              let w0: i32 = weight[row_words + at] as i32;
-              let w1: i32 = weight[row_words + at + 1] as i32;
-              let w2: i32 = weight[row_words + at + 2] as i32;
-              let w3: i32 = weight[row_words + at + 3] as i32;
-              let col: i64 = at * 2;
-              bf16_rows_terms!(w0, x, col, c, m, s0, s1, s2, s3);
-              bf16_rows_terms!(w1, x, col + 2, c, m, s0, s1, s2, s3);
-              bf16_rows_terms!(w2, x, col + 4, c, m, s0, s1, s2, s3);
-              bf16_rows_terms!(w3, x, col + 6, c, m, s0, s1, s2, s3);
-              at = at + 128;
+            if m == 4 {
+              bf16_rows_loop!(weight, x, row_words, words, c, lane, 4, s0, s1, s2, s3);
+            } else if m == 3 {
+              bf16_rows_loop!(weight, x, row_words, words, c, lane, 3, s0, s1, s2, s3);
+            } else if m == 2 {
+              bf16_rows_loop!(weight, x, row_words, words, c, lane, 2, s0, s1, s2, s3);
+            } else {
+              bf16_rows_loop!(weight, x, row_words, words, c, lane, 1, s0, s1, s2, s3);
             }
           }
           a0[w][lane] = s0;

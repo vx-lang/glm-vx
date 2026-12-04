@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from gpu import fp8_quant
-from gpu.test_spawn_vx_host import F, bits_equal, run  # noqa: F401  (run: the module's fixture)
+from gpu.test_spawn_vx_host import F, bits_equal, fp8_matvec4_case, run  # noqa: F401  (run: the module's fixture)
 
 
 @pytest.mark.parametrize('rows,cols,gather', [(5, 384, False), (7, 6144, True), (1, 128, True), (40, 4224, False)])
@@ -289,7 +289,7 @@ def test_moe_group_kernels_are_a_stable_sort_by_expert(run, tokens, kk, experts)
     np.testing.assert_array_equal(fin['slots'].reshape(tokens, kk), slot_of.reshape(tokens, kk)[np.arange(tokens)[:, None], by_id])
 
 
-@pytest.mark.parametrize('m', [1, 3, 4])
+@pytest.mark.parametrize('m', [1, 2, 3, 4])  # each m its own loop
 def test_bf16_matvec4_rows_is_bf16_matvec4_a_vector(run, m):
     rng = np.random.default_rng(m)
     rows, cols = 37, 264
@@ -301,6 +301,52 @@ def test_bf16_matvec4_rows_is_bf16_matvec4_a_vector(run, m):
         one = run('bf16_matvec4', out=np.zeros(rows, F), weight=gate, x=x[v].copy(), rows=rows, cols=cols)['out']
         bits_equal(got[v], one)
     assert (got[m:] == -9.0).all()
+
+
+# fp8_matvec_cvt_tiles_rows and fp8_moe_cvt_gate_up_rows (#63, item 8: the MTP verify step's projections and dense
+# MLPs over its tokens, one launch each): token t's outputs are the decode kernel's on x[t], bit for bit (the `_ref`
+# builds, which give the sm_90 builds' bits). (264, 1008) crosses a 128-row scale block and ends in a partial tile;
+# NaN codes make a row NaN in both.
+@pytest.mark.parametrize('rows,cols,count', [(8, 144, 1), (264, 1008, 3), (136, 6144, 4), (16, 576, 8)])
+def test_fp8_matvec_cvt_tiles_rows_is_cvt_tiles_a_token(run, rows, cols, count):
+    weight, scales, _, _ = fp8_matvec4_case(rows, cols, rows + cols + count, nan_rows=[r for r in (1, 129) if r < rows])
+    x = np.random.default_rng(count).normal(size=(count, cols)).astype(F)
+    words, flat = weight.view(np.uint32).reshape(-1), scales.reshape(-1)
+    got = run('fp8_matvec_cvt_tiles_rows_ref', out=np.full((count + 1) * rows, 7.0, F), weight=words, scales=flat,
+              x=x.reshape(-1), rows=rows, cols=cols, count=count)['out']
+    for t in range(count):
+        want = run('fp8_matvec_cvt_tiles_ref', out=np.zeros(rows, F), weight=words, scales=flat, x=x[t].copy(),
+                   rows=rows, cols=cols)['out']
+        bits_equal(got[t * rows:(t + 1) * rows], want)
+    assert (got[count * rows:] == 7.0).all()
+
+
+def test_fp8_matvec_cvt_tiles_rows_shapes(run):
+    # rows % 8 != 0 writes nothing (the caller runs such a Linear a token at a time); cols % 16 != 0 writes zeros, as
+    # fp8_matvec_cvt_tiles does.
+    got = run('fp8_matvec_cvt_tiles_rows_ref', out=np.full(2 * 12, 7.0, F), weight=np.ones(12 * 144 // 4, np.uint32),
+              scales=np.ones(2, F), x=np.ones(2 * 144, F), rows=12, cols=144, count=2)['out']
+    assert (got == 7.0).all()
+    got = run('fp8_matvec_cvt_tiles_rows_ref', out=np.full(2 * 8, 7.0, F), weight=np.ones(8 * 40 // 4, np.uint32),
+              scales=np.ones(1, F), x=np.ones(2 * 40, F), rows=8, cols=40, count=2)['out']
+    assert (got == 0.0).all()
+
+
+@pytest.mark.parametrize('inter,cols,count', [(4, 144, 1), (132, 1008, 3), (256, 6144, 4), (8, 576, 8)])
+def test_fp8_moe_cvt_gate_up_rows_is_one_expert_a_token(run, inter, cols, count):
+    gate, gate_scales, _, _ = fp8_matvec4_case(inter, cols, inter + cols)
+    up, up_scales, _, _ = fp8_matvec4_case(inter, cols, inter + cols + 1)
+    x = np.random.default_rng(count + 1).normal(size=(count, cols)).astype(F)
+    weights = dict(gate=gate.view(np.uint32).reshape(-1), gate_scales=gate_scales.reshape(-1),
+                   up=up.view(np.uint32).reshape(-1), up_scales=up_scales.reshape(-1))
+    got = run('fp8_moe_cvt_gate_up_rows_ref', act=np.full((count + 1) * inter, 7.0, F), x=x.reshape(-1), inter=inter,
+              cols=cols, count=count, **weights)['act']
+    for t in range(count):
+        # forward()'s _fma_gate_up: expert 0 of one, up_row 0, stride inter
+        want = run('fp8_moe_cvt_gate_up_ref', act=np.zeros(inter, F), x=x[t].copy(), ids=np.zeros(1, np.int32), k=1,
+                   experts=1, inter=inter, up_row=0, stride=inter, cols=cols, **weights)['act']
+        bits_equal(got[t * inter:(t + 1) * inter], want)
+    assert (got[count * inter:] == 7.0).all()
 
 
 def test_concat_rows_puts_two_matrices_side_by_side(run):

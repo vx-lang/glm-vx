@@ -13,15 +13,18 @@ The Python engine has the whole design. It was written for #16 and #63 item 8 on
   - `mtp_step` drafts one token from the token at position + 1 and the model's hidden state at position.
   - On device inputs (`rows_inputs`), a draft stays on the device (`token_next`) until the verify step reads it.
 - **The verify step**: `forward_many` runs 1 to 8 tokens as one step, one graph a token count.
-  - `many_linear='tokens'` runs the Linears a token at a time with the decode step's kernels. With
-    `many_linear='rows'`, `fp8_matvec4_rows` and `bf16_matvec4_rows` read each weight once for up to four rows, but
-    sum in `fp8_matvec4`'s order, not the decode step's `fp8_matvec_cvt_tiles`'.
+  - `many_linear='tokens'` runs the Linears a token at a time with the decode step's kernels. `many_linear='rows'`
+    runs each in one launch for all the tokens, with the same bits:
+    - `fp8_matvec_cvt_tiles_rows` and a dense MLP's `fp8_moe_cvt_gate_up_rows` run the decode kernels' blocks on every
+      token's x; after the first token's blocks the weight comes from L2;
+    - `bf16_matvec4_rows` (lm_head) reads each weight once for up to four tokens and sums each in `bf16_matvec4`'s
+      order.
   - `many_attention='rows'` launches each attention kernel once for all the tokens, with the decode kernels' bits
     (the `*_rows_at` kernels).
   - `many_moe='grouped'` runs the routed experts as prefill's grouped block-FP8 GEMMs, so an expert is read once
     for every token that picked it.
     - Its inputs are e4m3, as SGLang's are, so its values are close to forward()'s but not equal.
-    - With `many_moe='rows'` (a token at a time) and `many_linear='tokens'`, a verify step is bit for bit forward().
+    - With `many_moe='rows'` (a token at a time), a verify step is bit for bit forward().
 - **The rounds**: `gpu/speculative.py`.
   - A round drafts K tokens, verifies them with the last token, and accepts drafts up to the first disagreement,
     plus the model's own token.

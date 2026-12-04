@@ -55,7 +55,8 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
   let many_inputs = e.buf(lit("_many_inputs" as *const u8, 12), MANY * (hidden + block) * 4i64)?;
   let rows_inputs_k = kernel(e, &spawn_dir, "rows_inputs" as *const u8, 11)?;
   let token_next_k = kernel(e, &spawn_dir, "token_next" as *const u8, 10)?;
-  let fp8_rows_k = kernel(e, &spawn_dir, "fp8_matvec4_rows" as *const u8, 16)?;
+  let fp8_rows_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles_rows" as *const u8, 25)?;
+  let gate_up_rows_k = kernel(e, &spawn_dir, "fp8_moe_cvt_gate_up_rows" as *const u8, 24)?;
   let bf16_rows_k = kernel(e, &spawn_dir, "bf16_matvec4_rows" as *const u8, 17)?;
   let kv_k = kernel(e, &spawn_dir, "kv_cache_rows_at" as *const u8, 16)?;
   let key_k = kernel(e, &spawn_dir, "index_key_rows_at" as *const u8, 17)?;
@@ -72,7 +73,7 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
   let token_ids = if e.tp_ranks == 1i64 { e.buf(lit("token_ids" as *const u8, 9), MANY * 4i64)? } else { -1 };
   let m = Mtp {
     many : MANY, block : block, many_inputs : many_inputs, draft_tokens : -1,
-    rows_inputs : rows_inputs_k, token_next : token_next_k, fp8_rows : fp8_rows_k, bf16_rows : bf16_rows_k,
+    rows_inputs : rows_inputs_k, token_next : token_next_k, fp8_rows : fp8_rows_k, gate_up_rows : gate_up_rows_k, bf16_rows : bf16_rows_k,
     kv_cache_rows : kv_k, index_key_rows : key_k, iq_rows : iq_k, cols_cvt_rows : cols_k, heads_cvt_rows : heads_k,
     q_rope_rows : rope_k, mla_tc_rows : tc_k, merge_rows : merge_k, concat_rows : concat_k, rmsnorm_rows : norm_k,
     swiglu : swiglu_k, peers : Vec<i32>::new(), peer_epochs : Vec<i32>::new(), selected_count : 0i64,
@@ -225,31 +226,26 @@ fn rows_inputs(e : &mut Engine, emb : i32, emb_at : i64, steps_at : i64, rows : 
 }
 
 // _project_many for a block-FP8 Linear: out[i] = W x[i] for i < count, the decode step's
-// fp8_matvec_cvt_tiles a row (many_linear='tokens'), or fp8_matvec4_rows on slabs of up to four rows (each
-// weight read once a slab).
+// fp8_matvec_cvt_tiles a row (many_linear='tokens', or a shape the rows kernel does not take), or
+// fp8_matvec_cvt_tiles_rows: its blocks on every row's x in one launch, its bits.
 fn fp8_many(e : &mut Engine, w : Fp8, x : i32, out : i32, count : i64) -> Result<i32, Vec<u8>> {
   let tokens = e.mt[0].linear_tokens;
-  if tokens {
+  if tokens || w.cols % 16i64 != 0i64 || w.rows % 8i64 != 0i64 {
     for i in 0..count {
       e.tiles(out, i * w.rows * 4i64, &w, x, i * w.cols * 4i64)?;
     }
     return Result<i32, Vec<u8>>::Ok(out);
   }
-  let mut first = 0i64;
-  while first < count {
-    let m = lo(4i64, count - first);
-    let mut a = Args::new();
-    a.t2(out, first * w.rows * 4i64, m, w.rows);
-    a.t1(w.codes, 0i64, w.rows * w.cols / 4i64);
-    a.t1(w.scales, 0i64, ceil_div(w.rows, 128i64) * ceil_div(w.cols, 128i64));
-    a.t1(x, first * w.cols * 4i64, m * w.cols);
-    a.i(w.rows as i32);
-    a.i(w.cols as i32);
-    a.i(m as i32);
-    let k = e.mt[0].fp8_rows;
-    e.spawn_args(k, &a)?;
-    first = first + 4i64;
-  }
+  let mut a = Args::new();
+  a.t1(out, 0i64, count * w.rows);
+  a.t1(w.codes, 0i64, w.rows * w.cols / 4i64);
+  a.t1(w.scales, 0i64, ceil_div(w.rows, 128i64) * ceil_div(w.cols, 128i64));
+  a.t1(x, 0i64, count * w.cols);
+  a.i(w.rows as i32);
+  a.i(w.cols as i32);
+  a.i(count as i32);
+  let k = e.mt[0].fp8_rows;
+  e.spawn_args(k, &a)?;
   return Result<i32, Vec<u8>>::Ok(out);
 }
 
@@ -790,22 +786,32 @@ fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Resul
   let hidden = e.hidden;
   let out = many_of(e, "ffn_out" as *const u8, 7, hidden)?;
   let tokens = e.mt[0].linear_tokens;
-  if la.dense && tokens {
-    // _mlp_many with many_linear='tokens': the decode step's _mlp a row.
+  if la.dense && (tokens || la.gate.rows % 4i64 != 0i64) {
+    // _mlp_many with many_linear='tokens' (or a width fp8_moe_cvt_gate_up_rows does not take): the decode step's
+    // _mlp a row.
     for i in 0..count {
       e.mlp_on(l, norm, i * hidden * 4i64, out, i * hidden * 4i64)?;
     }
     return Result<i32, Vec<u8>>::Ok(out);
   }
   if la.dense {
+    // _gate_up_rows: the decode step's fp8_moe_cvt_gate_up (one expert) on every row in one launch, then down.
     let width = la.gate.rows;
     let gate = many_of(e, "gate" as *const u8, 4, width)?;
     let up = many_of(e, "up" as *const u8, 2, width)?;
     let act = many_of(e, "act" as *const u8, 3, width)?;
-    fp8_many(e, la.gate, norm, gate, count)?;
-    fp8_many(e, la.up, norm, up, count)?;
-    let swiglu_k = e.mt[0].swiglu;
-    elementwise(e, swiglu_k, act, gate, up, count * width)?;
+    let mut a = Args::new();
+    a.t1(act, 0i64, count * width);
+    a.t1(la.gate.codes, 0i64, la.gate.rows * la.gate.cols / 4i64);
+    a.t1(la.gate.scales, 0i64, ceil_div(la.gate.rows, 128i64) * ceil_div(la.gate.cols, 128i64));
+    a.t1(la.up.codes, 0i64, la.up.rows * la.up.cols / 4i64);
+    a.t1(la.up.scales, 0i64, ceil_div(la.up.rows, 128i64) * ceil_div(la.up.cols, 128i64));
+    a.t1(norm, 0i64, count * hidden);
+    a.i(width as i32);
+    a.i(hidden as i32);
+    a.i(count as i32);
+    let k = e.mt[0].gate_up_rows;
+    e.spawn_args(k, &a)?;
     fp8_many(e, la.down, act, out, count)?;
     return Result<i32, Vec<u8>>::Ok(out);
   }

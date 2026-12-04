@@ -316,10 +316,13 @@ class ResidentGLM:
         if many_attention == 'rows' and not (graph and fused_attention and mla_kernel == 'tc'):
             raise ValueError("many_attention='rows' needs graph=True, fused_attention=True and mla_kernel='tc'")
         self.many_attention = many_attention
-        # many_linear: forward_many's Linears with each weight read once for up to four rows ('rows': fp8_matvec4_rows and
-        # bf16_matvec4_rows, fp8_matvec4's and bf16_matvec4's bits a row), or a token at a time with forward()'s kernels
-        # ('tokens': _linear a row, and a dense MLP's _mlp a row with its one gate-and-up launch). Under fp8_kernels='cvt'
-        # only 'tokens' gives forward()'s bits: fp8_matvec4_rows sums in fp8_matvec4's order, not fp8_matvec_cvt_tiles'.
+        # many_linear: forward_many's Linears in one launch for all the rows ('rows') or a token at a time with forward()'s
+        # kernels ('tokens': _linear a row, and a dense MLP's _mlp a row with its one gate-and-up launch). 'rows' under
+        # fp8_kernels='cvt': fp8_matvec_cvt_tiles_rows (fp8_matvec_cvt_tiles' blocks on every token's x) and a dense
+        # MLP's fp8_moe_cvt_gate_up_rows, the weight read from L2 after the first token's blocks; under other FP8 kernels
+        # fp8_matvec4_rows (fp8_matvec4's bits a row, each weight read once for up to four rows); BF16 Linears
+        # bf16_matvec4_rows (bf16_matvec4's bits a row). Both give forward()'s bits, except 'rows' under
+        # fp8_kernels='fma' or 'cublaslt', whose forward() kernels have no rows form (fp8_matvec4_rows sums otherwise).
         if many_linear not in ('tokens', 'rows'):
             raise ValueError("many_linear must be 'tokens' or 'rows'")
         self.many_linear = many_linear
@@ -2325,10 +2328,11 @@ class ResidentGLM:
         logits and the final hidden state (after model.norm) of every position, bit for bit what
         forward() gives one token at a time. MTP verification (glm_vx/speculative.py, #16).
 
-        The projections run once for all the tokens (many_linear='rows'): with fp8_kernels='x4', FP8 Linears
-        through fp8_matvec4_rows, which reads each weight once for up to four vectors; other formats run
-        their kernel per token. many_linear='tokens' runs forward()'s kernel a token at a time, which for
-        fp8_kernels='cvt' is the only way to forward()'s bits. Everything else runs per token, in order, so each token's attention
+        The projections run once for all the tokens (many_linear='rows'): with fp8_kernels='cvt', FP8 Linears through
+        fp8_matvec_cvt_tiles_rows and a dense MLP's gate and up through fp8_moe_cvt_gate_up_rows (forward()'s kernels'
+        blocks on every token's x, one launch); with fp8_kernels='x4', fp8_matvec4_rows, which reads each weight once
+        for up to four vectors; BF16 Linears through bf16_matvec4_rows; other formats run their kernel per token.
+        many_linear='tokens' runs forward()'s kernel a token at a time. Everything else runs per token, in order, so each token's attention
         and indexer see the cache rows of the tokens before it, and each token keeps its own
         top-k for the shared-indexer layers.
 
@@ -2521,14 +2525,26 @@ class ResidentGLM:
 
     def _project_many(self, prefix, x, out, count, bias=False):
         """out[i] = W x[i] for i < count, each row what _linear(prefix, x[i], out[i], bias) writes (with many_linear='rows'
-        in fp8_matvec4's or bf16_matvec4's order, which is forward()'s only for those kernels)."""
+        and fp8_kernels 'fma' or 'cublaslt', an FP8 Linear in fp8_matvec4's order, not forward()'s)."""
         if self.many_linear == 'tokens':  # forward()'s kernel a row
             for i in range(count):
                 self._linear(prefix, self._many_row(x, i), self._many_row(out, i), bias)
             return out
         fmt = self._format(prefix)
         rows, cols = out.shape[1], x.shape[1]
-        if fmt == 'fp8' and self.fp8_kernels in ('x4', 'fma', 'cvt', 'cublaslt') and cols % 16 == 0:
+        if fmt == 'fp8' and self.fp8_kernels == 'cvt' and cols % 16 == 0 and rows % 8 == 0:
+            # forward()'s fp8_matvec_cvt_tiles blocks on every row's x in one launch: its bits a row (#63, item 8)
+            codes, scales, shape = self._fp8_weight(prefix)
+            if tuple(shape) != (rows, cols):
+                raise ValueError(f'{prefix}: FP8 weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
+            self._spawn('fp8_matvec_cvt_tiles_rows' + self._cvt_suffix, out=out.view((count * rows,)),
+                        weight=codes.view((rows * cols // 4,), 'uint32'), scales=scales.view((int(np.prod(scales.shape)),)),
+                        x=x.view((count * cols,)), rows=rows, cols=cols, count=count)
+            if bias:
+                for i in range(count):
+                    self._add(self._many_row(out, i), self._many_row(out, i), self._weight(prefix + '.bias'), rows)
+            return out
+        if fmt == 'fp8' and self.fp8_kernels in ('x4', 'fma', 'cublaslt') and cols % 16 == 0:
             codes, scales, shape = self._fp8_weight(prefix)
             if tuple(shape) != (rows, cols):
                 raise ValueError(f'{prefix}: FP8 weight is {shape[0]}x{shape[1]}, got x [{cols}] -> out [{rows}]')
@@ -2799,12 +2815,42 @@ class ResidentGLM:
             return out
         width = self._out_features(prefix + '.gate_proj')
         gate, up, act = (self._many(name, width) for name in ('gate', 'up', 'act'))
-        self._project_many(prefix + '.gate_proj', x, gate, count)
-        self._project_many(prefix + '.up_proj', x, up, count)
-        flat = lambda matrix: matrix.view((count * width,))  # elementwise: one launch over the rows
-        self._swiglu(flat(gate), flat(up), flat(act), count * width)
+        if not self._gate_up_rows(prefix, x, act, width, count):
+            if self.fp8_kernels == 'cvt' and self._fma_gate_up_shape(prefix, x.shape[1], width):
+                # forward() fuses this gate and up (fp8_moe_cvt_gate_up) and the rows kernel cannot take its shape:
+                # forward()'s _mlp a row keeps its bits
+                for i in range(count):
+                    self._mlp(prefix, self._many_row(x, i), self._many_row(out, i))
+                return out
+            self._project_many(prefix + '.gate_proj', x, gate, count)
+            self._project_many(prefix + '.up_proj', x, up, count)
+            flat = lambda matrix: matrix.view((count * width,))  # elementwise: one launch over the rows
+            self._swiglu(flat(gate), flat(up), flat(act), count * width)
         self._project_many(prefix + '.down_proj', act, out, count)
         return out
+
+    def _fma_gate_up_shape(self, prefix, cols, width):
+        """_fma_gate_up's test of the weights (x [cols]): FP8 gate and up of one shape, `width` rows, cols % 16 == 0."""
+        gate_p, up_p = prefix + '.gate_proj', prefix + '.up_proj'
+        if self._format(gate_p) != 'fp8' or self._format(up_p) != 'fp8':
+            return False
+        (_, _, shape), (_, _, up_shape) = self._fp8_weight(gate_p), self._fp8_weight(up_p)
+        return tuple(shape) == tuple(up_shape) and shape[0] == width and shape[1] == cols and cols % 16 == 0
+
+    def _gate_up_rows(self, prefix, x, act, width, count):
+        """act[i] = SwiGLU(gate(x[i]), up(x[i])) for i < count in one launch under fp8_kernels='cvt' (#63, item 8):
+        fp8_moe_cvt_gate_up_rows, forward()'s _fma_gate_up (fp8_moe_cvt_gate_up, one expert) on every row, its bits.
+        False, nothing launched, where forward() does not fuse them or width % 4 != 0."""
+        cols = x.shape[1]
+        if self.fp8_kernels != 'cvt' or width % 4 or not self._fma_gate_up_shape(prefix, cols, width):
+            return False
+        (g_codes, g_scales, _), (u_codes, u_scales, _) = self._fp8_weight(prefix + '.gate_proj'), self._fp8_weight(prefix + '.up_proj')
+        words = lambda t: t.view((int(np.prod(t.shape)) // 4,), 'uint32')
+        flat = lambda t: t.view((int(np.prod(t.shape)),))
+        self._spawn('fp8_moe_cvt_gate_up_rows' + self._cvt_suffix, act=act.view((count * width,)), gate=words(g_codes),
+                    gate_scales=flat(g_scales), up=words(u_codes), up_scales=flat(u_scales), x=x.view((count * cols,)),
+                    inter=width, cols=cols, count=count)
+        return True
 
     # ---------------------------------------------------------------- prefill (#63, item 5b)
     def prefill_chunk(self, token_ids, *, logits=False):

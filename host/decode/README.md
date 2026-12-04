@@ -211,9 +211,9 @@ many_attention='rows', many_linear='tokens', many_moe='grouped'), launch for lau
     - A one-token prompt's first step has no draft: Python's `mtp_step` has no device inputs at position 0. That
       step writes the MTP row at 0 alone, from uploaded inputs.
   - One verify step of the round's token and its drafts (`forward_many`):
-    - every layer's projections a row at a time with the decode step's kernels (`--mtp-linear rows`: each weight
-      read once for up to four rows by `fp8_matvec4_rows` and `bf16_matvec4_rows`, which do not sum as the decode
-      step's kernels do);
+    - every layer's projections a row at a time with the decode step's kernels (`--mtp-linear rows`: one launch for
+      all the rows, `fp8_matvec_cvt_tiles_rows`, a dense MLP's `fp8_moe_cvt_gate_up_rows` and `bf16_matvec4_rows`,
+      with the same bits);
     - the attention kernels run once for all the rows (the `*_rows_at` kernels);
     - the routed experts are grouped by expert as in prefill (e4m3 inputs, as SGLang's; `--mtp-moe rows`: a token at
       a time with the decode step's kernels);
