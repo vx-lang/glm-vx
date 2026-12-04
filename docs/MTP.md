@@ -16,7 +16,8 @@ The Python engine has the whole design. It was written for #16 and #63 item 8 on
   - `many_linear='tokens'` runs the Linears a token at a time with the decode step's kernels. `many_linear='rows'`
     runs each in one launch for all the tokens, with the same bits:
     - `fp8_matvec_cvt_tiles_m4` runs the decode kernel for up to four tokens, each weight word loaded and decoded
-      once for all of them;
+      once for all of them; `fp8_matvec_cvt_tiles3_m4` does so for q_a, kv_a and the indexer's wk in one launch, as
+      the decode step's `fp8_matvec_cvt_tiles3` does (alone, wk's and kv_a's few blocks leave most of the GPU idle);
     - a dense MLP's `fp8_moe_cvt_gate_up_rows` runs the decode kernel's blocks on every token's x; after the first
       token's blocks the weight comes from L2;
     - `bf16_matvec4_rows` (lm_head) reads each weight once for up to four tokens and sums each in `bf16_matvec4`'s

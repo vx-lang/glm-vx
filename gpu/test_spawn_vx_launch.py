@@ -364,6 +364,12 @@ CASES['fp8_matvec_cvt_tiles_m4'] = CASES['fp8_matvec_cvt_tiles_m4_ref'] = lambda
     out=np.zeros((3, 300), 'f4'),
     weight=fp8(r, 300 * 6160).view('u4'), scales=r.uniform(0.001, 0.1, size=3 * 49).astype('f4'),
     x=normal(r, 3 * 6160), rows=300, cols=6160, m=3)
+CASES['fp8_matvec_cvt_tiles3_m4'] = CASES['fp8_matvec_cvt_tiles3_m4_ref'] = lambda r: dict(
+    out_a=np.zeros((2, 136), 'f4'), out_b=np.zeros((2, 40), 'f4'), out_c=np.zeros((2, 16), 'f4'),
+    weight_a=fp8(r, 136 * 6160).view('u4'), scales_a=r.uniform(0.001, 0.1, size=2 * 49).astype('f4'), rows_a=136,
+    weight_b=fp8(r, 40 * 6160).view('u4'), scales_b=r.uniform(0.001, 0.1, size=49).astype('f4'), rows_b=40,
+    weight_c=fp8(r, 16 * 6160).view('u4'), scales_c=r.uniform(0.001, 0.1, size=49).astype('f4'), rows_c=16,
+    x=normal(r, 2 * 6160), cols=6160, m=2)
 CASES['fp8_moe_cvt_gate_up_rows'] = CASES['fp8_moe_cvt_gate_up_rows_ref'] = lambda r: dict(
     act=np.zeros(3 * 132, 'f4'), gate=fp8(r, 132 * 1040).view('u4'), gate_scales=r.uniform(0.001, 0.1, size=2 * 9).astype('f4'),
     up=fp8(r, 132 * 1040).view('u4'), up_scales=r.uniform(0.001, 0.1, size=2 * 9).astype('f4'), x=normal(r, 3 * 1040),

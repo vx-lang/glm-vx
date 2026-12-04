@@ -814,9 +814,10 @@ struct Mtp {
   rows_inputs : i32,
   token_next : i32,
   // fp8_matvec_cvt_tiles_m4 (fp8_matvec_cvt_tiles' bits a token, each weight word decoded once for up to four),
-  // fp8_moe_cvt_gate_up_rows (the decode kernel's blocks on every token's x) and bf16_matvec4_rows
-  // (bf16_matvec4's bits a token, the weight read once for up to four).
+  // fp8_matvec_cvt_tiles3_m4 (q_a, kv_a and wk so in one launch), fp8_moe_cvt_gate_up_rows (the decode kernel's
+  // blocks on every token's x) and bf16_matvec4_rows (bf16_matvec4's bits a token, the weight read once for up to four).
   fp8_rows : i32,
+  fp8_rows3 : i32,
   gate_up_rows : i32,
   bf16_rows : i32,
   kv_cache_rows : i32,

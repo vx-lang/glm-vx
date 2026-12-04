@@ -332,6 +332,31 @@ def test_fp8_matvec_cvt_tiles_m4_shapes(run):
         assert (got == 7.0).all()
 
 
+# fp8_matvec_cvt_tiles3_m4 (#16, the verify step's q_a, kv_a and wk in one launch): out_a[t], out_b[t] and out_c[t] are
+# the decode kernel's on x[t] with matrix A, B and C, bit for bit (the `_ref` builds). (264, 72, 16) are GLM-5.3's
+# q_a/kv_a/wk row counts over 8 (a 128-row scale block crossed, a partial tile at 1008); 9 and 5 rows end in partial
+# blocks. rows_c = 0 writes nothing to out_c, and rows past m are not written.
+@pytest.mark.parametrize('rows_a,rows_b,rows_c,cols,m', [(20, 9, 5, 640, 3), (16, 13, 0, 144, 4),
+                                                         (264, 72, 16, 1008, 2), (136, 24, 8, 6144, 4), (8, 8, 8, 528, 1)])
+def test_fp8_matvec_cvt_tiles3_m4_is_cvt_tiles_per_matrix_and_vector(run, rows_a, rows_b, rows_c, cols, m):
+    mats = [fp8_matvec4_case(r, cols, r * 3 + cols + m, nan_rows=[1] if r > 1 else [])[:2]
+            for r in (rows_a, rows_b, max(rows_c, 1))]
+    x = np.random.default_rng(m + cols).normal(size=(m, cols)).astype(F)
+    words = lambda w: w.view(np.uint32).reshape(-1)
+    outs = {f'out_{k}': np.full((m + 1, max(r, 1)), 7.0, F) for k, r in zip('abc', (rows_a, rows_b, rows_c))}
+    got = run('fp8_matvec_cvt_tiles3_m4_ref', **outs, x=x.reshape(-1), cols=cols, m=m,
+              weight_a=words(mats[0][0]), scales_a=mats[0][1].reshape(-1), rows_a=rows_a,
+              weight_b=words(mats[1][0]), scales_b=mats[1][1].reshape(-1), rows_b=rows_b,
+              weight_c=words(mats[2][0]), scales_c=mats[2][1].reshape(-1), rows_c=rows_c)
+    for k, (w, sc), rows in zip('abc', mats, (rows_a, rows_b, rows_c)):
+        out = got[f'out_{k}']
+        for t in range(m):
+            want = run('fp8_matvec_cvt_tiles_ref', out=np.zeros(rows, F), weight=words(w), scales=sc.reshape(-1),
+                       x=x[t].copy(), rows=rows, cols=cols)['out'] if rows else np.zeros(0, F)
+            bits_equal(out[t, :rows], want)
+        assert (out[m] == 7.0).all() and (out[:, rows:] == 7.0).all(), k
+
+
 # fp8_moe_cvt_gate_up_rows (#63, item 8: the MTP verify step's dense MLPs over its tokens, one launch): token t's
 # outputs are the decode kernel's on x[t], bit for bit (the `_ref` builds, which give the sm_90 builds' bits).
 @pytest.mark.parametrize('inter,cols,count', [(4, 144, 1), (132, 1008, 3), (256, 6144, 4), (8, 576, 8)])

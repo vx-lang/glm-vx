@@ -320,11 +320,12 @@ def test_rows_attention_is_the_token_paths_bits():
     assert_same_rows(one, got)
     launches = got[3]
     assert launches.get('fp8_matvec_cvt_tiles_m4_ref', 0) > 0 and 'fp8_matvec4_rows' not in launches
-    # One launch a layer for each kernel, whatever the count. forward_many's layers run three times: the first count 4
-    # and the first count 3 eagerly, the second count 3 under capture (then replayed: no launches counted).
+    # One launch a layer for each kernel, whatever the count (q_a, kv_a and wk: fp8_matvec_cvt_tiles3_m4).
+    # forward_many's layers run three times: the first count 4 and the first count 3 eagerly, the second count 3 under
+    # capture (then replayed: no launches counted).
     layers = model.n_layers
     for name in ('kv_cache_rows_at', 'mla_q_rope_bf16_rows_at', 'mla_tc_rows_at', 'mla_flash_merge_rows_at',
-                 'fp8_matvec_cols_cvt_rows_ref', 'fp8_matvec_heads_cvt_rows_ref'):
+                 'fp8_matvec_cols_cvt_rows_ref', 'fp8_matvec_heads_cvt_rows_ref', 'fp8_matvec_cvt_tiles3_m4_ref'):
         assert launches.get(name, 0) == 3 * layers, name
     # The token path's mla_tc_at a token a layer in those three runs (4 + 3 + 3 tokens); here none.
     assert want[3]['mla_tc_at'] - launches.get('mla_tc_at', 0) == 10 * layers
@@ -356,6 +357,7 @@ def test_cvt_rows_linears_with_folded_shared_experts_give_forwards_bits():
     launches = results[1][3]
     dense = sum(model.mlp_type(i) == 'dense' for i in range(model.n_layers))
     assert launches.get('fp8_matvec_cvt_tiles_m4_ref', 0) > 0 and 'fp8_matvec4_rows' not in launches
+    assert launches.get('fp8_matvec_cvt_tiles3_m4_ref', 0) > 0
     assert launches.get('fp8_moe_cvt_gate_up_rows_ref', 0) == dense
 
 

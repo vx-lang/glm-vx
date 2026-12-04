@@ -171,7 +171,9 @@ TOPK_SORT_TOKENS = 2048  # gpu/spawn/topk_sort.vx sorts contexts up to this many
 # 16384 and mlp.down's 12288; at 6144 and below, fp8_matvec_fma_tiles).
 FMA_LONG_ROWS = 12288
 MANY_TOKENS = 8  # forward_many's limit (#16; #63 item 8: SGLang's GLM-5.3 MTP verifies 6 tokens a round)
-ROWS_KERNEL = 4  # fp8_matvec4_rows, fp8_matvec_cvt_tiles_m4 and bf16_matvec4_rows take up to four vectors: more go in slabs of four
+# fp8_matvec4_rows, fp8_matvec_cvt_tiles_m4, fp8_matvec_cvt_tiles3_m4 and bf16_matvec4_rows take up to four vectors:
+# more go in slabs of four
+ROWS_KERNEL = 4
 PREFILL_TOKENS = 2048  # prefill_chunk's limit a call (#63, item 5b)
 TOPK_CHUNK = 2048  # past it, topk_chunks sorts chunks of this many, topk_merge merges them (#32)
 _MAX_GRID = 65535
@@ -319,8 +321,9 @@ class ResidentGLM:
         # many_linear: forward_many's Linears in one launch for all the rows ('rows') or a token at a time with forward()'s
         # kernels ('tokens': _linear a row, and a dense MLP's _mlp a row with its one gate-and-up launch). 'rows' under
         # fp8_kernels='cvt': fp8_matvec_cvt_tiles_m4 (fp8_matvec_cvt_tiles for up to four tokens, each weight word decoded
-        # once for all of them) and a dense MLP's fp8_moe_cvt_gate_up_rows (fp8_moe_cvt_gate_up's blocks on every token's
-        # x, the weight read from L2 after the first token's blocks); under other FP8 kernels
+        # once for all of them; q_a, kv_a and wk in one fp8_matvec_cvt_tiles3_m4) and a dense MLP's
+        # fp8_moe_cvt_gate_up_rows (fp8_moe_cvt_gate_up's blocks on every token's x, the weight read from L2 after the
+        # first token's blocks); under other FP8 kernels
         # fp8_matvec4_rows (fp8_matvec4's bits a row, each weight read once for up to four rows); BF16 Linears
         # bf16_matvec4_rows (bf16_matvec4's bits a row). Both give forward()'s bits, except 'rows' under
         # fp8_kernels='fma' or 'cublaslt', whose forward() kernels have no rows form (fp8_matvec4_rows sums otherwise).
@@ -2330,7 +2333,8 @@ class ResidentGLM:
         forward() gives one token at a time. MTP verification (glm_vx/speculative.py, #16).
 
         The projections run once for all the tokens (many_linear='rows'): with fp8_kernels='cvt', FP8 Linears through
-        fp8_matvec_cvt_tiles_m4 (each weight word decoded once for up to four tokens) and a dense MLP's gate and up
+        fp8_matvec_cvt_tiles_m4 (each weight word decoded once for up to four tokens; q_a, kv_a and wk together in
+        fp8_matvec_cvt_tiles3_m4) and a dense MLP's gate and up
         through fp8_moe_cvt_gate_up_rows (forward()'s kernel's blocks on every token's x, one launch), each with
         forward()'s bits; with fp8_kernels='x4', fp8_matvec4_rows, which reads each weight once
         for up to four vectors; BF16 Linears through bf16_matvec4_rows; other formats run their kernel per token.
@@ -2578,6 +2582,39 @@ class ResidentGLM:
             self._linear(prefix, self._many_row(x, i), self._many_row(out, i), bias)
         return out
 
+    def _qkv_a_many(self, prefix, x, q_a, compressed, ik, spare, count):
+        """_project_many of q_a, kv_a and, for a full indexer's layer (ik not None), the indexer's wk on the same
+        rows x, in one fp8_matvec_cvt_tiles3_m4 launch a slab of up to four rows: each row fp8_matvec_cvt_tiles' bits,
+        as _project_many's fp8_matvec_cvt_tiles_m4 gives them, where the three alone leave most of the GPU idle (#16).
+        `spare` (a [MANY_TOKENS, n] buffer that is none of the outputs) stands for wk's out when ik is None: no row
+        of it is written. False, nothing launched, unless many_linear='rows', fp8_kernels='cvt' and FP8 weights of
+        x's width (cols % 16 == 0)."""
+        if self.many_linear != 'rows' or self.fp8_kernels != 'cvt':
+            return False
+        names = [prefix + '.q_a_proj', prefix + '.kv_a_proj_with_mqa']
+        names += [prefix + '.indexer.wk'] if ik is not None else []
+        outs = [q_a, compressed] + ([ik] if ik is not None else [])
+        if any(self._format(n) != 'fp8' for n in names):
+            return False
+        mats = [self._fp8_weight(n) for n in names]
+        cols = x.shape[1]
+        if cols % 16 or any(tuple(m[2]) != (o.shape[1], cols) for m, o in zip(mats, outs)):
+            return False
+        words = lambda t: t.view((int(np.prod(t.shape)) // 4,), 'uint32')
+        flat = lambda t: t.view((int(np.prod(t.shape)),))
+        third, out_c = (mats[2], ik) if ik is not None else (mats[1], spare)  # rows_c = 0: never read or written
+        rows = [m[2][0] for m in mats[:2]] + [mats[2][2][0] if ik is not None else 0]
+        slab = lambda t, first, m: t.view((m, t.shape[1]), offset=first * t.shape[1] * 4)
+        for first in range(0, count, ROWS_KERNEL):
+            m = min(ROWS_KERNEL, count - first)
+            self._spawn('fp8_matvec_cvt_tiles3_m4' + self._cvt_suffix, out_a=slab(q_a, first, m),
+                        out_b=slab(compressed, first, m), out_c=slab(out_c, first, m),
+                        weight_a=words(mats[0][0]), scales_a=flat(mats[0][1]), rows_a=rows[0],
+                        weight_b=words(mats[1][0]), scales_b=flat(mats[1][1]), rows_b=rows[1],
+                        weight_c=words(third[0]), scales_c=flat(third[1]), rows_c=rows[2],
+                        x=x.view((m * cols,), offset=first * cols * 4), cols=cols, m=m)
+        return True
+
     def _attention_many(self, layer, x, start, count, shared_ok, counts):
         """_attention for forward_many's tokens: o_proj's outputs, one row a token."""
         prefix = f'model.layers.{layer}.self_attn'
@@ -2585,16 +2622,22 @@ class ResidentGLM:
         q_rank, qk = int(self.config['q_lora_rank']), self.nope + self.rot
         q_a, q_res = self._many('q_a', q_rank), self._many('q_res', q_rank)
         query, compressed = self._many('query', self.heads * qk), self._many('compressed', self.rank + self.rot)
-        self._project_many(prefix + '.q_a_proj', x, q_a, count, bias)
-        self._rmsnorm_rows(q_a, self._weight(prefix + '.q_a_layernorm.weight'), q_res, count, 1e-6)
-        self._project_many(prefix + '.q_b_proj', q_res, query, count)
-        self._project_many(prefix + '.kv_a_proj_with_mqa', x, compressed, count, bias)
         full = self.model.indexer_type(layer) == 'full'
         if full:
             iq = self._many('iq', self.index_heads * self.index_dim)
             ik, head_weights = self._many('ik', self.index_dim), self._many('head_weights', self.index_heads)
+        # q_a, kv_a and (a full indexer's) wk in one launch a slab, as the decode step runs them (#16)
+        fused = not bias and self._qkv_a_many(prefix, x, q_a, compressed, ik if full else None, q_res, count)
+        if not fused:
+            self._project_many(prefix + '.q_a_proj', x, q_a, count, bias)
+        self._rmsnorm_rows(q_a, self._weight(prefix + '.q_a_layernorm.weight'), q_res, count, 1e-6)
+        self._project_many(prefix + '.q_b_proj', q_res, query, count)
+        if not fused:
+            self._project_many(prefix + '.kv_a_proj_with_mqa', x, compressed, count, bias)
+        if full:
             self._project_many(prefix + '.indexer.wq_b', q_res, iq, count)
-            self._project_many(prefix + '.indexer.wk', x, ik, count)
+            if not fused:
+                self._project_many(prefix + '.indexer.wk', x, ik, count)
             self._project_many(prefix + '.indexer.weights_proj', x, head_weights, count)
         heads_out = self._many('heads_out', self.heads * self.value_dim)
         if self._many_rows_ok(layer):

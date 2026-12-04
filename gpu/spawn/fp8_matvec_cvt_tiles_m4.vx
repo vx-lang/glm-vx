@@ -7,120 +7,17 @@
 // codes are decoded once (each code's exact float32 value, as fp8_word_f32x4! gives it) and the same fmas run for each
 // vector in turn, so each vector's sums, and then lanes::sum's tree, are the decode kernel's. Whole tiles load their
 // eight words and four scales first, as fp8t_pair_tile! does.
-// Each m has its own loop (fp8t_m4_rows! with m a literal), so the loop body has no branch. Vector t's x is read from
-// t * ((cols / 16) * 16): LLVM sees a 64-byte-aligned start, so a word's four x values are one 16-byte load. m outside
-// 1..4 writes nothing; other widths (cols % 16 != 0) write zeros, as fp8_matvec_cvt_tiles does.
+// Each m has its own loop (fp8t_m4_rows! with m a literal; the macros are in fp8_m4.vx), so the loop body has no
+// branch. Vector t's x is read from t * ((cols / 16) * 16): LLVM sees a 64-byte-aligned start, so a word's four x
+// values are one 16-byte load. m outside 1..4 writes nothing; other widths (cols % 16 != 0) write zeros, as
+// fp8_matvec_cvt_tiles does.
 // The sm_90 build decodes two codes an instruction with Hopper's e4m3x2 -> f16x2 conversion; `_ref` decodes with
 // integers and runs anywhere, the host included, with the same bits.
 // spawn-include: device.vx
+// spawn-include: fp8_m4.vx
 // spawn-variant: - fp8_cvt_sm90.vx machine-sm90.vx
 // spawn-variant: _ref fp8_cvt_ref.vx
 // spawn-maxnreg: 128
-
-// One vector's part of a word: codes ($a0 .. $a3 of row a, $b0 .. $b3 of row b) times x[$c ..] into its sums.
-macro_rules! fp8t_m4_vector {
-    ($a0:ident, $a1:ident, $a2:ident, $a3:ident, $b0:ident, $b1:ident, $b2:ident, $b3:ident, $x:ident, $c:expr, $s:expr,
-     $sa:ident, $sb:ident) => {
-        unsafe {
-          let dv_c: i64 = $c;
-          let dv_x0: f32 = $x[dv_c];
-          let dv_x1: f32 = $x[dv_c + 1];
-          let dv_x2: f32 = $x[dv_c + 2];
-          let dv_x3: f32 = $x[dv_c + 3];
-          let mut dv_p: f32 = 0.0;
-          let mut dv_q: f32 = 0.0;
-          dv_p = fma32!($a0, dv_x0, dv_p);
-          dv_q = fma32!($b0, dv_x0, dv_q);
-          dv_p = fma32!($a1, dv_x1, dv_p);
-          dv_q = fma32!($b1, dv_x1, dv_q);
-          dv_p = fma32!($a2, dv_x2, dv_p);
-          dv_q = fma32!($b2, dv_x2, dv_q);
-          dv_p = fma32!($a3, dv_x3, dv_p);
-          dv_q = fma32!($b3, dv_x3, dv_q);
-          $sa = fma32!(dv_p, $s, $sa);
-          $sb = fma32!(dv_q, $s, $sb);
-        }
-    };
-}
-
-// Word $u of row a and word $v of row b (scale $s for both: the two rows share a 128-row block), decoded once,
-// against the word's columns $c of each of the $m vectors, $cs floats apart.
-macro_rules! fp8t_m4_word {
-    ($m:expr, $u:expr, $v:expr, $s:expr, $x:ident, $c:expr, $cs:expr, $sa0:ident, $sb0:ident, $sa1:ident, $sb1:ident,
-     $sa2:ident, $sb2:ident, $sa3:ident, $sb3:ident) => {
-        unsafe {
-          let mut dv_a0: f32 = 0.0;
-          let mut dv_a1: f32 = 0.0;
-          let mut dv_a2: f32 = 0.0;
-          let mut dv_a3: f32 = 0.0;
-          let mut dv_b0: f32 = 0.0;
-          let mut dv_b1: f32 = 0.0;
-          let mut dv_b2: f32 = 0.0;
-          let mut dv_b3: f32 = 0.0;
-          fp8_word_f32x4!($u, dv_a0, dv_a1, dv_a2, dv_a3);
-          fp8_word_f32x4!($v, dv_b0, dv_b1, dv_b2, dv_b3);
-          let dv_s: f32 = $s;
-          let dv_col: i64 = $c;
-          fp8t_m4_vector!(dv_a0, dv_a1, dv_a2, dv_a3, dv_b0, dv_b1, dv_b2, dv_b3, $x, dv_col, dv_s, $sa0, $sb0);
-          if $m > 1 { fp8t_m4_vector!(dv_a0, dv_a1, dv_a2, dv_a3, dv_b0, dv_b1, dv_b2, dv_b3, $x, dv_col + $cs, dv_s, $sa1, $sb1); }
-          if $m > 2 { fp8t_m4_vector!(dv_a0, dv_a1, dv_a2, dv_a3, dv_b0, dv_b1, dv_b2, dv_b3, $x, dv_col + 2 * $cs, dv_s, $sa2, $sb2); }
-          if $m > 3 { fp8t_m4_vector!(dv_a0, dv_a1, dv_a2, dv_a3, dv_b0, dv_b1, dv_b2, dv_b3, $x, dv_col + 3 * $cs, dv_s, $sa3, $sb3); }
-        }
-    };
-}
-
-// A lane's sums of rows $row and $row + 1 (fp8t_tiles_pair_rows!'s rows: a missing row + 1 reads row again) for $m
-// (a literal, 1 to 4) vectors.
-macro_rules! fp8t_m4_rows {
-    ($m:expr, $weight:ident, $scales:ident, $x:ident, $row:expr, $rows:expr, $cols:expr, $lane:expr, $sa0:ident, $sb0:ident,
-     $sa1:ident, $sb1:ident, $sa2:ident, $sb2:ident, $sa3:ident, $sb3:ident) => {
-        unsafe {
-          let dv_row: i64 = $row;
-          let dv_rows: i64 = $rows as i64;
-          let dv_cols: i32 = $cols;
-          if dv_row < dv_rows && dv_cols % 16 == 0 {
-            let dv_n: i64 = dv_cols as i64;
-            let dv_tiles: i64 = (dv_n + 127) / 128;
-            let dv_words: i64 = dv_n / 4;
-            let dv_rw: i64 = (dv_n / 16) * 4;
-            let dv_ra: i64 = dv_row * dv_rw;
-            let dv_rb: i64 = if dv_row + 1 < dv_rows { dv_ra + dv_rw } else { dv_ra };
-            let dv_sbase: i64 = (dv_row / 128) * dv_tiles;
-            let dv_cs: i64 = (dv_n / 16) * 16;
-            let mut dv_word: i64 = $lane as i64;
-            // Whole tiles: the eight words and the four scales first, as fp8t_pair_tile! loads them.
-            while dv_word + 96 < dv_words {
-              let dv_u0: u32 = $weight[dv_ra + dv_word];
-              let dv_u1: u32 = $weight[dv_ra + dv_word + 32];
-              let dv_u2: u32 = $weight[dv_ra + dv_word + 64];
-              let dv_u3: u32 = $weight[dv_ra + dv_word + 96];
-              let dv_v0: u32 = $weight[dv_rb + dv_word];
-              let dv_v1: u32 = $weight[dv_rb + dv_word + 32];
-              let dv_v2: u32 = $weight[dv_rb + dv_word + 64];
-              let dv_v3: u32 = $weight[dv_rb + dv_word + 96];
-              let dv_s0: f32 = $scales[dv_sbase + dv_word / 32];
-              let dv_s1: f32 = $scales[dv_sbase + dv_word / 32 + 1];
-              let dv_s2: f32 = $scales[dv_sbase + dv_word / 32 + 2];
-              let dv_s3: f32 = $scales[dv_sbase + dv_word / 32 + 3];
-              let dv_c: i64 = dv_word * 4;
-              fp8t_m4_word!($m, dv_u0, dv_v0, dv_s0, $x, dv_c, dv_cs, $sa0, $sb0, $sa1, $sb1, $sa2, $sb2, $sa3, $sb3);
-              fp8t_m4_word!($m, dv_u1, dv_v1, dv_s1, $x, dv_c + 128, dv_cs, $sa0, $sb0, $sa1, $sb1, $sa2, $sb2, $sa3, $sb3);
-              fp8t_m4_word!($m, dv_u2, dv_v2, dv_s2, $x, dv_c + 256, dv_cs, $sa0, $sb0, $sa1, $sb1, $sa2, $sb2, $sa3, $sb3);
-              fp8t_m4_word!($m, dv_u3, dv_v3, dv_s3, $x, dv_c + 384, dv_cs, $sa0, $sb0, $sa1, $sb1, $sa2, $sb2, $sa3, $sb3);
-              dv_word = dv_word + 128;
-            }
-            // The last partial tile: its words in the same order, one at a time.
-            while dv_word < dv_words {
-              let dv_u: u32 = $weight[dv_ra + dv_word];
-              let dv_v: u32 = $weight[dv_rb + dv_word];
-              let dv_s: f32 = $scales[dv_sbase + dv_word / 32];
-              fp8t_m4_word!($m, dv_u, dv_v, dv_s, $x, dv_word * 4, dv_cs, $sa0, $sb0, $sa1, $sb1, $sa2, $sb2, $sa3, $sb3);
-              dv_word = dv_word + 32;
-            }
-          }
-        }
-    };
-}
 
 pub extern fn glm_vx_spawn_fp8_matvec_cvt_tiles_m4(out: &mut Tensor<f32, [?, ?], Memory::HBM>,
                                                    weight: &Tensor<u32, [?], Memory::HBM>, scales: &Tensor<f32, [?], Memory::HBM>,

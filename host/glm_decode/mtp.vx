@@ -56,6 +56,7 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
   let rows_inputs_k = kernel(e, &spawn_dir, "rows_inputs" as *const u8, 11)?;
   let token_next_k = kernel(e, &spawn_dir, "token_next" as *const u8, 10)?;
   let fp8_rows_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles_m4" as *const u8, 23)?;
+  let fp8_rows3_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles3_m4" as *const u8, 24)?;
   let gate_up_rows_k = kernel(e, &spawn_dir, "fp8_moe_cvt_gate_up_rows" as *const u8, 24)?;
   let bf16_rows_k = kernel(e, &spawn_dir, "bf16_matvec4_rows" as *const u8, 17)?;
   let kv_k = kernel(e, &spawn_dir, "kv_cache_rows_at" as *const u8, 16)?;
@@ -75,7 +76,7 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
   let token_ids = if e.tp_ranks == 1i64 { e.buf(lit("token_ids" as *const u8, 9), MANY * 4i64)? } else { -1 };
   let m = Mtp {
     many : MANY, block : block, many_inputs : many_inputs, draft_tokens : -1,
-    rows_inputs : rows_inputs_k, token_next : token_next_k, fp8_rows : fp8_rows_k, gate_up_rows : gate_up_rows_k, bf16_rows : bf16_rows_k,
+    rows_inputs : rows_inputs_k, token_next : token_next_k, fp8_rows : fp8_rows_k, fp8_rows3 : fp8_rows3_k, gate_up_rows : gate_up_rows_k, bf16_rows : bf16_rows_k,
     kv_cache_rows : kv_k, index_key_rows : key_k, index_scores_rows : scores_rows_k, topk_rows : topk_rows_k, iq_rows : iq_k, cols_cvt_rows : cols_k, heads_cvt_rows : heads_k,
     q_rope_rows : rope_k, mla_tc_rows : tc_k, merge_rows : merge_k, concat_rows : concat_k, rmsnorm_rows : norm_k,
     swiglu : swiglu_k, peers : Vec<i32>::new(), peer_epochs : Vec<i32>::new(), selected_count : 0i64,
@@ -270,6 +271,46 @@ fn fp8_many(e : &mut Engine, w : Fp8, x : i32, out : i32, count : i64) -> Result
     first = first + 4i64;
   }
   return Result<i32, Vec<u8>>::Ok(out);
+}
+
+// _qkv_a_many: q_a, kv_a and (a full indexer's layer, ik >= 0) wk of the rows x in one fp8_matvec_cvt_tiles3_m4 launch a
+// slab of up to four rows, each row fp8_matvec_cvt_tiles' bits. `spare` (a many buffer that is none of the outputs)
+// stands for wk's out on a shared indexer's layer, rows_c = 0: none of it is written. False, nothing launched, for
+// many_linear='tokens' or a width the kernel does not take (cols % 16 != 0).
+fn qkv_a_many(e : &mut Engine, l : i32, x : i32, q_a : i32, compressed : i32, ik : i32, spare : i32, count : i64) -> Result<bool, Vec<u8>> {
+  let la = e.layers[l];
+  let full = ik >= 0;
+  let cols = la.q_a.cols;
+  if e.mt[0].linear_tokens || cols % 16i64 != 0i64 || la.kv_a.cols != cols || (full && la.wk.cols != cols) {
+    return Result<bool, Vec<u8>>::Ok(false);
+  }
+  let c = if full { &la.wk } else { &la.kv_a };
+  let out_c = if full { ik } else { spare };
+  let width_c = if full { la.wk.rows } else { e.q_rank };
+  let mut first = 0i64;
+  while first < count {
+    let m = lo(4i64, count - first);
+    let mut a = Args::new();
+    a.t2(q_a, first * la.q_a.rows * 4i64, m, la.q_a.rows);
+    a.t2(compressed, first * la.kv_a.rows * 4i64, m, la.kv_a.rows);
+    a.t2(out_c, first * width_c * 4i64, m, width_c);
+    a.t1(la.q_a.codes, 0i64, la.q_a.rows * cols / 4i64);
+    a.t1(la.q_a.scales, 0i64, ceil_div(la.q_a.rows, 128i64) * ceil_div(cols, 128i64));
+    a.i(la.q_a.rows as i32);
+    a.t1(la.kv_a.codes, 0i64, la.kv_a.rows * cols / 4i64);
+    a.t1(la.kv_a.scales, 0i64, ceil_div(la.kv_a.rows, 128i64) * ceil_div(cols, 128i64));
+    a.i(la.kv_a.rows as i32);
+    a.t1(c.codes, 0i64, c.rows * cols / 4i64);
+    a.t1(c.scales, 0i64, ceil_div(c.rows, 128i64) * ceil_div(cols, 128i64));
+    a.i(if full { c.rows as i32 } else { 0 });
+    a.t1(x, first * cols * 4i64, m * cols);
+    a.i(cols as i32);
+    a.i(m as i32);
+    let k = e.mt[0].fp8_rows3;
+    e.spawn_args(k, &a)?;
+    first = first + 4i64;
+  }
+  return Result<bool, Vec<u8>>::Ok(true);
 }
 
 // _project_many for a BF16 Linear: the decode step's bf16_matvec4 a row (many_linear='tokens'), or
@@ -790,11 +831,6 @@ fn attention_many(e : &mut Engine, l : i32, norm : i32, start : i64, count : i64
   let q_res = many_of(e, "q_res" as *const u8, 5, e.q_rank)?;
   let query = many_of(e, "query" as *const u8, 5, e.heads * qk)?;
   let compressed = many_of(e, "compressed" as *const u8, 10, e.rank + e.rot)?;
-  fp8_many(e, la.q_a, norm, q_a, count)?;
-  let q_rank = e.q_rank;
-  norm_rows(e, q_res, q_a, la.q_a_norm, count, q_rank, as_bits_f32(0.000001f64))?;
-  fp8_many(e, la.q_b, q_res, query, count)?;
-  fp8_many(e, la.kv_a, norm, compressed, count)?;
   let mut iq = -1;
   let mut ik = -1;
   let mut head_weights = -1;
@@ -802,8 +838,23 @@ fn attention_many(e : &mut Engine, l : i32, norm : i32, start : i64, count : i64
     iq = many_of(e, "iq" as *const u8, 2, e.index_heads * e.index_dim)?;
     ik = many_of(e, "ik" as *const u8, 2, e.index_dim)?;
     head_weights = many_of(e, "head_weights" as *const u8, 12, e.index_heads)?;
+  }
+  // q_a, kv_a and (a full indexer's) wk in one launch a slab, as the decode step runs them
+  let fused = qkv_a_many(e, l, norm, q_a, compressed, ik, q_res, count)?;
+  if !fused {
+    fp8_many(e, la.q_a, norm, q_a, count)?;
+  }
+  let q_rank = e.q_rank;
+  norm_rows(e, q_res, q_a, la.q_a_norm, count, q_rank, as_bits_f32(0.000001f64))?;
+  fp8_many(e, la.q_b, q_res, query, count)?;
+  if !fused {
+    fp8_many(e, la.kv_a, norm, compressed, count)?;
+  }
+  if la.full {
     fp8_many(e, la.wq_b, q_res, iq, count)?;
-    fp8_many(e, la.wk, norm, ik, count)?;
+    if !fused {
+      fp8_many(e, la.wk, norm, ik, count)?;
+    }
     bf16_many(e, la.wproj, norm, head_weights, count)?;
   }
   let heads_out = many_of(e, "heads_out" as *const u8, 9, e.heads * e.value)?;

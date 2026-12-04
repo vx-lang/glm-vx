@@ -30,7 +30,7 @@
 //                                          experts a token at a time (many_moe='rows'), and then its tokens
 //                                          are plain greedy decoding's bit for bit; --mtp-linear rows (the
 //                                          default) runs each Linear in one launch for all the tokens
-//                                          (fp8_matvec_cvt_tiles_m4, fp8_moe_cvt_gate_up_rows,
+//                                          (fp8_matvec_cvt_tiles_m4 and _tiles3_m4, fp8_moe_cvt_gate_up_rows,
 //                                          bf16_matvec4_rows), --mtp-linear tokens a token at a time with
 //                                          the decode step's kernels: the same bits; a dry run is the prompt and R steps
 //                                          (default 3), or with --generate N steps until N tokens, each
