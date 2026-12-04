@@ -439,9 +439,9 @@ def name_allocations(resident, recorder):
         allocation.name = names.get(allocation.id, f'unnamed#{allocation.id}')
 
 
-# glm_decode --mtp's verify step (#16): the attention kernels once for all its tokens, the Linears a token at a time with
-# the decode step's kernels, and the routed experts grouped.
-MTP_OPTIONS = dict(mtp=True, many_attention='rows', many_moe='grouped', many_linear='tokens')
+# glm_decode --mtp's verify step (#16): the attention kernels and each Linear once for all its tokens (the Linears with
+# the decode step's bits), and the routed experts grouped.
+MTP_OPTIONS = dict(mtp=True, many_attention='rows', many_moe='grouped', many_linear='rows')
 
 
 def record_mtp(resident, ctx, prompt, drafts, rounds, accept, generate=None):
@@ -505,7 +505,7 @@ def main():
     p.add_argument('--accept', type=int, help='with --mtp: the drafts each round accepts (default: all)')
     p.add_argument('--many-moe', choices=['grouped', 'rows'], default='grouped',
                    help="with --mtp: the verify step's routed experts (glm_decode --mtp-moe)")
-    p.add_argument('--many-linear', choices=['tokens', 'rows'], default='tokens',
+    p.add_argument('--many-linear', choices=['tokens', 'rows'], default='rows',
                    help="with --mtp: the verify step's Linears (glm_decode --mtp-linear)")
     p.add_argument('--generate', type=int, help="with --mtp: steps until this many tokens (a request's max_tokens), "
                                                  'each drafting at most what is left - 1, in place of --rounds')

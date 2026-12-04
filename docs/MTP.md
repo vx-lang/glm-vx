@@ -45,8 +45,9 @@ against `record_launches.py` (every launch, buffer and weight byte, with no GPU)
    - then steps of up to K drafts (`mtp_step` with a device draft), one verify step (`forward_many(drafts=K)`) and
      the accepted drafts' MTP rows, each with what the request has left as its budget.
 
-   It runs with `many_attention='rows'`, `many_linear='tokens'` and `many_moe='grouped'`. `--mtp-linear rows` and
-   `--mtp-moe rows` select the other two.
+   It runs with `many_attention='rows'`, `many_linear='rows'` and `many_moe='grouped'`. `--mtp-linear tokens` and
+   `--mtp-moe rows` select the other two. On one H200 (a 4-layer proxy), `many_linear='rows'` took the K=3 verify step
+   from 3.19 to 2.26 ms; both give the decode step's bits.
 
    On the GPU, it needs no Python:
    - the tokens against plain greedy decoding, which differ only by the grouped experts' e4m3 rounding;

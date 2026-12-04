@@ -195,7 +195,7 @@ python host/decode/check_decode.py --gpu --vx VX --py PY --ranks 8
 `--mtp K` decodes greedily with the checkpoint's MTP layer drafting up to K tokens a step (glm_decode/mtp.vx, after
 docs/MTP.md). It needs `--prefill-rows`. It follows a greedy request of `glm-vx-serve --mtp K` (host/serve/README.md):
 ResidentSequenceModel with mtp_drafts, gpu/speculative's PromptRows and Speculator, over ResidentGLM(mtp=True,
-many_attention='rows', many_linear='tokens', many_moe='grouped'), launch for launch:
+many_attention='rows', many_linear='rows', many_moe='grouped'), launch for launch:
 - **The prompt**: each prefill chunk, then its MTP rows:
   - the chunk's final hidden rows (`prefill_hidden_rows`);
   - the previous chunk's last row as an `mtp_step`, now that its next token is known;
@@ -211,9 +211,9 @@ many_attention='rows', many_linear='tokens', many_moe='grouped'), launch for lau
     - A one-token prompt's first step has no draft: Python's `mtp_step` has no device inputs at position 0. That
       step writes the MTP row at 0 alone, from uploaded inputs.
   - One verify step of the round's token and its drafts (`forward_many`):
-    - every layer's projections a row at a time with the decode step's kernels (`--mtp-linear rows`: one launch for
-      all the rows, `fp8_matvec_cvt_tiles_rows`, a dense MLP's `fp8_moe_cvt_gate_up_rows` and `bf16_matvec4_rows`,
-      with the same bits);
+    - every layer's projections in one launch for all the rows (`fp8_matvec_cvt_tiles_rows`, a dense MLP's
+      `fp8_moe_cvt_gate_up_rows` and `bf16_matvec4_rows`), with the decode step's bits (`--mtp-linear tokens`: a row
+      at a time with the decode step's kernels);
     - the attention kernels run once for all the rows (the `*_rows_at` kernels);
     - the routed experts are grouped by expert as in prefill (e4m3 inputs, as SGLang's; `--mtp-moe rows`: a token at
       a time with the decode step's kernels);
