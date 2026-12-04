@@ -195,7 +195,7 @@ python host/decode/check_decode.py --gpu --vx VX --py PY --ranks 8
 `--mtp K` decodes greedily with the checkpoint's MTP layer drafting up to K tokens a step (glm_decode/mtp.vx, after
 docs/MTP.md). It needs `--prefill-rows`. It follows a greedy request of `glm-vx-serve --mtp K` (host/serve/README.md):
 ResidentSequenceModel with mtp_drafts, gpu/speculative's PromptRows and Speculator, over ResidentGLM(mtp=True,
-many_attention='rows', many_moe='grouped'), launch for launch:
+many_attention='rows', many_linear='tokens', many_moe='grouped'), launch for launch:
 - **The prompt**: each prefill chunk, then its MTP rows:
   - the chunk's final hidden rows (`prefill_hidden_rows`);
   - the previous chunk's last row as an `mtp_step`, now that its next token is known;
@@ -211,10 +211,12 @@ many_attention='rows', many_moe='grouped'), launch for launch:
     - A one-token prompt's first step has no draft: Python's `mtp_step` has no device inputs at position 0. That
       step writes the MTP row at 0 alone, from uploaded inputs.
   - One verify step of the round's token and its drafts (`forward_many`):
-    - every layer's projections read each weight once for up to four rows (`fp8_matvec4_rows`,
-      `bf16_matvec4_rows`);
+    - every layer's projections a row at a time with the decode step's kernels (`--mtp-linear rows`: each weight
+      read once for up to four rows by `fp8_matvec4_rows` and `bf16_matvec4_rows`, which do not sum as the decode
+      step's kernels do);
     - the attention kernels run once for all the rows (the `*_rows_at` kernels);
-    - the routed experts are grouped by expert as in prefill (e4m3 inputs, as SGLang's);
+    - the routed experts are grouped by expert as in prefill (e4m3 inputs, as SGLang's; `--mtp-moe rows`: a token at
+      a time with the decode step's kernels);
     - its cross-rank sums are one `tp_all_reduce` for all its rows, over a peer buffer for that row count.
   - The host reads the verified tokens and the drafts back once. Drafts are accepted up to the first that differs,
     and the accepted drafts' MTP rows are written again from the model's hidden states.
@@ -222,8 +224,10 @@ many_attention='rows', many_moe='grouped'), launch for launch:
 Each step's layers are a graph keyed as `_replay` keys it.
 
 Live, it writes `tokens-mtp.txt` (position, token) and `rounds-mtp.txt` (each step's position, drafts, accepted drafts
-and device ms). Because of the grouped experts' e4m3 rounding, the tokens are close to plain greedy decoding's
-(`--generate` without `--mtp`), not equal.
+and device ms, and of them the drafts' and the verify step's ms). Because of the grouped experts' e4m3 rounding, the
+tokens are close to plain greedy decoding's (`--generate` without `--mtp`), not equal. With `--mtp-moe rows` the
+verify step runs the decode step's kernels on the same inputs, so its tokens should be plain greedy decoding's bit for
+bit: gpu/test_resident_many.py checks that of the Python reference on the CPU emulator.
 
 **No GPU:**
 

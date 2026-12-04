@@ -838,6 +838,10 @@ struct Mtp {
   // many_moe='rows': a verify step's routed experts a token at a time, forward()'s kernels (its tokens are plain
   // greedy decoding's bit for bit); else grouped by expert over the tokens (e4m3 inputs, as SGLang's).
   moe_rows : bool,
+  // many_linear='tokens': a verify step's Linears and dense MLPs a token at a time with the decode step's kernels
+  // (fp8_matvec_cvt_tiles, bf16_matvec4, fp8_moe_cvt_gate_up: its bits); else 'rows', each weight read once for up
+  // to four tokens (fp8_matvec4_rows and bf16_matvec4_rows: fp8_matvec4's order, not the decode step's).
+  linear_tokens : bool,
   // Live timing (glm_decode --mtp): events (indices into the engine's events, -1 none) recorded after a step's
   // drafts and after its verify step's launches, before the host reads its tokens.
   draft_event : i32,

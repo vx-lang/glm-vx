@@ -215,7 +215,8 @@ class ResidentGLM:
                  norm_block=256, fuse_glue=True, index_kernel='mma',
                  topk_blocks_from=65536, topk_bitmap=False, fold_shared=False, fuse_router=False, moe_down2=False, moe_mma=False, fuse_mla_q=False,
                  device_decode=False, prefill_rows=0, prefill_gemm='rows', prefill_sum='nccl', prefill_moe='tokens', prefill_attention='tokens', mtp_drafts=0,
-                 mtp_device_inputs=True, many_moe='rows', many_attention='tokens', fuse_tp_norm=0, tp=None):
+                 mtp_device_inputs=True, many_moe='rows', many_attention='tokens', many_linear='rows', fuse_tp_norm=0,
+                 tp=None):
         if getattr(model, 'packed_weights', False):
             raise NotImplementedError('ResidentGLM supports expanded float32 weights only')
         if getattr(model, 'expert_placement', None) is not None:
@@ -315,6 +316,13 @@ class ResidentGLM:
         if many_attention == 'rows' and not (graph and fused_attention and mla_kernel == 'tc'):
             raise ValueError("many_attention='rows' needs graph=True, fused_attention=True and mla_kernel='tc'")
         self.many_attention = many_attention
+        # many_linear: forward_many's Linears with each weight read once for up to four rows ('rows': fp8_matvec4_rows and
+        # bf16_matvec4_rows, fp8_matvec4's and bf16_matvec4's bits a row), or a token at a time with forward()'s kernels
+        # ('tokens': _linear a row, and a dense MLP's _mlp a row with its one gate-and-up launch). Under fp8_kernels='cvt'
+        # only 'tokens' gives forward()'s bits: fp8_matvec4_rows sums in fp8_matvec4's order, not fp8_matvec_cvt_tiles'.
+        if many_linear not in ('tokens', 'rows'):
+            raise ValueError("many_linear must be 'tokens' or 'rows'")
+        self.many_linear = many_linear
         # prefill_attention: prefill_chunk's attention a token at a time with forward()'s kernels ('tokens'), or in the
         # MHA form DeepSeek's and SGLang's prefill use ('mha': kv_b_proj expands every cached key's latent to its keys
         # and values, then one causal mha_prefill launch for the chunk; past index_topk, the indexer's scores and a
@@ -2317,9 +2325,10 @@ class ResidentGLM:
         logits and the final hidden state (after model.norm) of every position, bit for bit what
         forward() gives one token at a time. MTP verification (glm_vx/speculative.py, #16).
 
-        The projections run once for all the tokens: with fp8_kernels='x4', FP8 Linears through
-        fp8_matvec4_rows, which reads each weight once for up to four vectors; other formats run
-        their kernel per token. Everything else runs per token, in order, so each token's attention
+        The projections run once for all the tokens (many_linear='rows'): with fp8_kernels='x4', FP8 Linears
+        through fp8_matvec4_rows, which reads each weight once for up to four vectors; other formats run
+        their kernel per token. many_linear='tokens' runs forward()'s kernel a token at a time, which for
+        fp8_kernels='cvt' is the only way to forward()'s bits. Everything else runs per token, in order, so each token's attention
         and indexer see the cache rows of the tokens before it, and each token keeps its own
         top-k for the shared-indexer layers.
 
@@ -2511,7 +2520,12 @@ class ResidentGLM:
         return matrix.view((width,), offset=i * width * 4)
 
     def _project_many(self, prefix, x, out, count, bias=False):
-        """out[i] = W x[i] for i < count, each row what _linear(prefix, x[i], out[i], bias) writes."""
+        """out[i] = W x[i] for i < count, each row what _linear(prefix, x[i], out[i], bias) writes (with many_linear='rows'
+        in fp8_matvec4's or bf16_matvec4's order, which is forward()'s only for those kernels)."""
+        if self.many_linear == 'tokens':  # forward()'s kernel a row
+            for i in range(count):
+                self._linear(prefix, self._many_row(x, i), self._many_row(out, i), bias)
+            return out
         fmt = self._format(prefix)
         rows, cols = out.shape[1], x.shape[1]
         if fmt == 'fp8' and self.fp8_kernels in ('x4', 'fma', 'cvt', 'cublaslt') and cols % 16 == 0:
@@ -2779,6 +2793,10 @@ class ResidentGLM:
         return -(-MANY_TOKENS * slots // 64) * 64
 
     def _mlp_many(self, prefix, x, out, count):
+        if self.many_linear == 'tokens':  # forward()'s _mlp a row: its gate and up in one launch where it fuses them
+            for i in range(count):
+                self._mlp(prefix, self._many_row(x, i), self._many_row(out, i))
+            return out
         width = self._out_features(prefix + '.gate_proj')
         gate, up, act = (self._many(name, width) for name in ('gate', 'up', 'act'))
         self._project_many(prefix + '.gate_proj', x, gate, count)

@@ -1012,30 +1012,38 @@ impl Engine {
   // The feed-forward of layer `l` on self.norm; the buffer holding its output.
   pub fn feed_forward(self : &mut Engine, l : i32) -> Result<i32, Vec<u8>> {
     if self.layers[l].dense {
-      let la = self.layers[l];
-      let inter = la.gate.rows;
-      let mut a = Args::new();
-      a.t1(self.act, 0i64, inter);
-      a.t1(la.gate.codes, 0i64, la.gate.rows * la.gate.cols / 4i64);
-      a.t1(la.gate.scales, 0i64, ceil_div(la.gate.rows, 128i64) * ceil_div(la.gate.cols, 128i64));
-      a.t1(la.up.codes, 0i64, la.up.rows * la.up.cols / 4i64);
-      a.t1(la.up.scales, 0i64, ceil_div(la.up.rows, 128i64) * ceil_div(la.up.cols, 128i64));
-      a.t1(self.norm, 0i64, self.hidden);
-      a.t1(self.expert_zero, 0i64, 1i64);
-      a.i(1);
-      a.i(1);
-      a.i(inter as i32);
-      a.i(0);
-      a.i(inter as i32);
-      a.i(self.hidden as i32);
-      self.spawn_args(self.k.moe_gate_up, &a)?;
-      let down = self.layers[l].down;
-      self.tiles(self.ffn_out, 0i64, &down, self.act, 0i64)?;
-      return Result<i32, Vec<u8>>::Ok(self.ffn_out);
+      let norm = self.norm;
+      let ffn_out = self.ffn_out;
+      return self.mlp_on(l, norm, 0i64, ffn_out, 0i64);
     }
     let norm = self.norm;
     let moe_sum = self.moe_sum;
     return self.experts_on(l, norm, 0i64, moe_sum, 0i64);
+  }
+
+  // The dense MLP of layer `l` (`_mlp`: gate and up in one fp8_moe_cvt_gate_up launch of one expert, then down)
+  // on the row at byte `x_at` of `x` into the row at byte `out_at` of `out` (forward_many's rows too); returns `out`.
+  pub fn mlp_on(self : &mut Engine, l : i32, x : i32, x_at : i64, out : i32, out_at : i64) -> Result<i32, Vec<u8>> {
+    let la = self.layers[l];
+    let inter = la.gate.rows;
+    let mut a = Args::new();
+    a.t1(self.act, 0i64, inter);
+    a.t1(la.gate.codes, 0i64, la.gate.rows * la.gate.cols / 4i64);
+    a.t1(la.gate.scales, 0i64, ceil_div(la.gate.rows, 128i64) * ceil_div(la.gate.cols, 128i64));
+    a.t1(la.up.codes, 0i64, la.up.rows * la.up.cols / 4i64);
+    a.t1(la.up.scales, 0i64, ceil_div(la.up.rows, 128i64) * ceil_div(la.up.cols, 128i64));
+    a.t1(x, x_at, self.hidden);
+    a.t1(self.expert_zero, 0i64, 1i64);
+    a.i(1);
+    a.i(1);
+    a.i(inter as i32);
+    a.i(0);
+    a.i(inter as i32);
+    a.i(self.hidden as i32);
+    self.spawn_args(self.k.moe_gate_up, &a)?;
+    let down = self.layers[l].down;
+    self.tiles(out, out_at, &down, self.act, 0i64)?;
+    return Result<i32, Vec<u8>>::Ok(out);
   }
 
   // The routed experts (the shared one folded in) of layer `l` on the row at byte `x_at` of `x` into the

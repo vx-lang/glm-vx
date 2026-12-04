@@ -76,7 +76,7 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
     kv_cache_rows : kv_k, index_key_rows : key_k, iq_rows : iq_k, cols_cvt_rows : cols_k, heads_cvt_rows : heads_k,
     q_rope_rows : rope_k, mla_tc_rows : tc_k, merge_rows : merge_k, concat_rows : concat_k, rmsnorm_rows : norm_k,
     swiglu : swiglu_k, peers : Vec<i32>::new(), peer_epochs : Vec<i32>::new(), selected_count : 0i64,
-    argmax_rows : argmax_rows_k, token_ids : token_ids, moe_rows : false, draft_event : -1, verify_event : -1,
+    argmax_rows : argmax_rows_k, token_ids : token_ids, moe_rows : false, linear_tokens : true, draft_event : -1, verify_event : -1,
   };
   e.mt.push(m);
   for _c in 0..(MANY + 1i64) {
@@ -224,9 +224,17 @@ fn rows_inputs(e : &mut Engine, emb : i32, emb_at : i64, steps_at : i64, rows : 
   return e.spawn_args(k, &a);
 }
 
-// _project_many for a block-FP8 Linear: out[i] = W x[i] for i < count, fp8_matvec4_rows on slabs of up
-// to four rows (each weight read once a slab).
+// _project_many for a block-FP8 Linear: out[i] = W x[i] for i < count, the decode step's
+// fp8_matvec_cvt_tiles a row (many_linear='tokens'), or fp8_matvec4_rows on slabs of up to four rows (each
+// weight read once a slab).
 fn fp8_many(e : &mut Engine, w : Fp8, x : i32, out : i32, count : i64) -> Result<i32, Vec<u8>> {
+  let tokens = e.mt[0].linear_tokens;
+  if tokens {
+    for i in 0..count {
+      e.tiles(out, i * w.rows * 4i64, &w, x, i * w.cols * 4i64)?;
+    }
+    return Result<i32, Vec<u8>>::Ok(out);
+  }
   let mut first = 0i64;
   while first < count {
     let m = lo(4i64, count - first);
@@ -245,8 +253,23 @@ fn fp8_many(e : &mut Engine, w : Fp8, x : i32, out : i32, count : i64) -> Result
   return Result<i32, Vec<u8>>::Ok(out);
 }
 
-// _project_many for a BF16 Linear: bf16_matvec4_rows on slabs of up to four rows.
+// _project_many for a BF16 Linear: the decode step's bf16_matvec4 a row (many_linear='tokens'), or
+// bf16_matvec4_rows on slabs of up to four rows.
 fn bf16_many(e : &mut Engine, w : Bf16, x : i32, out : i32, count : i64) -> Result<i32, Vec<u8>> {
+  let tokens = e.mt[0].linear_tokens;
+  if tokens {
+    for i in 0..count {
+      let mut a = Args::new();
+      a.t1(out, i * w.rows * 4i64, w.rows);
+      a.t1(w.buf, 0i64, w.rows * w.cols / 2i64);
+      a.t1(x, i * w.cols * 4i64, w.cols);
+      a.i(w.rows as i32);
+      a.i(w.cols as i32);
+      let k = e.k.bf16_matvec4;
+      e.spawn_args(k, &a)?;
+    }
+    return Result<i32, Vec<u8>>::Ok(out);
+  }
   let mut first = 0i64;
   while first < count {
     let m = lo(4i64, count - first);
@@ -766,6 +789,14 @@ fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Resul
   let la = e.layers[l];
   let hidden = e.hidden;
   let out = many_of(e, "ffn_out" as *const u8, 7, hidden)?;
+  let tokens = e.mt[0].linear_tokens;
+  if la.dense && tokens {
+    // _mlp_many with many_linear='tokens': the decode step's _mlp a row.
+    for i in 0..count {
+      e.mlp_on(l, norm, i * hidden * 4i64, out, i * hidden * 4i64)?;
+    }
+    return Result<i32, Vec<u8>>::Ok(out);
+  }
   if la.dense {
     let width = la.gate.rows;
     let gate = many_of(e, "gate" as *const u8, 4, width)?;

@@ -330,6 +330,18 @@ def test_rows_attention_is_the_token_paths_bits():
     assert got[4] == want[4]
 
 
+def test_token_linears_give_forwards_bits():
+    # many_linear='tokens': forward()'s kernels a row (fp8_matvec_cvt_tiles, the dense MLP's fp8_moe_cvt_gate_up), so with
+    # many_attention='rows' and the experts a token at a time the verify step is forward() bit for bit: logits, the next
+    # token's and every cache byte.
+    model = tc_model()
+    one, got = rows_run(model, None), rows_run(model, 'rows', many_linear='tokens')
+    assert_same_rows(one, got)
+    assert 'fp8_matvec4_rows' not in got[3] and 'bf16_matvec4_rows' not in got[3]
+    with pytest.raises(ValueError, match='many_linear must be'):
+        ResidentGLM(model, ctx=Context(), max_tokens=32, **TC, many_linear='grouped')
+
+
 def test_rows_attention_under_two_ranks_pads_the_heads():
     # Tensor parallelism over 2 ranks: 8 heads a rank, padded to mla_tc_at's 16 (GLM-5.3 over 8 GPUs has 8 a rank).
     # Every split Linear's slice on 128-wide FP8 scale blocks (gpu/test_tp.aligned_fp8_model): nope 16 + rope 64
