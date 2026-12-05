@@ -489,6 +489,103 @@ TP.
 Peers could take a multi-row MoE kernel (2-4 tokens' experts in one launch, a shared expert read once) and
 multi-query mla_tc_at (k + 1 queries a launch).
 
+**Status (2026-11-19 night, CPU emulator only; nothing measured on a GPU yet).**
+- Step 1 done (177727b): gpu/tp.py's rules shard model.layers.78 like a MoE layer; eh_proj is replicated.
+- Step 2 is done another way. forward_many (the decode kernels a row at a time, not prefill_chunk) runs under TP:
+  per-row all-reduces, and argmax_pair per row with one all-gather of the pairs. lm_head is read once a verify step
+  with bf16_matvec4_rows (ed9d2c0). Two emulated ranks give greedy decoding's tokens with 1 and 3 drafts a step.
+- Step 5 done (c046fc5 and later). gpu/speculative.Speculator takes a step at a time.
+  - `ResidentGLM(mtp=True, mtp_drafts=K)` makes ResidentSequenceModel serve greedy requests through it. It keeps
+    the prompt's hidden states from prefill_token or prefill_chunk.
+  - The scheduler emits each step's tokens with the stop and length checks.
+  - Under TP, rank 0 sends `V token budget`, and each follower (tp_serve.replay) runs its own Speculator over the
+    same prompt state.
+  - Serve with `--tp-option mtp=true --tp-option mtp_drafts=3`.
+- Step 4, its first half: a round on device inputs (`ResidentGLM.device_drafts()`: graph=True with gpu/spawn's
+  rows_inputs and token_next built).
+  - Before, every MTP step and verify step uploaded its inputs. `upload()` waits for all the context's work
+    (gpu/runtime.py), so each draft cost two waits (the upload, the token read back), and the verify step two more.
+  - `rows_inputs` makes an MTP step's or a verify step's inputs on the device, from device_step's embedding and
+    position tables. The token comes as a value, or as a draft from the round's token list.
+  - `mtp_step(draft_slot=j)` leaves draft j in that list (`token_next`), and the next draft reads it
+    (`token_slot`). `forward_many(drafts=K)` verifies them and reads the tokens and the drafts back once.
+  - The accepted drafts' catch-up rows use device inputs too. A round uploads nothing and waits once.
+  - The tokens and per-round acceptance equal the host round's (emulator: one GPU, and two ranks with the served
+    options). `mtp_device_inputs = False` keeps the host round, for an A/B.
+  - Not done: launching the next round's first draft before the host reads the verify step (accept on the device).
+- Step 3 (the cheap 2-4 row step: multi-row MoE) is not done.
+  - With graph=True, forward_many and mtp_step are graphs of their own: one per token count, and one per
+    reuse_selection.
+  - The routed experts still run a row at a time. Step 3 is to read them once.
+  - A verify step sums all its rows over the ranks in one all-reduce per sum point (`_tp_sum_rows`), not one per
+    row: 2 a layer, as decode. Bits are per-row _tp_sum's (rank-order sums per element).
+    - Checked on two emulated ranks with the all-gather sum.
+    - The one-shot (PeerSum) form, with one PeerSum per row count, is checked only on a GPU (tp_real --mtp).
+  - The verify step runs its row-wise steps (RMSNorms, residual adds, the FFN's copies) once over the rows, with
+    their bits. On the tiny model it launches 600 kernels against 147 for a decode step (4 rows). The rest is
+    per row: attention, the router, the routed experts, RoPE, SwiGLU.
+  - Then the experts' sums and the heads' values go straight into each token's row (no copies), q_a's RMSNorm runs
+    once over the rows, and the dense MLP's SwiGLU once over them. With the served options on the 4-layer FP8 model:
+    a decode step 94 launches, the verify step of 1, 2, 4 tokens 118, 183, 315 (125, 202, 358 before): about 16 a
+    layer for each token after the first. The per-row rest is attention (cache rows, the indexer, MLA), RoPE, the
+    router and the routed experts: step 3's multi-row kernels.
+  - mtp_step(head=False) writes the MTP layer's cache rows without the shared head or lm_head. It is used for the
+    accepted drafts' rows and the prompt's rows.
+  - TTFT with MTP: the prompt's MTP rows run with prefill_chunk's kernels.
+    - `mtp_prefill_chunk`: the MTP layer over a chunk's rows, with eh_proj's input rows from `concat_rows`.
+    - gpu/speculative.PromptRows runs it after each prefill_chunk, so one chunk costs one mtp_prefill_chunk and one
+      mtp_step (the chunk's last row waits for the next token). Before, it was one mtp_step a prompt token.
+    - Rank 0 and the followers each keep a PromptRows.
+  - The first GPU run (validation/tp_real --mtp K) will show what this costs. Its `mtp_costs` (at the 1000-token
+    context) times a forward() step, a device step (the served greedy path), the verify step of 1-4 tokens, an MTP
+    draft and an MTP catch-up row.
+
+**Status (2026-11-23): the target, and the step-3 pieces so far (CPU emulator only).**
+- **What SGLang does with MTP on our node** (z61, three rounds on the same 8x H200, EAGLE 5 steps, 6 draft tokens):
+  2.19 ms a token on W1, 3.86 on ShareGPT, 2.27 on W3, against our 8.52 / 8.30 / 9.54 without MTP. Its verify
+  rounds take about 13 ms and accept a median 3.9-4.0 tokens.
+- **What that asks of us.** With the same acceptance (the same MTP layer, greedy), a round of 5 drafts and a
+  6-token verify step has to fit in about 12.7 ms to match ShareGPT. That is a verify step of about 1.3x a decode
+  step and drafts of about 0.3 ms.
+- **Why today's verify step can't.** Attention, the indexer, RoPE, the router and the routed experts run once per
+  token. Each extra token costs about 16 launches a layer and, by the decode profile, roughly 4-5 ms over 78 layers,
+  so speculation would about break even.
+- **`many_moe='grouped'`** (new option, default 'rows'): with two tokens or more, a verify step's routed experts
+  take prefill_moe='grouped''s path: the router over the rows, then one grouped block-FP8 GEMM each for gate, up
+  and down. So each distinct expert is read once for every token that picked it. Its buffers are sized for
+  MANY_TOKENS (_many_grouped_capacity), so the GEMM's grid fits a verify step, not a 2048-row chunk. Its values
+  are close to forward()'s, not equal (e4m3 inputs, as SGLang's); one token keeps forward()'s kernels.
+- **MANY_TOKENS 4 -> 8:** fp8_matvec4_rows and bf16_matvec4_rows take slabs of four rows, still forward()'s bits a
+  row with fp8_kernels='x4'.
+- **validation/rank_profile.py `--verify`:** times forward_many of 1-8 tokens at one TP8 rank's shapes on one GPU,
+  against the decode step. `--nsys-verify N` profiles one replay. Run with `--options '{"many_moe": "grouped"}'` and
+  without for the A/B.
+- **`many_attention='rows'`** (new option, default 'tokens'; needs graph, fused_attention and mla_kernel='tc'):
+  a verify step's attention with each kernel launched once for all its tokens, not once a token. Seven new
+  kernels, each the decode kernel with a row dimension, reading each token's position, counts and cos and sin from
+  its input row, so a graph of a token count replays at any position:
+  - `kv_cache_rows_at`: both cache rows (kv_a_layernorm, RoPE, bf16), for `_rmsnorm` + `kv_rows_bf16_at` a token.
+  - `index_key_rows_at`: the indexer's key rows, for `index_key_at` a token.
+  - `fp8_matvec_cols_cvt_rows` and `fp8_matvec_heads_cvt_rows`: the two FP8 absorbs.
+  - `mla_q_rope_bf16_rows_at`, `mla_tc_rows_at` and `mla_flash_merge_rows_at`: the queries, MLA and the merge.
+  - Past index_topk, each token's indexer scores and top-k still run a token at a time (`_index_scores`, split out
+    of `_index_core`), after one launch each for the queries' RoPE (`iq_rows_prefill`) and the head weights' scale.
+  - The cache rows are written for all the tokens first; a token's selection never holds a later token's position,
+    so the results do not change.
+  - On the CPU emulator, each kernel is its decode kernel a row at a time, bit for bit
+    (gpu/test_spawn_verify_host.py), and forward_many with 'rows' gives many_attention='tokens''s bits: logits and
+    every cache byte, on one rank and on two ranks with 8 heads padded to 16 (gpu/test_resident_many.py). The
+    served index kernels (index_mma) run only on a GPU, so the CPU tests use index_scores_at and topk_select_at.
+  - Launches a layer for the attention after the projections: 7 a token before (9 to 13 on a full indexer's
+    layer, 1 in 4 of GLM-5.3's layers), 6 for all the tokens now (8 to 10 on a full indexer's layer, plus 2 a
+    token past index_topk). Not run on a GPU yet.
+- **Next, in order:**
+  1. One GPU: rank_profile --verify 1,2,4,6,8 with and without `{"many_moe": "grouped", "many_attention": "rows"}`
+     (and each alone), `--nsys-verify 6`, which waits on the budget.
+  2. The remaining per-token work: the indexer's scores and top-k past index_topk (a rows scores kernel that
+     reads each key once for all the tokens), and accept on the device.
+  3. Then 8 GPUs against SGLang with MTP, three rounds.
+
 ### 9. Decode ideas from Xingyu Dang's megakernel post (vx-7e's summary, 2026-11-19; not filed as issues yet)
 
 Source: https://dangxingyu.github.io/megakernel/ (repo github.com/dangxingyu/megakernel-zoo). Per vx-7e's summary:

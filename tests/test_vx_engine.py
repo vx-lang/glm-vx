@@ -24,7 +24,7 @@ import pytest
 
 from glm_vx import link as L
 from tests.front_server import FRONT, free_port, listening
-from tests.vx_engine import (ROOT, SAMPLE_CHECK, SERVE, PyLink, VxLink, python_engine, serve_args)
+from tests.vx_engine import (ROOT, SAMPLE_CHECK, SERVE, HashResident, PyLink, VxLink, python_engine, serve_args)
 
 pytestmark = pytest.mark.skipif(not SERVE.exists(), reason='needs host/serve/build.sh')
 
@@ -150,6 +150,67 @@ def test_eos_stops_a_request_unless_ignore_eos():
     assert vx[2][-1]['reason'] == 'length'
 
 
+# --------------------------------------------------------------- MTP (--mtp K)
+def _greedy_tokens(prompts, **engine):
+    """Each prompt's greedy tokens from the Python engine, one request at a time."""
+    scheduler, _r, _ = python_engine(**engine)
+    out = []
+    for prompt, n in prompts:
+        req = scheduler.submit(prompt, n)
+        tokens = []
+        while (e := req.events.get(timeout=10))['type'] == 'token':
+            tokens.append(e['token_id'])
+        out.append(tokens)
+    scheduler.close()
+    return out
+
+
+@pytest.mark.parametrize('mtp,prefill_chunk,prefill_rows', [(3, 16, 8), (1, 16, 16), (7, 5, 3), (3, 1, 1), (5, 64, 2048)])
+def test_mtp_greedy_requests_give_pythons_frames(mtp, prefill_chunk, prefill_rows):
+    """--mtp K: the greedy tokens of each request are plain greedy decoding's, several a speculative step, with the
+    same frames as the Python engine's (one-token prompts and requests of one or two tokens among them)."""
+    frames = [L.submit_frame(i + 1, prompt, n) for i, (prompt, n) in enumerate(GREEDY)]
+    vx, py = both(frames, len(GREEDY), vocab=1000, prefill_chunk=prefill_chunk, prefill_rows=prefill_rows, mtp=mtp)
+    assert vx == py
+    plain = _greedy_tokens(GREEDY, vocab=1000, prefill_chunk=prefill_chunk, prefill_rows=prefill_rows)
+    for i, tokens in enumerate(plain):
+        assert [r['token_id'] for r in vx[i + 1] if r['kind'] == 'token'] == tokens
+        assert vx[i + 1][-1]['reason'] == 'length'
+
+
+def test_mtp_steps_accept_some_drafts():
+    """The test model's drafts disagree with the model now and then: steps accept all, some or none of theirs."""
+    r = HashResident(1000, 256, 8, mtp_drafts=3)
+    for t in range(10):
+        r._feed(t)
+    lengths, token = [], 7
+    for _ in range(40):
+        got = r.speculate(token, 4)
+        lengths.append(len(got))
+        token = got[-1]
+    assert {1, 2, 3, 4} <= set(lengths), lengths
+
+
+def test_mtp_eos_inside_a_step_stops_the_request():
+    """A stop token among a step's accepted drafts ends the request there, as Scheduler._emit does."""
+    prompt = [3, 17, 5]
+    tokens = _greedy_tokens([(prompt, 12)], vocab=1000)[0]
+    eos = tokens[4]
+    frames = [L.submit_frame(1, prompt, 12), L.submit_frame(2, prompt, 12, ignore_eos=True)]
+    vx, py = both(frames, 2, vocab=1000, eos=(eos,), mtp=4)
+    assert vx == py
+    assert vx[1][-1]['reason'] == 'stop' and vx[1][-1]['completion_tokens'] == tokens.index(eos) + 1
+    assert vx[2][-1]['reason'] == 'length' and vx[2][-1]['completion_tokens'] == 12
+
+
+def test_mtp_mixed_greedy_and_sampled_requests():
+    """With --mtp, a sampled request still takes a token a step from its logits (F token 1)."""
+    reqs = [([1, 2, 3], 9, 0.0, 0), ([1, 2, 3], 6, 1.0, 4), ([9], 5, 0.0, 0), ([9, 9], 4, 0.3, 1), ([5] * 20, 8, 0.0, 0)]
+    frames = [L.submit_frame(i + 1, p, n, temperature=t, seed=s) for i, (p, n, t, s) in enumerate(reqs)]
+    vx, py = both(frames, len(reqs), vocab=1000, prefill_chunk=4, prefill_rows=3, mtp=3)
+    assert vx == py
+
+
 def test_bad_values_are_the_requests_error():
     bad = [L.submit_frame(1, [1000], 3), L.submit_frame(2, [], 3), L.submit_frame(3, [1], 0),
            L.submit_frame(4, [1], 3, temperature=-1.0), L.submit_frame(5, [1], 3, temperature=math.nan),
@@ -249,6 +310,36 @@ def test_followers_get_locksteps_commands(tmp_path):
         lines = (tmp_path / f'commands.{r}').read_text().splitlines()
         assert lines == python_lines + ['Q'], r
     assert any(line.startswith('S') for line in python_lines) and any(line.startswith('C 0') for line in python_lines)
+
+
+def test_followers_get_locksteps_commands_with_mtp(tmp_path):
+    """--tp 3 --mtp 3: the followers get Lockstep's lines, with the prompt's last token as F token 2 and the
+    speculative steps as V token budget."""
+    reqs = [([1, 2, 3], 9, 0.0, 0), ([1, 2, 3], 6, 1.0, 4), (list(range(20)), 7, 0.0, 0), ([44], 5, 0.0, 0),
+            ([44], 1, 0.0, 0), ([5] * 11, 2, 0.0, 0)]
+    engine = dict(vocab=1000, prefill_chunk=8, prefill_rows=3, mtp=3)
+    vx = VxLink(serve_args(**engine, ranks=3, command_log=tmp_path / 'commands'))
+    _s, _r, recorders = python_engine(**engine, followers=2)
+    py = PyLink(_s)
+    try:
+        for i, (p, n, t, s) in enumerate(reqs):
+            f = L.submit_frame(i + 1, p, n, temperature=t, seed=s)
+            vx.send(f)
+            py.send(f)
+            vx.wait_for(finished(i + 1))
+            py.wait_for(finished(i + 1))
+    finally:
+        rc = vx.close()
+        py.close()
+    assert rc == 0, vx.stderr.decode()
+    python_lines = recorders[0].stdin.lines
+    for r in (1, 2):
+        lines = (tmp_path / f'commands.{r}').read_text().splitlines()
+        assert lines == python_lines + ['Q'], r
+    assert any(re.fullmatch(r'F \d+ 2', line) for line in python_lines)
+    assert any(line.startswith('V ') for line in python_lines) and any(line.startswith('F ') and line.endswith(' 1')
+                                                                       for line in python_lines)
+    assert not any(line[0] in 'DSW' for line in python_lines)
 
 
 def test_a_follower_that_exits_stops_the_server(tmp_path):

@@ -126,3 +126,21 @@ def test_prefill_tokens_takes_the_prompt_before_its_last_token():
         assert chunked.chunks==[[1,2,3,4],[5,6]]
         assert chunked.greedy_calls==3 and chunked.forward_calls==0
     finally:s.close();c.close()
+
+class SpeculativeModel(GreedyModel):
+    """speculative_tokens (MTP speculative decoding, #63): up to 3 greedy tokens a call, cut to the budget."""
+    def __init__(self):super().__init__();self.calls=[]
+    def speculative_tokens(self,t,c,budget):
+        out=[]
+        for _ in range(min(3,budget)):
+            t=int(np.argmax(Model.forward(self,t,c)));out.append(t)
+        self.calls.append(len(out));return out
+
+def test_speculative_tokens_emit_several_tokens_a_step_with_the_same_output():
+    plain,spec=Model(),SpeculativeModel()
+    s,p=Scheduler(plain,prefill_chunk=4),Scheduler(spec,prefill_chunk=4)
+    try:
+        want=collect(s.submit([1,2,3],8))[0]
+        assert collect(p.submit([1,2,3],8))[0]==want
+        assert spec.calls and max(spec.calls)==3 and sum(spec.calls)==7  # 8 tokens: the prompt's then 7 speculative
+    finally:s.close();p.close()

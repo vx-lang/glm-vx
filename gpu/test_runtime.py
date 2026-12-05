@@ -535,6 +535,31 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.library.launches, [])
 
 
+    def test_an_early_launch_asks_for_programmatic_stream_serialization(self):
+        # Kernel.launch(early=True) (programmatic dependent launch, Vx PR #3675's waits_for_earlier_kernels):
+        # cuLaunchKernelEx with the launch's grid, block, shared bytes and stream, and one attribute,
+        # CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION (6) = 1; CUDA's struct layouts.
+        from gpu.runtime import _LaunchAttribute, _LaunchConfig
+        self.assertEqual(C.sizeof(_LaunchAttribute), 72)
+        self.assertEqual((_LaunchConfig.stream.offset, _LaunchConfig.attrs.offset, _LaunchConfig.num_attrs.offset,
+                          C.sizeof(_LaunchConfig)), (32, 40, 48, 56))
+        tensor, stream = self.context.tensor((1,)), self.context.stream()
+        seen = []
+        original = self.library.dispatch
+
+        def dispatch(name, args):
+            if name == "cuLaunchKernelEx":
+                config = args[0]._obj
+                attribute = config.attrs[0]
+                seen.append((tuple(config.grid), tuple(config.block), config.shared_bytes, config.stream,
+                             config.num_attrs, attribute.id, int.from_bytes(bytes(attribute.value[:4]), 'little')))
+                return 0
+            return original(name, args)
+        self.library.dispatch = dispatch
+        self.module().kernel("test").launch((3, 2), 64, [tensor], stream=stream, early=True)
+        self.assertEqual(seen, [((3, 2, 1), (64, 1, 1), 0, stream.handle.value, 1, 6, 1)])
+        self.assertNotIn("cuLaunchKernel", [name for name, _ in self.library.calls])
+
     def test_launch_error_propagates_and_preserves_ownership(self):
         tensor = self.context.tensor((1,))
         kernel = self.module().kernel("test")

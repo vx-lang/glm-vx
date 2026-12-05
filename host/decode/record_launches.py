@@ -373,7 +373,22 @@ def record_peers(recorder):
     """gpu/tp.PeerSum on the recorder: its own allocation (context.allocate) and the other ranks' (PeerBuffer) are
     allocations, and its views (DeviceTensor) the recorder's tensors."""
     import gpu.runtime
+    import gpu.tp
     recorder.allocate = lambda nbytes: _Buffer(recorder, nbytes)
+    real = gpu.tp.handles_by_collective
+
+    def handles_unlogged(*args, **kwargs):
+        # The IPC handles' exchange of a PeerSum made mid-run (forward_many's, a row count): its upload and
+        # all_gather are not steps' work, and glm_decode exchanges handles outside its log, as join does.
+        exchange = real(*args, **kwargs)
+
+        def quiet(handle):
+            events = len(recorder.events)
+            out = exchange(handle)
+            del recorder.events[events:]
+            return out
+        return quiet
+    gpu.tp.handles_by_collective = handles_unlogged
     gpu.runtime.PeerBuffer = lambda context, handle, nbytes: _Buffer(recorder, nbytes)
     gpu.runtime.DeviceTensor = lambda buffer, shape, dtype='float32', offset=0: Tensor(
         recorder, buffer.allocation, shape, dtype, offset)
@@ -401,13 +416,16 @@ def name_allocations(resident, recorder):
     for key, value in (resident._device or {}).items():
         visit(value, 'device.' + key)
     for key, value in vars(resident).items():
-        if key in ('_weights', '_device', 'model', 'config', 'ctx', '_grouped', '_tp_peers'):
+        if key in ('_weights', '_device', 'model', 'config', 'ctx', '_grouped', '_tp_peers', '_tp_peers_many'):
             continue
         visit(value, key)
     peers = getattr(resident, '_tp_peers', None)  # gpu/tp.PeerSum: each rank's allocation by its data view
     if peers is not None:
         for key, value in vars(peers).items():
             visit(value, f'_tp_peers.{key}')
+    for count, many in resident.__dict__.get('_tp_peers_many', {}).items():  # forward_many's PeerSum a row count
+        for key, value in vars(many).items():
+            visit(value, f'_tp_peers_many[{count}].{key}')
     grouped = getattr(resident, '_grouped', None)  # gpu/fp8_gemm.py's FP8GroupedGEMM: named by what it was made for
     if grouped is not None:
         named = lambda pointer: names.get(_address(pointer)[0], 'unnamed')
@@ -421,6 +439,56 @@ def name_allocations(resident, recorder):
         allocation.name = names.get(allocation.id, f'unnamed#{allocation.id}')
 
 
+# glm_decode --mtp's verify step (#16): the attention kernels and each Linear once for all its tokens (the Linears with
+# the decode step's bits), and the routed experts grouped.
+MTP_OPTIONS = dict(mtp=True, many_attention='rows', many_moe='grouped', many_linear='rows')
+
+
+def record_mtp(resident, ctx, prompt, drafts, rounds, accept, generate=None):
+    """--mtp: MTP speculative greedy decoding of the prompt as a greedy request of glm-vx-serve --mtp and
+    glm_decode --mtp run it (gpu/resident.ResidentSequenceModel with mtp_drafts, gpu/speculative.PromptRows and
+    Speculator, #16):
+    - each prefill_chunk of the prompt but its last token, with the MTP layer's rows for it;
+    - the last prompt token as a decode step, then its final hidden state downloaded (the server's forward(
+      logits='greedy'), recorded as device_step, the same kernels on the same inputs: glm_decode's Engine::step);
+    - then Speculator steps, the first one making the speculator (the server's first V): `rounds` steps of up to
+      `drafts` drafts, or with `generate` (the request's max_tokens) steps until that many tokens, each with what
+      is left as its budget (a step drafts at most budget - 1). A step is the drafts, a verify step and the
+      accepted drafts' MTP rows, from the token the step before chose.
+    The recorder reads zeros, so every draft agrees with its verified token; accept (if given) makes each step
+    accept that many instead."""
+    from gpu import speculative
+    if accept is not None:
+        real = speculative.draft_and_verify
+
+        def forced(*args, **kwargs):
+            got, verified, hiddens = real(*args, **kwargs)
+            if accept < len(got):
+                got = list(got)
+                got[accept] = verified[accept] + 1
+            return got, verified, hiddens
+        speculative.draft_and_verify = forced
+    rows, size = speculative.PromptRows(resident), resident.prefill_rows
+    for start in range(0, len(prompt) - 1, size):
+        chunk = prompt[start:min(start + size, len(prompt) - 1)]
+        ctx.log('chunk_begin', start=start, count=len(chunk))
+        resident.prefill_chunk(chunk)
+        rows.chunk(chunk)
+        ctx.log('chunk_end', start=start, count=len(chunk))
+    ctx.log('phase_begin', label=f'last {resident.position}')
+    resident.device_step(prompt[-1])
+    rows.token(prompt[-1], np.frombuffer(resident.norm.download(), dtype=np.float32).copy())
+    ctx.log('phase_end')
+    token, spec, emitted, done = 0, None, 1, 0
+    while (done < rounds) if generate is None else (emitted < generate):
+        ctx.log('phase_begin', label=f'round {resident.position}')
+        if spec is None:
+            spec = rows.speculator(drafts)
+        got = spec.step(token, drafts + 1 if generate is None else generate - emitted)
+        token, emitted, done = got[-1], emitted + len(got), done + 1
+        ctx.log('phase_end')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('--checkpoint', required=True)
@@ -431,6 +499,16 @@ def main():
                                     'but the last token, in chunks of --prefill-rows, as ResidentSequenceModel feeds '
                                     'them), then a device_step of the last token and one from the token it chose')
     p.add_argument('--prefill-rows', type=int, default=PREFILL_OPTIONS['prefill_rows'])
+    p.add_argument('--mtp', type=int, default=0,
+                   help='with --prompt: MTP speculative greedy decoding with this many drafts a round (record_mtp)')
+    p.add_argument('--rounds', type=int, default=3, help='with --mtp: the rounds after the prompt')
+    p.add_argument('--accept', type=int, help='with --mtp: the drafts each round accepts (default: all)')
+    p.add_argument('--many-moe', choices=['grouped', 'rows'], default='grouped',
+                   help="with --mtp: the verify step's routed experts (glm_decode --mtp-moe)")
+    p.add_argument('--many-linear', choices=['tokens', 'rows'], default='rows',
+                   help="with --mtp: the verify step's Linears (glm_decode --mtp-linear)")
+    p.add_argument('--generate', type=int, help="with --mtp: steps until this many tokens (a request's max_tokens), "
+                                                 'each drafting at most what is left - 1, in place of --rounds')
     p.add_argument('--rank', type=int, default=0, help='with --ranks: this rank of a tensor-parallel job')
     p.add_argument('--ranks', type=int, default=1,
                    help="the job's ranks, as gpu/tp_serve.build_rank makes them (the README's one-shot sums)")
@@ -438,8 +516,13 @@ def main():
     args = p.parse_args()
     from gpu.resident import ResidentGLM
     from gpu.tp_serve import OPTIONS, load_model
-    model = load_model(args.checkpoint, args.layers)
+    # --mtp: the checkpoint's own config (validation/write_proxy --mtp keeps its MTP layer; proxy_config drops it)
+    model = load_model(args.checkpoint, None if args.mtp else args.layers)
     options = {**OPTIONS, **DECODE_OPTIONS}
+    if args.mtp and not args.prompt:
+        raise SystemExit('--mtp needs --prompt')
+    if args.mtp:
+        options.update(MTP_OPTIONS, many_moe=args.many_moe, many_linear=args.many_linear)
     if args.prompt:
         options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows)
         ctx = PrefillRecorder()
@@ -454,8 +537,11 @@ def main():
     resident = ResidentGLM(model, ctx=ctx, max_tokens=args.max_tokens, tp=tp, **options)
     if args.prompt:
         prompt = [int(t) for t in Path(args.prompt).read_text().split()]
-        if len(prompt) < 2:
-            raise SystemExit('a prefill needs a prompt of at least 2 tokens')
+        if len(prompt) < (1 if args.mtp else 2):
+            raise SystemExit('a prefill needs a prompt of at least 2 tokens (--mtp: 1)')
+    if args.prompt and args.mtp:
+        record_mtp(resident, ctx, prompt, args.mtp, args.rounds, args.accept, args.generate)
+    elif args.prompt:
         rows = resident.prefill_rows
         for start in range(0, len(prompt) - 1, rows):
             chunk = prompt[start:min(start + rows, len(prompt) - 1)]

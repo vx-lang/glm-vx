@@ -1,7 +1,8 @@
 // The engine's scheduler (#71, step 5): glm_vx/scheduler.py's Scheduler as server.py runs it for
 // --backend vx-gpu-resident (one sequence at a time, FIFO waiting, no prefix cache, no batched
 // prefill), over gpu/resident.py's ResidentSequenceModel (a greedy request's tokens chosen on the
-// device one step ahead; a sampled one's logits drawn from on the host, glm_serve/sample.vx).
+// device one step ahead, or with --mtp by MTP speculative decoding, several a step; a sampled one's
+// logits drawn from on the host, glm_serve/sample.vx).
 //
 // The same requests admitted, refused and ended, with the same messages, the same model calls in
 // the same order (so the followers get Lockstep's lines), and the same tokens. Its frames go to
@@ -34,6 +35,9 @@ struct Limits {
   prefill_rows : i64,
   vocab : i64,
   eos : Vec<i64>,
+  // ResidentGLM's mtp_drafts (--mtp K): greedy requests by MTP speculative decoding, each step up to
+  // this many drafts and several tokens; no step launched ahead (0: off).
+  mtp_drafts : i64,
 }
 
 struct Request {
@@ -414,6 +418,10 @@ impl Scheduler {
   // Scheduler._forward then _sample: the next token after `token`.
   fn next(self : &mut Scheduler, token : i32) -> Result<i32, Vec<u8>> {
     let greedy = self.active[0].temperature == 0.0f64;
+    if greedy && self.lim.mtp_drafts > 0i64 {
+      // forward_greedy with mtp_drafts: the prompt's last token, its hidden state kept (F token 2).
+      return self.res.forward_greedy(token);
+    }
     if greedy {
       let cursor = self.active[0].cursor;
       let n = self.active[0].tokens.len() as i64;
@@ -512,6 +520,10 @@ impl Scheduler {
         return Result<i32, Vec<u8>>::Ok(0);
       }
     } else {
+      let greedy = self.active[0].temperature == 0.0f64;
+      if greedy && self.lim.mtp_drafts > 0i64 {
+        return self.speculative_step(out);
+      }
       let t0 = Instant::now();
       let given = self.active[0].next_token;
       token = self.next(given)?;
@@ -523,6 +535,40 @@ impl Scheduler {
       self.finish(out, 3u8, Vec<u8>::new());
       return Result<i32, Vec<u8>>::Ok(0);
     }
+    let _more = self.emit(out, token);
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  // A greedy request's step with mtp_drafts (Scheduler._step's speculative_tokens): several tokens from
+  // the last one emitted, at most what the request has left, each emitted as one decoded token is (the
+  // output bound, then the stop and length checks, after each).
+  fn speculative_step(self : &mut Scheduler, out : &mut Out) -> Result<i32, Vec<u8>> {
+    let t0 = Instant::now();
+    let given = self.active[0].next_token;
+    let budget = self.active[0].max_tokens - self.active[0].generated;
+    let tokens = self.res.speculative(given, budget)?;
+    let dt = since(&t0);
+    self.active[0].decode_seconds = self.active[0].decode_seconds + dt;
+    let stop = self.active[0].cancelled;
+    if stop {
+      self.finish(out, 3u8, Vec<u8>::new());
+      return Result<i32, Vec<u8>>::Ok(0);
+    }
+    for i in 0..tokens.len() {
+      let bound = 1024i64 + self.active[0].max_events - 1i64;
+      if self.unread(out) >= bound {
+        self.finish(out, 0u8, lit("client output queue is full" as *const u8, 27));
+        return Result<i32, Vec<u8>>::Ok(0);
+      }
+      if !self.emit(out, tokens[i] as i32) {
+        return Result<i32, Vec<u8>>::Ok(0);
+      }
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  // Scheduler._emit: one generated token sent; false when that ended the request (stop or length).
+  fn emit(self : &mut Scheduler, out : &mut Out, token : i32) -> bool {
     let generated = self.active[0].generated + 1i64;
     self.active[0].generated = generated;
     self.active[0].next_token = token;
@@ -544,10 +590,13 @@ impl Scheduler {
     let max_tokens = self.active[0].max_tokens;
     if eos {
       self.finish(out, 2u8, Vec<u8>::new());
-    } else if generated >= max_tokens {
-      self.finish(out, 1u8, Vec<u8>::new());
+      return false;
     }
-    return Result<i32, Vec<u8>>::Ok(0);
+    if generated >= max_tokens {
+      self.finish(out, 1u8, Vec<u8>::new());
+      return false;
+    }
+    return true;
   }
 
   pub fn close(self : &mut Scheduler) -> void {

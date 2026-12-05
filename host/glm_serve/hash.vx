@@ -7,6 +7,12 @@
 //   h[0] = 0;  feeding token t at position p:  h[p + 1] = mix64(h[p] + (t + 1) * K + (p + 1))
 //   the logits after it:  logit[v] = f32(mix64(h[p + 1] ^ (v * K)) >> 40) * 2^-21 - 4   (exact in f32)
 //   a step's token: the first largest logit (numpy.argmax).
+// With --mtp K it also drafts, as gpu/speculative.Speculator.step's rule: a speculative step from token t
+// at position p with budget b takes k = min(K, b - 1) drafts (none on a one-token prompt's first step,
+// p = 1), draft j the greedy token after t and the drafts before it, except when mix64(state ^ D) % 4 is
+// 0 (D = 0x5BD1E995, state the one after them), then that token + 1 (mod VOCAB); it feeds t and the
+// drafts, accepts the drafts up to the first that is not the greedy token after the ones before it, and
+// moves to p + accepted + 1, returning the accepted drafts and the greedy token after them (at most b).
 import front::bytes;
 import std::vec;
 
@@ -33,9 +39,11 @@ struct HashModel {
   chosen : i32,
   tickets : i64,
   slots : Vec<i32>,
+  // --mtp K: the drafts a speculative step takes at most (0: none).
+  drafts : i64,
 }
 
-pub fn new_hash_model(vocab : i64, cap : i64) -> HashModel {
+pub fn new_hash_model(vocab : i64, cap : i64, drafts : i64) -> HashModel {
   let mut h = Vec<u64>::with_capacity((cap + 1i64) as i32);
   for _p in 0..(cap + 1i64) {
     h.push(0u64);
@@ -45,7 +53,12 @@ pub fn new_hash_model(vocab : i64, cap : i64) -> HashModel {
     slots.push(-1);
   }
   return HashModel { vocab : vocab, cap : cap, h : h, position : 0i64, device_position : -1i64, chosen : -1,
-                     tickets : 0i64, slots : slots };
+                     tickets : 0i64, slots : slots, drafts : drafts };
+}
+
+// The state after feeding `token` at `position` from `state`.
+fn next_state(state : u64, token : i64, position : i64) -> u64 {
+  return mix64(state + ((token as u64) + 1u64) * golden() + (position as u64 + 1u64));
 }
 
 fn fail<T>(p : *const u8, n : i32) -> Result<T, Vec<u8>>
@@ -65,7 +78,10 @@ impl HashModel {
 
   /// The logits after the last token fed.
   pub fn logits(self : &HashModel) -> Vec<f32> {
-    let state = self.h[self.position as i32];
+    return self.logits_of(self.h[self.position as i32]);
+  }
+
+  fn logits_of(self : &HashModel, state : u64) -> Vec<f32> {
     let scale = f32::from_bits(889192448u32);  // 2^-21
     let mut out = Vec<f32>::with_capacity(self.vocab as i32);
     for v in 0..self.vocab {
@@ -76,7 +92,11 @@ impl HashModel {
   }
 
   fn argmax(self : &HashModel) -> i32 {
-    let l = self.logits();
+    return self.argmax_of(self.h[self.position as i32]);
+  }
+
+  fn argmax_of(self : &HashModel, state : u64) -> i32 {
+    let l = self.logits_of(state);
     let mut best = 0;
     for v in 1..l.len() {
       if l[v] > l[best] {
@@ -143,5 +163,58 @@ impl HashModel {
     }
     self.device_position = -1i64;
     return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// A speculative step from `token` with at most `budget` tokens (the rule above); its tokens.
+  pub fn speculate(self : &mut HashModel, token : i32, budget : i64) -> Result<Vec<i64>, Vec<u8>> {
+    let start = self.position;
+    if budget < 1i64 || self.drafts < 1i64 {
+      return fail<Vec<i64>>("a speculative step needs --mtp and a budget" as *const u8, 43);
+    }
+    if token < 0 || token as i64 >= self.vocab {
+      return fail<Vec<i64>>("a token past the vocabulary" as *const u8, 27);
+    }
+    let mut k = if self.drafts < budget - 1i64 { self.drafts } else { budget - 1i64 };
+    if start == 1i64 {
+      k = 0i64;
+    }
+    if start + k + 1i64 > self.cap {
+      return fail<Vec<i64>>("the sequence exceeds max_tokens" as *const u8, 31);
+    }
+    let mut drafts = Vec<i64>::new();
+    let mut state = next_state(self.h[start as i32], token as i64, start);
+    for j in 0..k {
+      let best = self.argmax_of(state) as i64;
+      let draft = if mix64(state ^ 1540483477u64) % 4u64 == 0u64 { (best + 1i64) % self.vocab } else { best };
+      drafts.push(draft);
+      state = next_state(state, draft, start + 1i64 + j);
+    }
+    self.feed(token);
+    let mut verified = Vec<i64>::new();
+    verified.push(self.argmax() as i64);
+    for j in 0..k {
+      self.feed(drafts[j as i32] as i32);
+      verified.push(self.argmax() as i64);
+    }
+    let mut accepted = 0i64;
+    while accepted < k && drafts[accepted as i32] == verified[accepted as i32] {
+      accepted = accepted + 1i64;
+    }
+    self.position = start + accepted + 1i64;
+    self.device_position = -1i64;
+    let mut out = Vec<i64>::new();
+    for i in 0..accepted {
+      if (out.len() as i64) < budget {
+        out.push(drafts[i as i32]);
+      }
+    }
+    if (out.len() as i64) < budget {
+      out.push(verified[accepted as i32]);
+    }
+    return Result<Vec<i64>, Vec<u8>>::Ok(out);
+  }
+
+  pub fn position(self : &HashModel) -> i64 {
+    return self.position;
   }
 }

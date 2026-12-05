@@ -1,0 +1,19 @@
+// glm_vx_spawn_concat_rows (#63, item 8): out[r] = [a[r][0 .. n], b[r][0 .. n]] for the first rows rows (out [?, >= 2n],
+// a and b [?, >= n]): the MTP layer's eh_proj input rows, [enorm(embedding), hnorm(hidden)], for a prompt chunk.
+// spawn-include: device.vx
+
+pub extern fn glm_vx_spawn_concat_rows(out: &mut Tensor<f32, [?, ?], Memory::HBM>, a: &Tensor<f32, [?, ?], Memory::HBM>,
+                                       b: &Tensor<f32, [?, ?], Memory::HBM>, rows: i32, n: i32) -> void {
+  spawn on(Topology::Device) {
+    for r in 0..rows across blocks {
+      for c in 0..2 * n across lanes(256) {
+        if c < n {
+          out[r][c] = a[r][c];
+        } else {
+          out[r][c] = b[r][c - n];
+        }
+      }
+    }
+  }
+  return;
+}

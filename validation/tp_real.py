@@ -12,6 +12,10 @@ the weights go to the GPU on the first step. Then:
 
   python -m validation.tp_real --checkpoint ~/GLM-5.3 --ranks 8 --one-shot --output run/real.json
 
+--mtp K (#63, item 8) loads the MTP layer and, after the greedy tokens, runs MTP speculative greedy decoding of
+--mtp-new tokens after the prompt on every rank (gpu/speculative.generate, K drafts a step, SPMD), then plain greedy
+decoding of as many: the tokens must be equal; the result has both times a token and the acceptance.
+
 --prefill fills the prompt (its tokens after the first and before the last) and each context through
 ResidentGLM.prefill_chunk (#63, item 5b) in chunks of its capacity (--option prefill_rows=N), and records
 the first decode step's top-5 at each context to compare with a run without it.
@@ -33,6 +37,47 @@ OPTIONS = dict(device_experts=True, graph=True, fused_attention=True, mla_kernel
                fold_shared=True)
 PROMPT = ('The history of the transistor begins in 1947 at Bell Labs, where John Bardeen, Walter Brattain and '
           'William Shockley')
+
+
+def step_costs(r, context, tokens, reps=20):
+    """Where a speculative round's time goes (#63, item 8), in us (median of `reps`, each replayed at the
+    model's position, its cache rows rewritten): a plain greedy step (forward(logits='greedy')), with device_decode
+    a device step (the served greedy path), the verify step (forward_many(greedy=True)) of 1 to MANY_TOKENS tokens,
+    and an MTP step with its head (a draft) and without (a catch-up row); each MTP step and verify step on device
+    inputs when the model has them (device_drafts), as a round runs them."""
+    from gpu.resident import MANY_TOKENS
+    position = r.position
+    token, draft = tokens[0], tokens[1]
+
+    def timed(step):
+        for _ in range(3):  # the graph captures, then warm
+            r.position = position
+            step()
+        context.synchronize()
+        times = []
+        for _ in range(reps):
+            r.position = position
+            start = time.perf_counter()
+            step()
+            context.synchronize()
+            times.append(time.perf_counter() - start)
+        return round(1e6 * float(np.median(times)), 1)
+
+    costs = dict(greedy_step_us=timed(lambda: r.forward(token, logits='greedy')))
+    if getattr(r, 'device_decode', False):  # the served greedy path: 8 device steps launched back to back, a step
+        def chain():
+            ticket = r.device_step(token)
+            for _ in range(7):
+                ticket = r.device_step()
+            r.device_token(ticket)
+        costs['device_step_us'] = round(timed(chain) / 8, 1)
+    for n in range(1, MANY_TOKENS + 1):
+        costs[f'verify_{n}_us'] = timed(lambda: r.forward_many([token] + [draft] * (n - 1), greedy=True))
+    hidden = r.forward_many([token], greedy=True)[1][0]
+    costs['mtp_draft_us'] = timed(lambda: r.mtp_step(draft, hidden, position, greedy=True))
+    costs['mtp_row_us'] = timed(lambda: r.mtp_step(draft, hidden, position, head=False))
+    r.position = position
+    return costs
 
 
 def top(logits, k=5):
@@ -67,7 +112,10 @@ def rank_main(args, rank, job):
         tp = TensorParallel(rank, args.ranks, collective, one_shot=args.one_shot)
     longest = max([len(job['prompt']) + args.new] + [n + args.time for n in args.contexts])
     from gpu.tp_serve import parse_options
-    r = ResidentGLM(model, ctx=context, max_tokens=longest + 8, tp=tp, **{**OPTIONS, **parse_options(args.option)})
+    if args.mtp:
+        longest = max(longest, len(job['prompt']) + args.mtp_new + args.mtp + 1)
+    r = ResidentGLM(model, ctx=context, max_tokens=longest + 8, tp=tp, mtp=bool(args.mtp),
+                    **{**OPTIONS, **parse_options(args.option)})
     result = dict(rank=rank)
 
     def note(**values):
@@ -99,6 +147,24 @@ def rank_main(args, rank, job):
         generated.append(int(np.argmax(logits)))
         logits = r.forward(generated[-1])
     note(generated=generated, tops=tops if rank == 0 else None)
+
+    if args.mtp:  # MTP speculative greedy against plain greedy, the same tokens (#63, item 8)
+        from gpu import speculative
+        context.synchronize()
+        start = time.perf_counter()
+        spec, stats = speculative.generate(r, prompt, args.mtp_new, draft_tokens=args.mtp)
+        context.synchronize()
+        spec_s = time.perf_counter() - start
+        start = time.perf_counter()
+        plain = speculative.greedy(r, prompt, args.mtp_new)
+        context.synchronize()
+        plain_s = time.perf_counter() - start
+        note(mtp=dict(draft_tokens=args.mtp, tokens=len(spec), same_as_greedy=spec == plain,
+                      leading_agree=next((i for i, (a, b) in enumerate(zip(spec, plain)) if a != b), min(len(spec), len(plain))),
+                      ms_per_token=round(1e3 * spec_s / len(spec), 3), greedy_ms_per_token=round(1e3 * plain_s / len(plain), 3),
+                      speedup=round(plain_s / len(plain) / (spec_s / len(spec)), 3), rounds=stats.rounds,
+                      drafted=stats.drafted, accepted=stats.accepted,
+                      tokens_per_round=round(len(spec) / max(stats.rounds, 1), 3)))
 
     # 2. Step time at each context.
     rng = np.random.default_rng(0)
@@ -137,6 +203,8 @@ def rank_main(args, rank, job):
                                first_top=first if rank == 0 else None)
         if stats is not None:
             timings[str(n)]['topk_stats'] = dict(fill=fill_stats, steps=topk_stats())
+        if args.mtp:
+            timings[str(n)]['mtp_costs'] = step_costs(r, context, tokens[n:n + 2])
         note(**{f'context_{n}': timings[str(n)]})
     result['timings'] = timings
     result['replays'] = r.replays
@@ -158,6 +226,8 @@ def main():
     p.add_argument('--time', type=int, default=50, help='steps timed at each context')
     p.add_argument('--output', type=Path)
     p.add_argument('--prefill', action='store_true', help='fill the prompt and the contexts with prefill_chunk (#63, item 5b)')
+    p.add_argument('--mtp', type=int, default=0, help='MTP speculative greedy with this many drafts a step (1-3; #63, item 8)')
+    p.add_argument('--mtp-new', type=int, default=256, help='tokens --mtp generates after the prompt')
     p.add_argument('--option', action='append', help='KEY=VALUE (JSON): a ResidentGLM option over OPTIONS, e.g. fuse_tp_norm=8')
     p.add_argument('--role', help=argparse.SUPPRESS)
     p.add_argument('--job', help=argparse.SUPPRESS)
@@ -175,6 +245,7 @@ def main():
                '--new', str(args.new), '--time', str(args.time), '--contexts', *map(str, args.contexts)]
     command += ['--one-shot'] if args.one_shot else []
     command += ['--prefill'] if args.prefill else []
+    command += ['--mtp', str(args.mtp), '--mtp-new', str(args.mtp_new)] if args.mtp else []
     for option in args.option or ():
         command += ['--option', option]
     command += ['--layers', str(args.layers)] if args.layers is not None else []
@@ -201,6 +272,10 @@ def main():
         summary.update(generated=results[0]['generated'], text=tokenizer.decode(results[0]['generated']),
                        tops=results[0]['tops'], timings=results[0]['timings'],
                        setup_s=results[0]['setup_s'], first_step_s=results[0]['first_step_s'])
+        if 'mtp' in results[0]:
+            summary['mtp'] = results[0]['mtp']
+            agree = lambda m: ((m or {}).get('tokens'), (m or {}).get('accepted'), (m or {}).get('same_as_greedy'))
+            ok = ok and results[0]['mtp']['same_as_greedy'] and all(agree(r.get('mtp')) == agree(results[0]['mtp']) for r in results)
     summary['ranks_results'] = [{k: v for k, v in r.items() if k not in ('tops', 'generated')} for r in results]
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

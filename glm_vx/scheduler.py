@@ -218,10 +218,25 @@ class Scheduler:
             logits = hit_logits
         else:
             start = time.perf_counter()
+            speculative = getattr(self.model, "speculative_tokens", None)
+            if req.temperature == 0 and callable(speculative):
+                # A model that decodes several tokens a step (MTP speculative decoding, #63): each is emitted as
+                # one decoded token would be, with the stop and length checks after each.
+                tokens = [int(t) for t in speculative(req.next_token, req.cache, req.max_tokens-req.generated)]
+                req.decode_seconds += time.perf_counter()-start
+                if self.closed or req.cancelled.is_set(): self._finish(req,"cancelled"); return False
+                for token in tokens:
+                    if not self._emit(req, token): return False
+                return True
             logits = self._forward(req.next_token,req)
             req.decode_seconds += time.perf_counter()-start
         if self.closed or req.cancelled.is_set(): self._finish(req,"cancelled"); return False
-        token = self._sample(logits,req)
+        return self._emit(req, self._sample(logits,req))
+
+    def _emit(self, req, token):
+        """Emit one generated token; False when the request is finished (stop, length or backpressure)."""
+        if req.events.qsize() >= req.events.maxsize-1:
+            self._finish(req,"backpressure","client output queue is full"); return False
         req.generated += 1
         req.next_token = token
         if req.first_token_at is None: req.first_token_at = time.monotonic()
