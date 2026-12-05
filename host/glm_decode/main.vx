@@ -35,7 +35,13 @@
 //                                          (step, slot, position, input, chosen) and timing-batch-S.txt
 //                                          (each step's ms); a dry run (two steps) launches-vx.txt and
 //                                          plan-vx.txt. Not checked against Python: for the step time
-//                                          against S.
+//                                          against S. With --mtp K: MTP over the batch (prefill.vx's
+//                                          batch_mtp_decode): each prompt's MTP rows after each prefill chunk,
+//                                          then --rounds R rounds of K drafts, a verify step of K + 1 rows a
+//                                          slot and the MTP rows again; writes tokens-batch-mtp-S.txt (round,
+//                                          slot, position, input, accepted, the tokens) and timing-batch-mtp-S.txt
+//                                          (drafts, verify, extend, round ms); a dry run accepts --accept A
+//                                          drafts (default K)
 //       --mtp K [--rounds R] [--accept A] [--mtp-moe grouped|rows] [--mtp-linear tokens|rows]
 //                                          MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with up
 //                                          to K drafts a step, after a prefill (--prefill-rows) under tensor
@@ -218,7 +224,7 @@ requires initialized(head, n)
 // --batch S,.. (glm_decode/prefill.vx's batch_decode, each S in turn): live, upload the weights first; a dry run writes
 // the launches and the plan.
 fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String, e : &mut Engine, batches : &Vec<i64>,
-             prompts_path : &String, steps : i64) -> i32 {
+             prompts_path : &String, steps : i64, mtp : i64, rounds : i64, accept : i64) -> i32 {
   let slots = e.cap / e.slot_cap;
   match enable_batch(e, build, slots) {
     Result<i32, Vec<u8>>::Ok(_z) => {}
@@ -237,21 +243,37 @@ fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String
   let mut rc = 0;
   for b in 0..batches.len() {
     let s = batches[b];
-    let r = match batch_decode(e, model, s, &prompts, steps) {
-      Result<BatchRun, Vec<u8>>::Ok(r) => { r }
-      Result<BatchRun, Vec<u8>>::Err(m) => { say(&m); return 1; }
-    };
-    rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-" as *const u8, 13, s), &r.tokens);
-    if e.live {
-      rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-" as *const u8, 13, s), &r.timing);
-      println!("glm_decode: --batch {}: {} steps, median {} ms a step past the first two ({} tokens/s for the batch)",
-               s, steps, r.median_ms, (s as f32) * 1000.0f32 / r.median_ms);
+    if mtp > 0i64 {
+      let take = if !e.live && accept < 0i64 { mtp } else { accept };
+      let r = match batch_mtp_decode(e, model, s, &prompts, rounds, mtp, take) {
+        Result<MtpBatchRun, Vec<u8>>::Ok(r) => { r }
+        Result<MtpBatchRun, Vec<u8>>::Err(m) => { say(&m); return 1; }
+      };
+      rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-mtp-" as *const u8, 17, s), &r.tokens);
+      if e.live {
+        rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-mtp-" as *const u8, 17, s), &r.timing);
+        let per_round = (r.emitted as f32) / ((r.rounds * s) as f32);
+        println!("glm_decode: --batch {} --mtp {}: {} rounds, {} tokens a slot a round; median round {} ms past the first two (drafts {}, verify {}, extend {}): {} tokens/s for the batch",
+                 s, mtp, r.rounds, per_round, r.median_ms, r.drafts_ms, r.verify_ms, r.extend_ms,
+                 per_round * (s as f32) * 1000.0f32 / r.median_ms);
+      }
+    } else {
+      let r = match batch_decode(e, model, s, &prompts, steps) {
+        Result<BatchRun, Vec<u8>>::Ok(r) => { r }
+        Result<BatchRun, Vec<u8>>::Err(m) => { say(&m); return 1; }
+      };
+      rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-" as *const u8, 13, s), &r.tokens);
+      if e.live {
+        rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-" as *const u8, 13, s), &r.timing);
+        println!("glm_decode: --batch {}: {} steps, median {} ms a step past the first two ({} tokens/s for the batch)",
+                 s, steps, r.median_ms, (s as f32) * 1000.0f32 / r.median_ms);
+      }
     }
   }
   if !e.live {
     rc = rc + write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
          + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text());
-    println!("glm_decode: dry run of --batch: {} steps each, {} launches", steps, e.lk.launches);
+    println!("glm_decode: dry run of --batch: {} steps (or --mtp rounds) each, {} launches", steps, e.lk.launches);
   }
   return rc;
 }
@@ -570,7 +592,8 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     e.mt[0].linear_tokens = !mtp_linear_rows;
   }
   if batch > 0i64 {
-    return run_batch(files, &model, &build, out_dir, &mut e, &batches, &prompts_path, if dry { 2i64 } else { generate });
+    return run_batch(files, &model, &build, out_dir, &mut e, &batches, &prompts_path, if dry { 2i64 } else { generate },
+                     mtp, rounds, accept);
   }
   let mut prompt = Vec<i64>::new();
   if prompt_path.len() > 0 {

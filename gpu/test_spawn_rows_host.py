@@ -169,17 +169,19 @@ def test_index_scores_and_topk_rows_are_each_querys_stable_top_k(run):
         np.testing.assert_array_equal(ids[i], np.sort(np.argsort(-scores[i, :n], kind='stable')[:k]))
 
 
-def test_slot_ids_move_each_rows_ids_to_its_slot(run):
-    # slot_ids (#82, M0): row t's key ids, positions in slot t's sequence, become rows of the slots' shared cache
-    # (+ t * slot_rows) for the first `count` rows; -1 stays -1 and rows past count keep their ids.
+@pytest.mark.parametrize('per', [1, 3])
+def test_slot_ids_move_each_rows_ids_to_its_slot(run, per):
+    # slot_ids (#82, M0): row t's key ids, positions in slot t // per's sequence, become rows of the slots' shared
+    # cache (+ (t // per) * slot_rows) for the first `count` rows; -1 stays -1 and rows past count keep their ids.
     rng = np.random.default_rng(23)
-    rows, count, k, slot_rows = 6, 4, 300, 1024
+    rows, count, k, slot_rows = 8, 7, 300, 1024
     ids = rng.integers(0, slot_rows, size=(rows, k)).astype(np.int32)
     ids[1, :7] = -1
-    got = run('slot_ids', ids=ids.copy(), count=count, k=k, slot_rows=slot_rows)['ids']
+    ids[5, 100:] = -1
+    got = run('slot_ids', ids=ids.copy(), count=count, k=k, slot_rows=slot_rows, per=per)['ids']
     want = ids.copy()
     for t in range(count):
-        want[t] = np.where(ids[t] >= 0, ids[t] + t * slot_rows, -1)
+        want[t] = np.where(ids[t] >= 0, ids[t] + (t // per) * slot_rows, -1)
     np.testing.assert_array_equal(got, want)
 
 

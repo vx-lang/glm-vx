@@ -164,6 +164,28 @@ There are no graphs. For each S in turn, it writes `tokens-batch-S.txt` (step, s
 `timing-batch-S.txt` (each step's ms, events on the stream from before the step's host work to after its tokens are
 back). A dry run writes the launches and the plan of two steps of each.
 
+**MTP over the batch (#16 with #82): `--batch S,.. --prompts FILE --mtp K --rounds R`.** The same spike with MTP
+speculative decoding for all S sequences together. It measures a round's cost against S and K. It is not checked
+against Python and is not served.
+- **The prompts:** each chunk is prefilled in its slot, then its MTP rows go in with `mtp_prefill_chunk`.
+- **A round:**
+  1. Drafts 1 to K - 1: the MTP layer over S rows, one a sequence.
+  2. The verify step: the model over K + 1 rows a sequence, its token and its drafts. Each slot's rows are consecutive
+     positions, so its cache rows and its selection run as a prefill chunk's.
+  3. Each slot accepts its drafts up to the first that is not the model's token.
+  4. The MTP rows again, K + 1 a sequence, as SGLang's draft extend. The row after the last accepted draft gives the
+     next round's first draft.
+
+  Every pass has the same shape whatever the slots accept.
+- **Numerics:** the verify step's are a prefill chunk's, which are SGLang's for its batched verify, not the decode
+  step's. So a sequence's tokens can differ from its tokens under `--batch` alone.
+- **The selection:** each MTP pass runs its own indexer. The config's `index_share_for_mtp_iteration` is not followed.
+- **Tokens:** the host chooses every token, one download a pass.
+
+It writes `tokens-batch-mtp-S.txt` (round, slot, position, input, accepted, the tokens) and `timing-batch-mtp-S.txt`
+(the drafts', the verify step's, the extend's and the round's ms). A dry run accepts `--accept A` drafts a round
+(default K).
+
 **No GPU:**
 - `record_launches.py --prompt P --prefill-rows R` records `ResidentGLM`'s prefill and the two steps after it. The
   GPU path's kernels, cuBLASLt calls and tensor maps record where it calls them, so it takes the GPU's branches.
