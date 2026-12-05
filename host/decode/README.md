@@ -233,6 +233,66 @@ host/decode/ranks.sh 8 PROXY gpu/build VX --prompt P.txt --prefill-rows 2048 --g
 python host/decode/check_decode.py --gpu --vx VX --py PY --ranks 8
 ```
 
+## MTP speculative decoding (#16, off unless `--mtp`)
+
+`--mtp K` decodes greedily with the checkpoint's MTP layer drafting up to K tokens a step (glm_decode/mtp.vx, after
+docs/MTP.md). It needs `--prefill-rows`. It follows a greedy request of `glm-vx-serve --mtp K` (host/serve/README.md):
+ResidentSequenceModel with mtp_drafts, gpu/speculative's PromptRows and Speculator, over ResidentGLM(mtp=True,
+many_attention='rows', many_linear='rows', many_moe='grouped'), launch for launch:
+- **The prompt**: each prefill chunk, then its MTP rows:
+  - the chunk's final hidden rows (`prefill_hidden_rows`);
+  - the previous chunk's last row as an `mtp_step`, now that its next token is known;
+  - the chunk's other rows with prefill's kernels (`mtp_prefill_chunk`: enorm and hnorm over the rows,
+    `concat_rows`, eh_proj on cuBLASLt in bf16, then prefill's layer as the MTP layer).
+- **The last prompt token**: a decode step (the server's `forward(logits='greedy')`, the same kernels on the same
+  inputs as `device_step`), and its final hidden state is downloaded for the MTP layer.
+- **Each step** (the server's `V token budget`; the first one runs the prompt's MTP rows still owed):
+  - Up to K `mtp_step`s, at most the budget minus one. Each step's inputs are made on the device (`rows_inputs`),
+    and its draft stays in the step's token list (`token_next`), so the next step reads it there.
+    - The first draft starts from the prompt's last hidden state, uploaded, or from a verify step's row.
+    - With no draft (one token left), a one-token verify step.
+    - A one-token prompt's first step has no draft: Python's `mtp_step` has no device inputs at position 0. That
+      step writes the MTP row at 0 alone, from uploaded inputs.
+  - One verify step of the round's token and its drafts (`forward_many`):
+    - every layer's projections for all the rows at once (`fp8_matvec_cvt_tiles_m4` on up to four rows a launch,
+      q_a, kv_a and wk together in `fp8_matvec_cvt_tiles3_m4`, a dense MLP's `fp8_moe_cvt_gate_up_rows` and
+      `bf16_matvec4_rows`), with the decode step's bits (`--mtp-linear tokens`: a row at a time with the decode step's
+      kernels);
+    - the attention kernels run once for all the rows (the `*_rows_at` kernels), the indexer's scores and top-k too
+      (`index_scores_mma_hist_rows_at`, `topk_select_bitmap_rows_at`: the decode kernels' blocks on each row's inputs);
+    - the routed experts are grouped by expert as in prefill (e4m3 inputs, as SGLang's; `--mtp-moe rows`: a token at
+      a time with the decode step's kernels);
+    - its cross-rank sums are one `tp_all_reduce` for all its rows, over a peer buffer for that row count.
+  - The host reads the verified tokens and the drafts back once. Drafts are accepted up to the first that differs,
+    and the accepted drafts' MTP rows are written again from the model's hidden states.
+
+Each step's layers are a graph keyed as `_replay` keys it.
+
+Live, it writes `tokens-mtp.txt` (position, token) and `rounds-mtp.txt` (each step's position, drafts, accepted drafts
+and device ms, and of them the drafts' and the verify step's ms). Because of the grouped experts' e4m3 rounding, the
+tokens are close to plain greedy decoding's (`--generate` without `--mtp`), not equal. With `--mtp-moe rows` the
+verify step runs the decode step's kernels on the same inputs, so its tokens should be plain greedy decoding's bit for
+bit: gpu/test_resident_many.py checks that of the Python reference on the CPU emulator.
+
+**No GPU:**
+
+```
+python host/decode/record_launches.py --checkpoint PROXY_MTP --prompt P.txt --prefill-rows 2048 --mtp 3 --rounds 3 --accept 1 --rank 3 --ranks 8 --out launches.json
+host/build/glm_decode PROXY_MTP gpu/build DRY --dry-run --prompt P.txt --prefill-rows 2048 --mtp 3 --rounds 3 --accept 1 --rank 3 --ranks 8
+python host/decode/check_decode.py --static --trace launches.json --dry DRY --checkpoint PROXY_MTP
+```
+
+`PROXY_MTP` is a proxy with the MTP layer (`python -m validation.write_proxy --layers 4 --mtp`). A dry run reads zeros
+back, so every draft agrees, unless `--accept A` makes each step accept A drafts (both engines). `--rounds R` runs R
+steps with a budget of K + 1. `--generate N` instead runs steps until N tokens, each with what is left as its budget,
+as a request's `max_tokens` does.
+
+**8 GPUs:**
+
+```
+host/decode/ranks.sh 8 MODEL gpu/build VX --prompt P.txt --prefill-rows 2048 --mtp 3 --generate 256
+```
+
 ## Step time
 
 `--time W,N` on both engines replays the last step's graph W times untimed, then N times timed: a CUDA event recorded

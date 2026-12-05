@@ -185,3 +185,77 @@ def test_server_tp_defaults():
     args = parse_args(['--backend', 'vx-gpu-resident', '--checkpoint', 'x', '--tp', '8', '--tp-option', 'moe_down2=true',
                        '--tp-option', 'fuse_router=false'])
     assert args.tp_options == dict(moe_down2=True, fuse_router=False)
+
+
+def test_lockstep_sends_speculative_steps():
+    log = []
+    step = tp_serve.Lockstep(FakeResident(log), FakeTP(log), [FakeFollower(log)])
+    try:
+        assert step.speculative(7, 5) is None
+        assert log == [('sent', b'V 7 5\n')]  # the step itself is rank 0's own Speculator's (ResidentSequenceModel)
+    finally:
+        step._closed = True
+
+
+class FakeMtpResident(FakeResident):
+    mtp_drafts = 2
+
+    class norm:
+        @staticmethod
+        def download():
+            import numpy as np
+            return np.float32([-1.0]).tobytes()
+
+    def final_hidden(self):
+        import numpy as np
+        self.log.append(('final_hidden',))
+        return np.float32([len(self.log)])
+
+    def prefill_chunk(self, tokens, *, logits=False):
+        self.log.append(('prefill_chunk', tuple(tokens), logits))
+
+    def prefill_hiddens(self, count):
+        import numpy as np
+        self.log.append(('prefill_hiddens', count))
+        return [np.float32([100 + i]) for i in range(count)]
+
+
+def test_follower_keeps_the_prompt_and_replays_speculative_steps(monkeypatch):
+    # With mtp_drafts, a follower gives its PromptRows the prompt (F 0 and the last token's F 2 with their hidden
+    # states, C 0's chunks), takes a Speculator from it at the first V and steps it on each V; R starts over.
+    import gpu.speculative
+    log, prompts = [], []
+
+    class FakeSpeculator:
+        def __init__(self):
+            self.steps = []
+
+        def step(self, token, budget):
+            self.steps.append((token, budget))
+            return [token + 1]
+
+    class FakePromptRows:
+        def __init__(self, resident):
+            self.calls, self.made = [], None
+            prompts.append(self)
+
+        def token(self, token, hidden):
+            self.calls.append(('token', token, float(hidden[0])))
+
+        def chunk(self, tokens):
+            self.calls.append(('chunk', tuple(tokens)))
+
+        def speculator(self, drafts):
+            self.calls.append(('speculator', drafts))
+            self.made = FakeSpeculator()
+            return self.made
+    monkeypatch.setattr(gpu.speculative, 'PromptRows', FakePromptRows)
+    monkeypatch.setattr(tp_serve, 'load_model', lambda checkpoint, layers=None, reader=None: None)
+    monkeypatch.setattr(tp_serve, 'build_rank', lambda *a, **k: (FakeMtpResident(log), FakeTP(log)))
+    monkeypatch.setattr(sys, 'stdin', pipe_with(b'R\nF 3 0\nC 0 4 5\nF 6 2\nV 7 5\nF 9 1\nV 8 3\nR\nF 1 2\nV 2 1\nQ\n'))
+    tp_serve.follower_main(['--checkpoint', 'ck', '--rank', '1', '--ranks', '2', '--max-tokens', '64'])
+    first, second, third = prompts  # made at the start and at each R
+    assert first.calls == []
+    assert second.calls == [('token', 3, 3.0), ('chunk', (4, 5)), ('token', 6, -1.0), ('speculator', 2)]
+    assert second.made.steps == [(7, 5), (8, 3)]
+    assert third.calls == [('token', 1, -1.0), ('speculator', 2)] and third.made.steps == [(2, 1)]

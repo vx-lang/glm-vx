@@ -2,9 +2,10 @@
 
 HashResident is glm-vx-serve's CPU test model (host/glm_serve/hash.vx) behind ResidentGLM's serving
 surface: reset, rewind, forward, device_step / device_token (device_decode=True), prefill_chunk
-(prefill_rows), preload and close. Over it, the Python engine is the one server.py runs for
---backend vx-gpu-resident: Scheduler(ResidentSequenceModel(...)), with gpu/tp_serve.py's Lockstep
-when there are followers, and glm_vx/link.py's EngineLink or FrontEnd. Its tokens mean nothing.
+(prefill_rows), preload and close; with mtp_drafts (--mtp K), its own drafts for the speculator
+(HashPromptRows). Over it, the Python engine is the one server.py runs for --backend vx-gpu-resident:
+Scheduler(ResidentSequenceModel(...)), with gpu/tp_serve.py's Lockstep when there are followers, and
+glm_vx/link.py's EngineLink or FrontEnd. Its tokens mean nothing.
 """
 import os
 import subprocess
@@ -20,6 +21,7 @@ SAMPLE_CHECK = ROOT / 'host' / 'build' / 'sample_check'
 
 M64 = (1 << 64) - 1
 K = 0x9E3779B97F4A7C15
+D = 0x5BD1E995  # the draft rule's salt (hash.vx)
 
 
 def mix64(z):
@@ -34,14 +36,27 @@ def _mix64_array(z):
     return z ^ (z >> np.uint64(31))
 
 
+def _next_state(state, token, position):
+    return mix64((state + (int(token) + 1) * K + (position + 1)) & M64)
+
+
+class _Norm:
+    """ResidentGLM.norm's download(), for ResidentSequenceModel's PromptRows.token (unused: HashPromptRows)."""
+
+    def download(self):
+        return b'\0\0\0\0'
+
+
 class HashResident:
-    """glm-vx-serve --test-model VOCAB, as a ResidentGLM (device_decode=True, prefill_rows=R)."""
+    """glm-vx-serve --test-model VOCAB [--mtp K], as a ResidentGLM (device_decode=True, prefill_rows=R,
+    mtp_drafts=K)."""
     name = 'vx-gpu-resident'
     device_decode = True
     DEVICE_SLOTS = 4
 
-    def __init__(self, vocab, max_tokens, prefill_rows):
+    def __init__(self, vocab, max_tokens, prefill_rows, mtp_drafts=0):
         self.vocab, self.max_tokens, self.prefill_rows = vocab, max_tokens, prefill_rows
+        self.mtp_drafts, self.norm = mtp_drafts, _Norm()
         self.h = [0] * (max_tokens + 1)
         self.position, self._device_position, self._chosen = 0, None, None
         self.tickets, self.slots = 0, [None] * self.DEVICE_SLOTS
@@ -53,14 +68,44 @@ class HashResident:
             raise ValueError(f'sequence exceeds max_tokens={self.max_tokens}')
         if not 0 <= int(token) < self.vocab:
             raise ValueError('token_id must be an integer in the vocabulary')
-        self.h[p + 1] = mix64((self.h[p] + (int(token) + 1) * K + (p + 1)) & M64)
+        self.h[p + 1] = _next_state(self.h[p], token, p)
         self.position = p + 1
 
-    def logits(self):
+    def _logits_of(self, state):
         v = np.arange(self.vocab, dtype=np.uint64)
         with np.errstate(over='ignore'):
-            bits = _mix64_array(np.uint64(self.h[self.position]) ^ (v * np.uint64(K))) >> np.uint64(40)
+            bits = _mix64_array(np.uint64(state) ^ (v * np.uint64(K))) >> np.uint64(40)
         return bits.astype(np.float32) * np.float32(2.0 ** -21) - np.float32(4.0)
+
+    def logits(self):
+        return self._logits_of(self.h[self.position])
+
+    def speculate(self, token, budget):
+        """hash.vx's speculative step (gpu/speculative.Speculator.step's rule over this model's own drafts):
+        its tokens, at most budget."""
+        self.calls.append(f'V {token} {budget}')
+        start = self.position
+        k = min(self.mtp_drafts, budget - 1)
+        if start == 1:  # a one-token prompt's first step drafts nothing
+            k = 0
+        if start + k + 1 > self.max_tokens:
+            raise ValueError(f'sequence exceeds max_tokens={self.max_tokens}')
+        drafts, state = [], _next_state(self.h[start], token, start)
+        for j in range(k):
+            best = int(np.argmax(self._logits_of(state)))
+            draft = (best + 1) % self.vocab if mix64(state ^ D) % 4 == 0 else best
+            drafts.append(draft)
+            state = _next_state(state, draft, start + 1 + j)
+        self._feed(token)
+        verified = [int(np.argmax(self.logits()))]
+        for d in drafts:
+            self._feed(d)
+            verified.append(int(np.argmax(self.logits())))
+        accepted = 0
+        while accepted < k and drafts[accepted] == verified[accepted]:
+            accepted += 1
+        self.position, self._device_position = start + accepted + 1, None
+        return (drafts[:accepted] + [verified[accepted]])[:budget]
 
     def reset(self):
         self.calls.append('R')
@@ -120,6 +165,36 @@ class HashResident:
         pass
 
 
+class HashPromptRows:
+    """gpu/speculative.PromptRows over HashResident, which drafts on its own: its speculator's steps are
+    HashResident.speculate."""
+
+    def __init__(self, resident):
+        self.resident = resident
+
+    def chunk(self, token_ids):
+        pass
+
+    def token(self, token_id, hidden):
+        pass
+
+    def speculator(self, draft_tokens):
+        return types.SimpleNamespace(step=self.resident.speculate)
+
+
+def _hash_sequence_model():
+    from gpu.resident import ResidentSequenceModel
+
+    class HashSequenceModel(ResidentSequenceModel):
+        """ResidentSequenceModel with HashPromptRows in place of gpu/speculative's."""
+
+        def _spec_reset(self):
+            self._spec = None
+            if self.mtp_drafts:
+                self._prompt = HashPromptRows(getattr(self.resident, 'resident', self.resident))
+    return HashSequenceModel
+
+
 class _Pipe:
     """A follower's stdin for Lockstep: the lines it was sent."""
 
@@ -150,12 +225,12 @@ class RecordingFollower:
 
 
 def python_engine(vocab, *, max_context=256, token_budget=None, max_waiting=32, max_pending_events=64,
-                  prefill_chunk=16, prefill_rows=8, eos=(), followers=0):
+                  prefill_chunk=16, prefill_rows=8, eos=(), followers=0, mtp=0):
     """(scheduler, resident, followers): server.py's engine for --backend vx-gpu-resident over HashResident,
-    with Lockstep and `followers` recording followers when there are any."""
+    with Lockstep and `followers` recording followers when there are any; mtp: ResidentGLM's mtp_drafts."""
     from glm_vx.scheduler import Scheduler
-    from gpu.resident import ResidentSequenceModel
-    resident = HashResident(vocab, max_context, prefill_rows)
+    ResidentSequenceModel = _hash_sequence_model()
+    resident = HashResident(vocab, max_context, prefill_rows, mtp_drafts=mtp)
     config = {'vocab_size': vocab, 'max_position_embeddings': max_context, 'eos_token_id': list(eos)}
     model = types.SimpleNamespace(config=config)
     recorders = []
@@ -173,7 +248,7 @@ def python_engine(vocab, *, max_context=256, token_budget=None, max_waiting=32, 
 
 
 def serve_args(vocab, *, max_context=256, token_budget=None, max_waiting=32, max_pending_events=64, prefill_chunk=16,
-               prefill_rows=8, eos=(), ranks=1, front='-', port=None, command_log=None, heartbeat_ms=None):
+               prefill_rows=8, eos=(), ranks=1, front='-', port=None, command_log=None, heartbeat_ms=None, mtp=0):
     """glm-vx-serve's command line for the same engine as python_engine's."""
     args = [str(SERVE), '--test-model', str(vocab), '--max-context', str(max_context),
             '--token-budget', str(token_budget or max_context), '--max-waiting', str(max_waiting),
@@ -187,6 +262,8 @@ def serve_args(vocab, *, max_context=256, token_budget=None, max_waiting=32, max
         args += ['--command-log', str(command_log)]
     if heartbeat_ms is not None:
         args += ['--heartbeat-ms', str(heartbeat_ms)]
+    if mtp:
+        args += ['--mtp', str(mtp)]
     return args
 
 

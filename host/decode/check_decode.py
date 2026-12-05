@@ -62,6 +62,11 @@ def canonical_python(trace, spawn_dir, uploads=None):
             lines.append(f"P chunk {e['start']} {e['count']}")
         elif kind == 'chunk_end':
             in_step = in_chunk = False
+        elif kind == 'phase_begin':  # record_launches --mtp: the last prompt token, then each round; uploads listed
+            in_step = in_chunk = True
+            lines.append(f"R {e['label']}")
+        elif kind == 'phase_end':
+            in_step = in_chunk = False
         elif not in_step:
             continue
         elif kind == 'matmul':
@@ -334,8 +339,8 @@ def static(args):
         elif e['event'] == 'matmul':
             used.add(e['workspace']['alloc'])
             used.update(t['alloc'] for t in e['operands'].values())
-        elif e['event'] in ('chunk_begin', 'chunk_end'):
-            in_chunk = in_step = e['event'] == 'chunk_begin'
+        elif e['event'] in ('chunk_begin', 'chunk_end', 'phase_begin', 'phase_end'):
+            in_chunk = in_step = e['event'] in ('chunk_begin', 'phase_begin')
         elif e['event'] in ('step_begin', 'step_end'):
             in_step = e['event'] == 'step_begin'
         elif e['event'] == 'upload' and in_chunk:

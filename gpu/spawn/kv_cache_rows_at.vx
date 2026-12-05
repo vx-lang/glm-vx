@@ -1,0 +1,58 @@
+// glm_vx_spawn_kv_cache_rows_at (#63, item 8: the MTP verify step): forward_many's MLA cache rows, one block a row, with
+// each row's position read on the device, so one CUDA graph a token count replays at any position. Row t: kv_a's output
+// compressed[t] (rank + rot values); its first `rank` RMSNormed with kv_a_layernorm (eps; the sums of
+// gpu/spawn/rmsnorm_rows with `threads` lanes, so the hand rmsnorm's bits) into the bf16 latent cache, its last `rot`
+// RoPE'd (glm_vx_gpu_rope_strided's packed [rotated even, rotated odd]) with the row's cos and sin into the bf16 rope
+// cache, both at the row's position. steps[t] is forward_many's input row t, as float32: cos at 0.., sin at rot / 2..;
+// at[t] the same row as int32, whose step buffer [position, tokens, count, splits] starts at step_at (2 * (rot / 2)).
+// So the rows kv_rows_prefill_bf16 writes at start + t, and per row what rmsnorm then kv_rows_bf16_at write. The rows'
+// positions are consecutive, as forward_many's are: row t writes at row 0's position + t (an index Vx's race proof sees
+// fix t), and a row whose own step buffer says otherwise, or a position outside 0 .. positions - 1 (the caches' rows),
+// writes nothing.
+// spawn-include: device.vx
+
+pub extern fn glm_vx_spawn_kv_cache_rows_at(latents: &mut Tensor<bf16, [?, ?], Memory::HBM>, rope_keys: &mut Tensor<bf16, [?, ?], Memory::HBM>,
+                                            compressed: &Tensor<f32, [?, ?], Memory::HBM>, weight: &Tensor<f32, [?], Memory::HBM>,
+                                            steps: &Tensor<f32, [?, ?], Memory::HBM>, at: &Tensor<i32, [?, ?], Memory::HBM>,
+                                            step_at: i32, rows: i32, positions: i32, rank: i32, rot: i32, eps: f32,
+                                            threads: i32) -> void {
+  spawn on(Topology::Device) {
+    let base: i32 = at[0][step_at];  // the first row's position, the same for every block
+    for t in 0..rows across blocks {
+      if rank > 0 && eps > 0.0 && threads >= 32 && threads <= 1024 && threads % 32 == 0 {
+        let mut a = unsafe { Tensor<f32, [1024], Memory::SMEM>::uninit() };
+        for l in 0..1024 across lanes {
+          let mut ss: f32 = 0.0;
+          if l < threads {
+            let mut d: i32 = l;
+            while d < rank { ss = ss + compressed[t][d] * compressed[t][d]; d = d + threads; }
+          }
+          a[l] = ss;
+        }
+        let total: f32 = lanes::sum(&a, threads);
+        for k in 0..rank across lanes(256) {
+          let position: i32 = base + t;  // consecutive rows: an index that fixes t
+          let inv: f32 = 1.0 / (total / (rank as f32) + eps).sqrt();
+          if position >= 0 && position < positions && at[t][step_at] == position {
+            latents[position][k] = (compressed[t][k] * inv * weight[k]) as bf16;
+          }
+        }
+      }
+      for j in 0..rot across lanes(256) {
+        let position: i32 = base + t;  // consecutive rows: an index that fixes t
+        let pairs: i32 = rot / 2;
+        if pairs > 0 && rot % 2 == 0 && position >= 0 && position < positions && at[t][step_at] == position {
+          let p: i32 = j % pairs;
+          let a0: f32 = compressed[t][rank + p * 2];
+          let b0: f32 = compressed[t][rank + p * 2 + 1];
+          let c: f32 = steps[t][p];
+          let s: f32 = steps[t][pairs + p];
+          let mut v: f32 = a0 * c - b0 * s;
+          if j >= pairs { v = b0 * c + a0 * s; }
+          rope_keys[position][j] = v as bf16;
+        }
+      }
+    }
+  }
+  return;
+}

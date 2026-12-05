@@ -14,6 +14,7 @@ import core::sync::atomic;
 import core::time;
 import front::bytes;
 import glm_decode::engine;
+import glm_decode::mtp;
 import glm_decode::prefill;
 import glm_serve::device;
 import glm_serve::link;
@@ -56,6 +57,8 @@ struct Options {
   test_eos : Vec<i64>,
   command_log : String,
   name : Vec<u8>,
+  // --mtp K: greedy requests by MTP speculative decoding, up to K drafts a step (0: off).
+  mtp : i64,
 }
 
 enum Inbox {
@@ -127,6 +130,7 @@ fn usage() -> void {
   eprintln!("         [--host 127.0.0.1] [--port 8000] [--tp N] [--max-context 8192] [--token-budget 8192]");
   eprintln!("         [--max-waiting 32] [--max-pending-events 64] [--prefill-chunk 16] [--prefill-rows 2048]");
   eprintln!("         [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16]");
+  eprintln!("         [--mtp K] (greedy requests by MTP speculative decoding, up to K drafts a step, 1..7)");
   eprintln!("       glm-vx-serve --test-model VOCAB [--test-eos ID,..] ... (the CPU test model, no GPU)");
   eprintln!("       --front - : the link is this program's own standard input and output");
 }
@@ -139,6 +143,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false,
     test_vocab : 0i64,
     test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
+    mtp : 0i64,
   };
   let mut i = 1;
   while i < args.len() {
@@ -183,6 +188,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     else if flag_is(a, "--test-model" as *const u8, 12) { o.test_vocab = number(v); }
     else if flag_is(a, "--test-eos" as *const u8, 10) { o.test_eos = numbers(v); }
     else if flag_is(a, "--command-log" as *const u8, 13) { o.command_log = text(&v.to_bytes()); }
+    else if flag_is(a, "--mtp" as *const u8, 5) { o.mtp = number(v); }
     else {
       let mut m = lit("unknown argument " as *const u8, 17);
       append(&mut m, &a.to_bytes());
@@ -192,7 +198,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
   }
   if o.ranks < 1i64 || o.rank < 0i64 || o.rank >= o.ranks || o.max_context < 1i64 || o.token_budget < 1i64
      || o.max_waiting < 0i64 || o.max_pending_events < 2i64 || o.prefill_chunk < 1i64 || o.prefill_rows < 1i64
-     || o.port < 0i64 || o.port > 65535i64 || o.test_vocab < 0i64 {
+     || o.port < 0i64 || o.port > 65535i64 || o.test_vocab < 0i64 || o.mtp < 0i64 || o.mtp > 7i64 {
     return Result<Options, Vec<u8>>::Err(lit("a number out of range" as *const u8, 21));
   }
   if o.test_vocab == 0i64 && (o.checkpoint.len() == 0 || o.build.len() == 0) {
@@ -217,7 +223,7 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
     for k in 0..o.test_eos.len() {
       eos.push(o.test_eos[k]);
     }
-    return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((hash_device(o.test_vocab, o.max_context), o.test_vocab, 0i64, eos));
+    return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((hash_device(o.test_vocab, o.max_context, o.mtp), o.test_vocab, 0i64, eos));
   }
   let model = match Folder::open(files, &o.checkpoint) {
     Result<Folder, FileError>::Ok(f) => { f }
@@ -227,16 +233,19 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
     Result<Folder, FileError>::Ok(f) => { f }
     Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the build folder" as *const u8, 28)); }
   };
-  let mut e = new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks)?;
+  let mut e = new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks, o.mtp > 0i64)?;
   e.join(files, network)?;
   enable_prefill(&mut e, &build, o.prefill_rows, o.mla_tc, o.wk_bf16)?;
+  if o.mtp > 0i64 {
+    enable_mtp(&mut e, &build)?;
+  }
   let vocab = e.vocab;
   let positions = match e.table.config_int("max_position_embeddings" as *const u8, 23) {
     Result<i64, Vec<u8>>::Ok(v) => { v }
     Result<i64, Vec<u8>>::Err(_m) => { 0i64 }
   };
   let eos = e.table.config_int_list("eos_token_id" as *const u8, 12)?;
-  return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((gpu_device(e, model), vocab, positions, eos));
+  return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((gpu_device(e, model, o.mtp), vocab, positions, eos));
 }
 
 /// A follower: rank 0's command lines on standard input, until Q or the end of the input.
@@ -292,7 +301,9 @@ pub fn follow(stdin : Stdin, files : &Files, network : &Network, args : &Vec<Str
         }
         Option<File>::None => {}
       }
-      match obey(&mut dev, &line) {
+      let obeyed = obey(&mut dev, &line);
+      dev.tidy();
+      match obeyed {
         Result<bool, Vec<u8>>::Ok(more) => {
           if !more {
             return 0;
@@ -554,7 +565,7 @@ pub fn serve(processes : &Processes, files : &Files, network : &Network, stdin :
   let context = if positions > 0i64 && positions < o.max_context { positions } else { o.max_context };
   let lim = Limits { max_pending_events : o.max_pending_events, max_waiting : o.max_waiting,
                      token_budget : o.token_budget, context : context, prefill_chunk : o.prefill_chunk,
-                     prefill_rows : o.prefill_rows, vocab : vocab, eos : eos };
+                     prefill_rows : o.prefill_rows, vocab : vocab, eos : eos, mtp_drafts : o.mtp };
   let stdio = flag_is(&o.front, "-" as *const u8, 1);
   let mut sched = new_scheduler(lim, new_resident(dev, follower_inputs, o.max_context));
   // Every layer and expert up front, as server.py's preloaded().

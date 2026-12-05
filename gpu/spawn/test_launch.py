@@ -70,7 +70,7 @@ class FakeKernel:
     def allow_dynamic_shared(self, nbytes):
         self.allowed.append(nbytes)
 
-    def launch(self, grid, block, args, *, shared_bytes=0, stream=None):
+    def launch(self, grid, block, args, *, shared_bytes=0, stream=None, early=False):
         self.launched.append((grid, block, shared_bytes))
 
 

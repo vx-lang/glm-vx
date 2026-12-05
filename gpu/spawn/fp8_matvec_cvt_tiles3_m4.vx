@@ -1,0 +1,95 @@
+// fp8_matvec_cvt_tiles3 for m = 1 to 4 vectors at once (#16, the MTP verify step): q_a, kv_a and the indexer's wk of
+// the same m vectors in one launch, as the decode step runs them in one fp8_matvec_cvt_tiles3. out_a[t][r] ([m, rows_a])
+// is what fp8_matvec_cvt_tiles writes to out[r] for matrix A and the vector x[t * cols ..], bit for bit, and so for B
+// (out_b) and C (out_c): each block runs fp8_matvec_cvt_tiles_m4's warps and lanes on one matrix, the first
+// ceil(rows_a / 8) blocks on A, the next ceil(rows_b / 8) on B, the rest on C. One launch fills the GPU where the three
+// alone leave most of it idle (wk's 128 rows are 16 blocks, kv_a's 576 are 72). rows_c = 0 runs no C block and writes
+// nothing to out_c. m outside 1..4 writes nothing; other widths (cols % 16 != 0) write zeros, as
+// fp8_matvec_cvt_tiles does. out_a, out_b and out_c must not overlap.
+// spawn-include: device.vx
+// spawn-include: fp8_m4.vx
+// spawn-variant: - fp8_cvt_sm90.vx machine-sm90.vx
+// spawn-variant: _ref fp8_cvt_ref.vx
+// spawn-maxnreg: 128
+
+// A warp's sums of rows $r and $r + 1 into $out ([m, $n]) for each vector t < $m, when $ok and the row exists.
+macro_rules! fp8t_m4_store {
+    ($out:ident, $ok:expr, $m:expr, $r:expr, $n:expr, $ta0:ident, $tb0:ident, $ta1:ident, $tb1:ident, $ta2:ident,
+     $tb2:ident, $ta3:ident, $tb3:ident) => {
+        unsafe {
+          if $ok && $r < $n { $out[0][$r] = $ta0; }
+          if $ok && $r + 1 < $n { $out[0][$r + 1] = $tb0; }
+          if $ok && $m > 1 && $r < $n { $out[1][$r] = $ta1; }
+          if $ok && $m > 1 && $r + 1 < $n { $out[1][$r + 1] = $tb1; }
+          if $ok && $m > 2 && $r < $n { $out[2][$r] = $ta2; }
+          if $ok && $m > 2 && $r + 1 < $n { $out[2][$r + 1] = $tb2; }
+          if $ok && $m > 3 && $r < $n { $out[3][$r] = $ta3; }
+          if $ok && $m > 3 && $r + 1 < $n { $out[3][$r + 1] = $tb3; }
+        }
+    };
+}
+
+pub extern fn glm_vx_spawn_fp8_matvec_cvt_tiles3_m4(out_a: &mut Tensor<f32, [?, ?], Memory::HBM>,
+                                                    out_b: &mut Tensor<f32, [?, ?], Memory::HBM>,
+                                                    out_c: &mut Tensor<f32, [?, ?], Memory::HBM>,
+                                                    weight_a: &Tensor<u32, [?], Memory::HBM>, scales_a: &Tensor<f32, [?], Memory::HBM>, rows_a: i32,
+                                                    weight_b: &Tensor<u32, [?], Memory::HBM>, scales_b: &Tensor<f32, [?], Memory::HBM>, rows_b: i32,
+                                                    weight_c: &Tensor<u32, [?], Memory::HBM>, scales_c: &Tensor<f32, [?], Memory::HBM>, rows_c: i32,
+                                                    x: &Tensor<f32, [?], Memory::HBM>, cols: i32, m: i32) -> void {
+  spawn on(Topology::Device) {
+    for rb in 0..(rows_a + 7) / 8 + (rows_b + 7) / 8 + (rows_c + 7) / 8 across blocks {
+      // [vector * 8 + the block's row][lane]
+      let mut a = unsafe { Tensor<f32, [32, 32], Memory::SMEM>::uninit() };
+      let blocks_a: i32 = (rows_a + 7) / 8;
+      let blocks_b: i32 = (rows_b + 7) / 8;
+      for w in 0..4 across subgroups {
+        for lane in 0..32 across lanes {
+          let mut sa0: f32 = 0.0;
+          let mut sb0: f32 = 0.0;
+          let mut sa1: f32 = 0.0;
+          let mut sb1: f32 = 0.0;
+          let mut sa2: f32 = 0.0;
+          let mut sb2: f32 = 0.0;
+          let mut sa3: f32 = 0.0;
+          let mut sb3: f32 = 0.0;
+          if rb < blocks_a {
+            let row: i64 = (rb * 8 + w * 2) as i64;
+            fp8t_m4_any!(m, weight_a, scales_a, x, row, rows_a, cols, lane, sa0, sb0, sa1, sb1, sa2, sb2, sa3, sb3);
+          } else if rb < blocks_a + blocks_b {
+            let row: i64 = ((rb - blocks_a) * 8 + w * 2) as i64;
+            fp8t_m4_any!(m, weight_b, scales_b, x, row, rows_b, cols, lane, sa0, sb0, sa1, sb1, sa2, sb2, sa3, sb3);
+          } else {
+            let row: i64 = ((rb - blocks_a - blocks_b) * 8 + w * 2) as i64;
+            fp8t_m4_any!(m, weight_c, scales_c, x, row, rows_c, cols, lane, sa0, sb0, sa1, sb1, sa2, sb2, sa3, sb3);
+          }
+          a[w * 2][lane] = sa0;
+          a[w * 2 + 1][lane] = sb0;
+          a[8 + w * 2][lane] = sa1;
+          a[8 + w * 2 + 1][lane] = sb1;
+          a[16 + w * 2][lane] = sa2;
+          a[16 + w * 2 + 1][lane] = sb2;
+          a[24 + w * 2][lane] = sa3;
+          a[24 + w * 2 + 1][lane] = sb3;
+        }
+        let ta0: f32 = lanes::sum(&a[w * 2], 32);
+        let tb0: f32 = lanes::sum(&a[w * 2 + 1], 32);
+        let ta1: f32 = lanes::sum(&a[8 + w * 2], 32);
+        let tb1: f32 = lanes::sum(&a[8 + w * 2 + 1], 32);
+        let ta2: f32 = lanes::sum(&a[16 + w * 2], 32);
+        let tb2: f32 = lanes::sum(&a[16 + w * 2 + 1], 32);
+        let ta3: f32 = lanes::sum(&a[24 + w * 2], 32);
+        let tb3: f32 = lanes::sum(&a[24 + w * 2 + 1], 32);
+        let ok: bool = m >= 1 && m <= 4 && cols >= 0;
+        if rb < blocks_a {
+          fp8t_m4_store!(out_a, ok, m, rb * 8 + w * 2, rows_a, ta0, tb0, ta1, tb1, ta2, tb2, ta3, tb3);
+        } else if rb < blocks_a + blocks_b {
+          fp8t_m4_store!(out_b, ok, m, (rb - blocks_a) * 8 + w * 2, rows_b, ta0, tb0, ta1, tb1, ta2, tb2, ta3, tb3);
+        } else {
+          fp8t_m4_store!(out_c, ok, m, (rb - blocks_a - blocks_b) * 8 + w * 2, rows_c, ta0, tb0, ta1, tb1, ta2, tb2, ta3,
+                         tb3);
+        }
+      }
+    }
+  }
+  return;
+}

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from gpu import fp8_quant
-from gpu.test_spawn_vx_host import F, bits_equal, run  # noqa: F401  (run: the module's fixture)
+from gpu.test_spawn_vx_host import F, bits_equal, fp8_matvec4_case, run  # noqa: F401  (run: the module's fixture)
 
 
 @pytest.mark.parametrize('rows,cols,gather', [(5, 384, False), (7, 6144, True), (1, 128, True), (40, 4224, False)])
@@ -301,3 +301,175 @@ def test_moe_group_kernels_are_a_stable_sort_by_expert(run, tokens, kk, experts)
     by_id = np.argsort(ids, axis=1, kind='stable')
     np.testing.assert_array_equal(fin['picks'].reshape(tokens, kk), by_id)
     np.testing.assert_array_equal(fin['slots'].reshape(tokens, kk), slot_of.reshape(tokens, kk)[np.arange(tokens)[:, None], by_id])
+
+
+@pytest.mark.parametrize('m', [1, 2, 3, 4])  # each m its own loop
+def test_bf16_matvec4_rows_is_bf16_matvec4_a_vector(run, m):
+    rng = np.random.default_rng(m)
+    rows, cols = 37, 264
+    w = (rng.normal(size=(rows, cols)).astype(F).view(np.uint32) >> 16).astype(np.uint16)
+    x = rng.normal(size=(4, cols)).astype(F)
+    gate = w.view(np.uint32).reshape(-1)
+    got = run('bf16_matvec4_rows', out=np.full((4, rows), -9.0, F), weight=gate, x=x.reshape(-1), rows=rows, cols=cols, m=m)['out']
+    for v in range(m):
+        one = run('bf16_matvec4', out=np.zeros(rows, F), weight=gate, x=x[v].copy(), rows=rows, cols=cols)['out']
+        bits_equal(got[v], one)
+    assert (got[m:] == -9.0).all()
+
+
+# fp8_matvec_cvt_tiles_m4 (#16, the verify step's projections, many_linear='rows'): each weight word decoded once for up
+# to four vectors, and out[t] the decode kernel's on x[t], bit for bit (the `_ref` builds). (264, 1008) crosses a
+# 128-row scale block and ends in a partial tile; 270 rows end in a partial block (and an odd last row); NaN codes make
+# a row NaN in both. Rows of out past m are not written.
+@pytest.mark.parametrize('rows,cols,m', [(8, 144, 1), (264, 1008, 3), (136, 6144, 4), (270, 576, 2), (16, 528, 4)])
+def test_fp8_matvec_cvt_tiles_m4_is_cvt_tiles_a_vector(run, rows, cols, m):
+    weight, scales, _, _ = fp8_matvec4_case(rows, cols, rows + cols + m, nan_rows=[r for r in (1, 129) if r < rows])
+    x = np.random.default_rng(m).normal(size=(m, cols)).astype(F)
+    words, flat = weight.view(np.uint32).reshape(-1), scales.reshape(-1)
+    got = run('fp8_matvec_cvt_tiles_m4_ref', out=np.full((m + 1, rows), 7.0, F), weight=words, scales=flat,
+              x=x.reshape(-1), rows=rows, cols=cols, m=m)['out']
+    for t in range(m):
+        want = run('fp8_matvec_cvt_tiles_ref', out=np.zeros(rows, F), weight=words, scales=flat, x=x[t].copy(),
+                   rows=rows, cols=cols)['out']
+        bits_equal(got[t], want)
+    assert (got[m] == 7.0).all()
+
+
+def test_fp8_matvec_cvt_tiles_m4_shapes(run):
+    # cols % 16 != 0 writes zeros, as fp8_matvec_cvt_tiles does; m outside 1..4 writes nothing.
+    got = run('fp8_matvec_cvt_tiles_m4_ref', out=np.full((3, 8), 7.0, F), weight=np.ones(8 * 40 // 4, np.uint32),
+              scales=np.ones(1, F), x=np.ones(2 * 40, F), rows=8, cols=40, m=2)['out']
+    assert (got[:2] == 0.0).all() and (got[2] == 7.0).all()
+    for m in (0, 5):
+        got = run('fp8_matvec_cvt_tiles_m4_ref', out=np.full((5, 8), 7.0, F), weight=np.ones(8 * 144 // 4, np.uint32),
+                  scales=np.ones(2, F), x=np.ones(5 * 144, F), rows=8, cols=144, m=m)['out']
+        assert (got == 7.0).all()
+
+
+# fp8_matvec_cvt_tiles3_m4 (#16, the verify step's q_a, kv_a and wk in one launch): out_a[t], out_b[t] and out_c[t] are
+# the decode kernel's on x[t] with matrix A, B and C, bit for bit (the `_ref` builds). (264, 72, 16) are GLM-5.3's
+# q_a/kv_a/wk row counts over 8 (a 128-row scale block crossed, a partial tile at 1008); 9 and 5 rows end in partial
+# blocks. rows_c = 0 writes nothing to out_c, and rows past m are not written.
+@pytest.mark.parametrize('rows_a,rows_b,rows_c,cols,m', [(20, 9, 5, 640, 3), (16, 13, 0, 144, 4),
+                                                         (264, 72, 16, 1008, 2), (136, 24, 8, 6144, 4), (8, 8, 8, 528, 1)])
+def test_fp8_matvec_cvt_tiles3_m4_is_cvt_tiles_per_matrix_and_vector(run, rows_a, rows_b, rows_c, cols, m):
+    mats = [fp8_matvec4_case(r, cols, r * 3 + cols + m, nan_rows=[1] if r > 1 else [])[:2]
+            for r in (rows_a, rows_b, max(rows_c, 1))]
+    x = np.random.default_rng(m + cols).normal(size=(m, cols)).astype(F)
+    words = lambda w: w.view(np.uint32).reshape(-1)
+    outs = {f'out_{k}': np.full((m + 1, max(r, 1)), 7.0, F) for k, r in zip('abc', (rows_a, rows_b, rows_c))}
+    got = run('fp8_matvec_cvt_tiles3_m4_ref', **outs, x=x.reshape(-1), cols=cols, m=m,
+              weight_a=words(mats[0][0]), scales_a=mats[0][1].reshape(-1), rows_a=rows_a,
+              weight_b=words(mats[1][0]), scales_b=mats[1][1].reshape(-1), rows_b=rows_b,
+              weight_c=words(mats[2][0]), scales_c=mats[2][1].reshape(-1), rows_c=rows_c)
+    for k, (w, sc), rows in zip('abc', mats, (rows_a, rows_b, rows_c)):
+        out = got[f'out_{k}']
+        for t in range(m):
+            want = run('fp8_matvec_cvt_tiles_ref', out=np.zeros(rows, F), weight=words(w), scales=sc.reshape(-1),
+                       x=x[t].copy(), rows=rows, cols=cols)['out'] if rows else np.zeros(0, F)
+            bits_equal(out[t, :rows], want)
+        assert (out[m] == 7.0).all() and (out[:, rows:] == 7.0).all(), k
+
+
+# fp8_moe_cvt_gate_up_rows (#63, item 8: the MTP verify step's dense MLPs over its tokens, one launch): token t's
+# outputs are the decode kernel's on x[t], bit for bit (the `_ref` builds, which give the sm_90 builds' bits).
+@pytest.mark.parametrize('inter,cols,count', [(4, 144, 1), (132, 1008, 3), (256, 6144, 4), (8, 576, 8)])
+def test_fp8_moe_cvt_gate_up_rows_is_one_expert_a_token(run, inter, cols, count):
+    gate, gate_scales, _, _ = fp8_matvec4_case(inter, cols, inter + cols)
+    up, up_scales, _, _ = fp8_matvec4_case(inter, cols, inter + cols + 1)
+    x = np.random.default_rng(count + 1).normal(size=(count, cols)).astype(F)
+    weights = dict(gate=gate.view(np.uint32).reshape(-1), gate_scales=gate_scales.reshape(-1),
+                   up=up.view(np.uint32).reshape(-1), up_scales=up_scales.reshape(-1))
+    got = run('fp8_moe_cvt_gate_up_rows_ref', act=np.full((count + 1) * inter, 7.0, F), x=x.reshape(-1), inter=inter,
+              cols=cols, count=count, **weights)['act']
+    for t in range(count):
+        # forward()'s _fma_gate_up: expert 0 of one, up_row 0, stride inter
+        want = run('fp8_moe_cvt_gate_up_ref', act=np.zeros(inter, F), x=x[t].copy(), ids=np.zeros(1, np.int32), k=1,
+                   experts=1, inter=inter, up_row=0, stride=inter, cols=cols, **weights)['act']
+        bits_equal(got[t * inter:(t + 1) * inter], want)
+    assert (got[count * inter:] == 7.0).all()
+
+
+def test_concat_rows_puts_two_matrices_side_by_side(run):
+    rng = np.random.default_rng(4)
+    a, b = rng.normal(size=(6, 40)).astype(F), rng.normal(size=(6, 40)).astype(F)
+    got = run('concat_rows', out=np.full((6, 90), -7.0, F), a=a, b=b, rows=5, n=40)['out']
+    bits_equal(got[:5, :80], np.concatenate([a[:5], b[:5]], axis=1))
+    assert (got[5] == -7.0).all() and (got[:, 80:] == -7.0).all()
+
+
+@pytest.mark.parametrize('wide', [0, 1])
+def test_rows_inputs_are_decode_inputs_a_row(run, wide):
+    # rows_inputs (#63, item 8): each row's embedding (the given token for row 0, then tokens[first + r]; bf16 bits
+    # shifted or float32 bits) and its position's table row, bit for bit; with count_row the step buffer's last two
+    # (count, splits) from that row; a token or a position out of range reads row 0; rows past count left alone.
+    rng = np.random.default_rng(12 + wide)
+    hidden, width, vocab, positions = 300, 68, 5, 9
+    bits16 = rng.integers(0, 2 ** 16, size=vocab * hidden).astype(np.uint16)
+    bits32 = rng.integers(-2 ** 31, 2 ** 31, size=vocab * hidden).astype(np.int32)
+    table = rng.integers(-2 ** 31, 2 ** 31, size=positions * width).astype(np.int32)
+    tokens = np.array([9, 3, -1, 4, 0, 2], np.int32)
+    embedding = lambda t: (bits32[t * hidden:(t + 1) * hidden].view(np.uint32) if wide
+                           else bits16[t * hidden:(t + 1) * hidden].astype(np.uint32) << 16)
+    for token, first, start, count, count_row in ((2, 0, 3, 4, -1), (-1, 1, 7, 3, -1), (4, 2, 5, 1, 2),
+                                                 (-1, 3, 8, 2, 1)):
+        got = run('rows_inputs', emb=np.full((4, hidden), -7.0, F), steps=np.full((4, width + 4), -7.0, F),
+                  embed16=bits16, embed32=bits32, table=table, tokens=tokens, token=token, first=first, start=start,
+                  count=count, count_row=count_row, hidden=hidden, width=width, vocab=vocab, positions=positions,
+                  wide=wide)
+        emb, steps = (np.asarray(got[k], F) for k in ('emb', 'steps'))
+        for r in range(count):
+            t = token if r == 0 and token >= 0 else int(tokens[first + r])
+            np.testing.assert_array_equal(emb[r].view(np.uint32), embedding(t if 0 <= t < vocab else 0))
+            p = start + r if start + r < positions else 0
+            row = table[p * width:(p + 1) * width].copy()
+            if count_row >= 0:
+                row[-2:] = table[(count_row + 1) * width - 2:(count_row + 1) * width]
+            np.testing.assert_array_equal(steps[r, :width].view(np.int32), row)
+            assert (steps[r, width:] == -7.0).all()
+        assert (emb[count:] == -7.0).all() and (steps[count:] == -7.0).all()
+
+
+def test_token_next_is_decode_nexts_choice_in_a_slot(run):
+    # token_next (#63, item 8): decode_next's token (the first largest of the ranks' values, -1 for a NaN or an
+    # infinite largest value) in tokens[slot], the other slots left alone.
+    def pick(values, ids, slot=2):
+        pairs = np.stack([np.array(values, F).view(np.int32), np.array(ids, np.int32)], 1).ravel()
+        got = run('token_next', tokens=np.full(4, 55, np.int32), pairs=pairs, ranks=len(values), slot=slot)['tokens']
+        assert [int(v) for i, v in enumerate(got) if i != slot] == [55] * 3
+        return int(got[slot])
+    assert pick([1.5, 2.5, 2.5, -1.0], [0, 7, 9, 3]) == 7
+    assert pick([-np.inf, 0.5], [4, 6], slot=0) == 6
+    assert pick([0.5], [11], slot=3) == 11
+    for values in ([1.0, np.nan], [np.nan, 1.0], [np.inf, 1.0], [-np.inf, -np.inf]):
+        assert pick(values, [1, 2]) == -1, values
+
+
+# topk_select_bitmap_rows_at (#16, the MTP verify step's indexer under many_attention='rows'): block blk is
+# topk_select_bitmap_at on the launch's token blk, with that token's scores, bins and step (its tokens in
+# at[blk][step_at + 1]); the caller's views start at the launch's first token. Each row's selection is that kernel's:
+# the stable top-k set in position order, nothing for tokens <= k, and the row's bins left zero.
+@pytest.mark.parametrize('row0,rows', [(0, 1), (1, 3), (0, 8), (5, 2)])
+def test_topk_select_bitmap_rows_at_is_topk_select_bitmap_at_a_row(run, row0, rows):
+    from gpu.test_spawn_vx_host import bitmap_scores, score_bins, stable_set
+    k, width, step_at, block = 2048, 2048, 6, 12
+    # bin2048's threshold bin holds 2048 keys (listed), bin2049's one more (the scores read again); 2048 tokens is k.
+    cases = [(3001, 'normal'), (6000, 'bin2048'), (2048, 'ints'), (6000, 'bin2049'), (5000, 'tail'), (2049, 'ints'),
+             (4096, 'nan'), (7000, 'recent')][row0:row0 + rows]
+    stride = 7040  # 7000 rounded up to 128 (index_scores_mma_hist_rows_at's row stride)
+    scores = np.full((rows, stride), np.inf, F)  # past a row's tokens: never selected
+    hist = np.zeros((rows, 4096), np.uint32)
+    at = np.full((rows, block), -9, np.int32)
+    for r, (tokens, kind) in enumerate(cases):
+        s = bitmap_scores(tokens, kind, np.random.default_rng(tokens * 7 + row0 + r))
+        scores[r, :tokens] = s
+        at[r, step_at:step_at + 4] = [tokens - 1, tokens, min(k, tokens), 1]
+        hist[r] = score_bins(s) if tokens > k else np.arange(4096, dtype=np.uint32)
+    got = run('topk_select_bitmap_rows_at', out_ids=np.full(rows * width, -7, np.int32),
+              scores=scores.view(np.int32).ravel(), hist=hist, at=at, step_at=step_at, rows=rows, stride=stride,
+              width=width, k=k)
+    out = np.asarray(got['out_ids']).reshape(rows, width)
+    for r, (tokens, _) in enumerate(cases):
+        want = stable_set(scores[r, :tokens], k) if tokens > k else np.full(width, -7, np.int32)
+        np.testing.assert_array_equal(out[r], want)
+    np.testing.assert_array_equal(got['hist'], 0)

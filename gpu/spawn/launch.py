@@ -14,6 +14,7 @@ division and remainder truncating toward zero.
 import ast
 import ctypes as C
 import json
+import os
 from pathlib import Path
 
 from gpu.runtime import DeviceTensor
@@ -85,6 +86,10 @@ class SpawnKernel:
         self.shared_bytes = self.manifest.get('dynamic_shared_bytes', 0)
         if self.shared_bytes:
             self.kernel.allow_dynamic_shared(self.shared_bytes)
+        # Programmatic dependent launch (Vx PR #3675): a kernel vxc built with VX_GPU_PDL=1 waits for the kernel
+        # before it itself ("waits_for_earlier_kernels"), so it may start early; GLM_VX_PDL=1 asks for that. A
+        # kernel without the field never starts early: it could read memory before the kernel before it wrote it.
+        self.early = bool(self.manifest.get('waits_for_earlier_kernels')) and os.environ.get('GLM_VX_PDL') == '1'
 
     def arguments(self, values):
         missing = {p['name'] for p in self.params} ^ set(values)
@@ -123,5 +128,6 @@ class SpawnKernel:
             # size leaves some of a block's work undone, or does it twice.
             raise ValueError(f'{self.manifest["entry"]}: block {block}, but the kernel is built for '
                              f'{self.manifest["launch"]["block"]} threads')
-        self.kernel.launch(grid, block, self.arguments(values), shared_bytes=self.shared_bytes, stream=stream)
+        self.kernel.launch(grid, block, self.arguments(values), shared_bytes=self.shared_bytes, stream=stream,
+                           early=self.early)
         return self

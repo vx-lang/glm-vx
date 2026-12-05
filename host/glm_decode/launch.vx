@@ -82,11 +82,14 @@ struct Bufs {
   map_a : Vec<i32>,
   map_b : Vec<i32>,
   maps : Vec<TensorMaps>,
-  // A tensor-parallel job's peer buffer (gpu/tp.PeerSum's memory): one name a rank's part, each
-  // `peer_bytes` bytes; live, the gpu_sys PeerBuffer.
+  // A tensor-parallel job's peer buffers (gpu/tp.PeerSum's memory: the decode step's, and with MTP
+  // forward_many's one for each row count): one name a rank's part, of `peer_bytes`, in peer buffer
+  // `peer_set`; live, the gpu_sys PeerBuffers by set.
   peer_names : Vec<Vec<u8>>,
   peer_rank : Vec<i32>,
-  peer_bytes : i64,
+  peer_bytes : Vec<i64>,
+  peer_set : Vec<i32>,
+  peer_sets : i32,
   peers : Vec<PeerBuffer>,
 }
 
@@ -95,7 +98,7 @@ impl Bufs {
     return Bufs { names : Vec<Vec<u8>>::new(), bytes : Vec<i64>::new(), mems : Vec<DeviceMemory>::new(), live : live,
                   map_names : Vec<Vec<u8>>::new(), map_a : Vec<i32>::new(), map_b : Vec<i32>::new(),
                   maps : Vec<TensorMaps>::new(), peer_names : Vec<Vec<u8>>::new(), peer_rank : Vec<i32>::new(),
-                  peer_bytes : 0i64, peers : Vec<PeerBuffer>::new() };
+                  peer_bytes : Vec<i64>::new(), peer_set : Vec<i32>::new(), peer_sets : 0, peers : Vec<PeerBuffer>::new() };
   }
 
   /// `bytes` of device memory named `name` (contents undefined until written).
@@ -144,13 +147,15 @@ impl Bufs {
     return Result<i32, Vec<u8>>::Ok(self.map_names.len() - 1);
   }
 
-  /// The job's peer buffer of `bytes` a rank (gpu_sys's peer_buffer; live only, a dry run keeps the
-  /// names), its parts named `base[0]`, `base[1]`, ... Returns the first part's handle for
-  /// `Args::peer`; rank r's is that plus r.
+  /// A peer buffer of the job, `bytes` a rank (gpu_sys's peer_buffer; live only, a dry run keeps the
+  /// names), its parts named `base[0]`, `base[1]`, ... Every rank makes its peer buffers in the same
+  /// order. Returns the first part's handle for `Args::peer`; rank r's is that plus r.
   pub fn add_peers(self : &mut Bufs, gpu : &Vec<Gpu>, base : &Vec<u8>, bytes : i64, ranks : i32) -> Result<i32, Vec<u8>> {
-    if self.peer_names.len() > 0 || bytes <= 0i64 || ranks < 1 {
-      return Result<i32, Vec<u8>>::Err(lit("a second peer buffer, or one of no bytes" as *const u8, 40));
+    if bytes <= 0i64 || ranks < 1 {
+      return Result<i32, Vec<u8>>::Err(lit("a peer buffer of no bytes or ranks" as *const u8, 34));
     }
+    let first = self.peer_names.len();
+    let set = self.peer_sets;
     if self.live {
       match gpu[0].peer_buffer(bytes as u64) {
         Result<PeerBuffer, CuError>::Ok(b) => {
@@ -169,9 +174,11 @@ impl Bufs {
       name.push(93u8);
       self.peer_names.push(name);
       self.peer_rank.push(r);
+      self.peer_bytes.push(bytes);
+      self.peer_set.push(set);
     }
-    self.peer_bytes = bytes;
-    return Result<i32, Vec<u8>>::Ok(0);
+    self.peer_sets = set + 1;
+    return Result<i32, Vec<u8>>::Ok(first);
   }
 
   /// The tensor maps named `name`, or -1.
@@ -648,7 +655,7 @@ impl Launcher {
           Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
         }
       } else if a.kind == 6 {
-        match words.peer_view(&bufs.peers[0], bufs.peer_rank[a.buf], a.offset, p.element_bytes, &a.dims, p.align) {
+        match words.peer_view(&bufs.peers[bufs.peer_set[a.buf]], bufs.peer_rank[a.buf], a.offset, p.element_bytes, &a.dims, p.align) {
           Result<i32, CuError>::Ok(_z) => {}
           Result<i32, CuError>::Err(e) => { return Result<i32, Vec<u8>>::Err(message(&e)); }
         }
@@ -799,6 +806,62 @@ struct LtLayer {
 impl Copy for LtLayer {}
 
 /// gpu/resident.py's prefill_chunk under the README serve command's prefill options.
+// MTP speculative decoding (glm_decode/mtp.vx, #16), when on: forward_many's and mtp_step's kernels and
+// state (gpu/resident.py's MANY_TOKENS-row buffers are named and made on first use, as there).
+struct Mtp {
+  // forward_many's limit (MANY_TOKENS), and a token's block of _many_inputs (cos, sin, step: 256-byte aligned).
+  many : i64,
+  block : i64,
+  // _many_inputs ([many, hidden] embedding rows, then each token's block) and the round's token list.
+  many_inputs : i32,
+  draft_tokens : i32,
+  // Kernels: gpu/spawn's, then hand-written.
+  rows_inputs : i32,
+  token_next : i32,
+  // fp8_matvec_cvt_tiles_m4 (fp8_matvec_cvt_tiles' bits a token, each weight word decoded once for up to four),
+  // fp8_matvec_cvt_tiles3_m4 (q_a, kv_a and wk so in one launch), fp8_moe_cvt_gate_up_rows (the decode kernel's
+  // blocks on every token's x) and bf16_matvec4_rows (bf16_matvec4's bits a token, the weight read once for up to four).
+  fp8_rows : i32,
+  fp8_rows3 : i32,
+  gate_up_rows : i32,
+  bf16_rows : i32,
+  kv_cache_rows : i32,
+  index_key_rows : i32,
+  // index_scores_mma_hist_rows_at and topk_select_bitmap_rows_at: a full indexer's scores and top-k once for the
+  // verify step's tokens past index_topk (the decode kernels' blocks on each token's inputs).
+  index_scores_rows : i32,
+  topk_rows : i32,
+  iq_rows : i32,
+  cols_cvt_rows : i32,
+  heads_cvt_rows : i32,
+  q_rope_rows : i32,
+  mla_tc_rows : i32,
+  merge_rows : i32,
+  concat_rows : i32,
+  rmsnorm_rows : i32,
+  swiglu : i32,
+  // forward_many's one-shot sum for `count` rows (gpu/tp.PeerSum, _tp_peers_many[count]): its first part's
+  // handle (rank r's is that plus r) and its call counts, by count; -1 until made.
+  peers : Vec<i32>,
+  peer_epochs : Vec<i32>,
+  // ResidentGLM.selected_count: the last step's selection count (an MTP step that reuses it attends to it).
+  selected_count : i64,
+  // One rank: argmax_rows (a verify step's tokens) and token_ids, its output (-1 under tensor parallelism).
+  argmax_rows : i32,
+  token_ids : i32,
+  // many_moe='rows': a verify step's routed experts a token at a time, forward()'s kernels (its tokens are plain
+  // greedy decoding's bit for bit); else grouped by expert over the tokens (e4m3 inputs, as SGLang's).
+  moe_rows : bool,
+  // many_linear='tokens': a verify step's Linears and dense MLPs a token at a time with the decode step's kernels
+  // (fp8_matvec_cvt_tiles, bf16_matvec4, fp8_moe_cvt_gate_up); else 'rows', one launch for all the tokens
+  // (fp8_matvec_cvt_tiles_m4, fp8_moe_cvt_gate_up_rows, bf16_matvec4_rows). Both give the decode step's bits.
+  linear_tokens : bool,
+  // Live timing (glm_decode --mtp): events (indices into the engine's events, -1 none) recorded after a step's
+  // drafts and after its verify step's launches, before the host reads its tokens.
+  draft_event : i32,
+  verify_event : i32,
+}
+
 struct Prefill {
   // prefill_rows, _prefill_capacity(), _prefill_buffer_rows(), the key rows (_prefill_bucket of
   // max_tokens), and a token's words of _prefill_inputs.
