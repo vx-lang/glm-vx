@@ -47,7 +47,9 @@
 //                                          drafts (default K). Each pass's device work is a CUDA graph
 //                                          for its rows (run eagerly, then captured); --batch-graphs off:
 //                                          every pass eager. --batch-logits: also the first step's lm_head
-//                                          rows, float32 [S, the rank's vocabulary], in logits-batch-S.bin
+//                                          rows, float32 [S, the rank's vocabulary], in logits-batch-S.bin,
+//                                          and slot 0's at the same position by prefill (its whole prompt
+//                                          prefilled again after the steps) in logits-prefill-S.bin
 //       --mtp K [--rounds R] [--accept A] [--mtp-moe grouped|rows] [--mtp-linear tokens|rows]
 //                                          MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with up
 //                                          to K drafts a step, after a prefill (--prefill-rows) under tensor
@@ -227,11 +229,15 @@ requires initialized(head, n)
   return String::from_utf8(&b).unwrap_or(String::new());
 }
 
-// OUT_DIR/logits-batch-S.bin.
-fn batch_logits_file(dir : &String, s : i64) -> String {
+// OUT_DIR/logits-batch-S.bin, or with `prefill` logits-prefill-S.bin.
+fn batch_logits_file(dir : &String, s : i64, prefill : bool) -> String {
   let mut b = dir.to_bytes();
   b.push(47u8);
-  push_lit(&mut b, "logits-batch-" as *const u8, 13);
+  if prefill {
+    push_lit(&mut b, "logits-prefill-" as *const u8, 15);
+  } else {
+    push_lit(&mut b, "logits-batch-" as *const u8, 13);
+  }
   push_dec(&mut b, s);
   push_lit(&mut b, ".bin" as *const u8, 4);
   return String::from_utf8(&b).unwrap_or(String::new());
@@ -281,7 +287,10 @@ fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String
       };
       rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-" as *const u8, 13, s), &r.tokens);
       if r.logits.len() > 0 {
-        rc = rc + write_all(files, &batch_logits_file(out_dir, s), &r.logits);
+        rc = rc + write_all(files, &batch_logits_file(out_dir, s, false), &r.logits);
+      }
+      if r.prefill_logits.len() > 0 {
+        rc = rc + write_all(files, &batch_logits_file(out_dir, s, true), &r.prefill_logits);
       }
       if e.live {
         rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-" as *const u8, 13, s), &r.timing);

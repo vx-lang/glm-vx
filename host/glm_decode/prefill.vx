@@ -2043,8 +2043,11 @@ struct BatchRun {
   tokens : Vec<u8>,
   timing : Vec<u8>,
   median_ms : f32,
-  // With `logits` (glm_decode --batch-logits): the first step's lm_head rows, float32 [S, the rank's vocabulary].
+  // With `logits` (glm_decode --batch-logits): the first step's lm_head rows, float32 [S, the rank's vocabulary], and
+  // the same position's row by prefill (slot 0's whole prompt prefilled again after the steps; the last row's final
+  // norm and lm_head): the batched step's numerics, prefill's kernels.
   logits : Vec<u8>,
+  prefill_logits : Vec<u8>,
 }
 
 // The median of times[skip ..].
@@ -2108,7 +2111,8 @@ pub fn batch_decode(e : &mut Engine, model : &Folder, slots : i64, prompts : &Ve
     last.push(p[p.len() - 1]);
   }
   e.slot = 0i64;
-  let mut run = BatchRun { tokens : Vec<u8>::new(), timing : Vec<u8>::new(), median_ms : 0.0f32, logits : Vec<u8>::new() };
+  let mut run = BatchRun { tokens : Vec<u8>::new(), timing : Vec<u8>::new(), median_ms : 0.0f32, logits : Vec<u8>::new(),
+                           prefill_logits : Vec<u8>::new() };
   let mut times = Vec<f32>::new();
   for step in 0..steps {
     let mut note = lit("B step " as *const u8, 7);
@@ -2156,6 +2160,22 @@ pub fn batch_decode(e : &mut Engine, model : &Folder, slots : i64, prompts : &Ve
   }
   // The median of the steps past the first two (their first launches load modules and make cuBLASLt plans).
   run.median_ms = median_past(&times, 2);
+  if logits && e.live {
+    let p = slot_prompt(prompts, 0i64)?;
+    let n = p.len() as i64;
+    let rows = e.pf[0].rows;
+    let last = n - ((n - 1i64) / rows) * rows;
+    e.slot = 0i64;
+    e.seek(0i64);
+    prefill(e, model, &p)?;
+    let h = prefill_hidden_rows(e, last)?;
+    let head = e.lm_head;
+    let vocab_part = head.rows;
+    let hidden = e.hidden;
+    let out = rows_of(e, lit("logits_rows" as *const u8, 11), vocab_part, F32)?;
+    lt_bf16(e, head, h, hidden, out, last)?;
+    run.prefill_logits = e.bufs.download(out, (last - 1i64) * vocab_part * 4i64, vocab_part * 4i64)?;
+  }
   return Result<BatchRun, Vec<u8>>::Ok(run);
 }
 
