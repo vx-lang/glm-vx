@@ -1,0 +1,21 @@
+// glm_vx_spawn_embed_rows (prefill_embed='device'): a prefill chunk's embedding rows gathered on the device from the
+// bfloat16 table the decode step already holds, in place of the host's rows and their upload (about 50 MB a chunk
+// of 2,048 tokens, copied a byte at a time from the model file's mapping). Row r < rows: x[r][c] = the bfloat16
+// embed[tokens[r] * hidden + c] as float32, exact (its bits shifted up), which is what the host's embeddings() writes,
+// so the chunk's inputs are the same bits. A token outside 0 .. vocab - 1 reads row 0: the host checks the tokens first.
+// spawn-include: device.vx
+
+pub extern fn glm_vx_spawn_embed_rows(x: &mut Tensor<f32, [?, ?], Memory::HBM>, embed: &Tensor<u16, [?], Memory::HBM>,
+                                      tokens: &Tensor<i32, [?], Memory::HBM>, rows: i32, hidden: i32, vocab: i32) -> void {
+  spawn on(Topology::Device) {
+    for r in 0..rows across blocks {
+      for c in 0..hidden across lanes(256) {
+        let mut t: i32 = tokens[r];
+        if t < 0 || t >= vocab { t = 0; }
+        let at: i64 = (t as i64) * (hidden as i64) + (c as i64);
+        x[r][c] = bf16_decode!(embed[at] as i32);
+      }
+    }
+  }
+  return;
+}

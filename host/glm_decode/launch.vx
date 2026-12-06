@@ -826,6 +826,9 @@ struct Prefill {
   // prefill_wk='bf16' (#90): the indexer's wk over the rows as SGLang runs it, the bf16 rows times wk
   // dequantized to bfloat16 (lt_bf16), instead of the e4m3 rows times its block-FP8 codes.
   wk_bf16 : bool,
+  // prefill_embed='device': embed_rows, the chunk's embedding rows gathered on the device from the decode step's
+  // bfloat16 table instead of made on the host and uploaded (enable_device_embed; else -1).
+  embed_rows : i32,
   iq_rows : i32,
   q_bf16 : i32,
   chunk_scores : i32,

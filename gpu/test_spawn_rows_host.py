@@ -287,3 +287,20 @@ def test_moe_group_kernels_are_a_stable_sort_by_expert(run, tokens, kk, experts)
     by_id = np.argsort(ids, axis=1, kind='stable')
     np.testing.assert_array_equal(fin['picks'].reshape(tokens, kk), by_id)
     np.testing.assert_array_equal(fin['slots'].reshape(tokens, kk), slot_of.reshape(tokens, kk)[np.arange(tokens)[:, None], by_id])
+
+
+def test_embed_rows_are_the_hosts_rows(run):
+    # prefill_embed='device': each row is the token's bfloat16 embedding as float32, the bits embeddings() writes
+    # (the bf16 bits as the high half); a token outside the vocabulary reads row 0.
+    rng = np.random.default_rng(71)
+    vocab, hidden, rows = 37, 96, 5
+    table = rng.integers(0, 1 << 16, size=vocab * hidden, dtype=np.uint16)
+    table[(table & 0x7F80) == 0x7F80] = 0  # no NaN or infinity: compare as numbers too
+    tokens = np.array([3, 36, 0, 40, -2], np.int32)
+    got = run('embed_rows', x=np.full((rows + 2, hidden), 7, F), embed=table, tokens=tokens, rows=rows, hidden=hidden,
+              vocab=vocab)['x']
+    want = np.full((rows + 2, hidden), 7, F)
+    for r, t in enumerate(tokens):
+        t = t if 0 <= t < vocab else 0
+        want[r] = (table[t * hidden:(t + 1) * hidden].astype(np.uint32) << 16).view(F)
+    bits_equal(got, want)

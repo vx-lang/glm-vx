@@ -20,6 +20,9 @@
 //       --prefill-wk bf16                  prefill's indexer wk as SGLang runs it: the bfloat16 rows times
 //                                          wk dequantized to bfloat16 (prefill_wk='bf16', #90); the
 //                                          default is fp8
+//       --prefill-embed device             a prefill chunk's embedding rows gathered on the GPU from the
+//                                          decode step's bfloat16 table (embed_rows) instead of made on the
+//                                          host and uploaded; the same bits. The default is host
 //       --rank R --ranks N                 rank R of a tensor-parallel job of N (gpu/tp.py's split, the
 //                                          README's one-shot sums): on GPU R, its slice of the model.
 //                                          Live, every rank runs with the same arguments but R, and
@@ -157,7 +160,7 @@ fn say(what : &Vec<u8>) -> void {
 
 pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   if args.len() < 4 {
-    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--rope-table FILE] [--logits-from K]");
+    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device] [--rope-table FILE] [--logits-from K]");
     return 2;
   }
   let mut dry = false;
@@ -174,6 +177,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut prefill_rows = 0i64;
   let mut mla_tc = false;
   let mut wk_bf16 = false;
+  let mut embed_device = false;
   let mut tp_rank = 0i64;
   let mut tp_ranks = 1i64;
   let mut i = 4;
@@ -224,6 +228,14 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         return 2;
       }
       i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-embed" as *const u8, 15) {
+      if is_flag(&args[i + 1], "device" as *const u8, 6) {
+        embed_device = true;
+      } else if !is_flag(&args[i + 1], "host" as *const u8, 4) {
+        println!("--prefill-embed takes host or device");
+        return 2;
+      }
+      i = i + 2;
     } else if i + 1 < args.len() && is_flag(&args[i], "--rank" as *const u8, 6) {
       tp_rank = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
@@ -270,6 +282,12 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     match enable_prefill(&mut e, &build, prefill_rows, mla_tc, wk_bf16) {
       Result<i32, Vec<u8>>::Ok(_z) => {}
       Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    }
+    if embed_device {
+      match enable_device_embed(&mut e, &build) {
+        Result<i32, Vec<u8>>::Ok(_z) => {}
+        Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
+      }
     }
   }
   let mut prompt = Vec<i64>::new();
