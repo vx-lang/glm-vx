@@ -283,30 +283,35 @@ impl HashSlots {
     return Result<i32, Vec<u8>>::Ok(0);
   }
 
-  /// `B ..`: one greedy step of several sequences, row i feeding tokens[i] at positions[i] of slot slots[i] (each
-  /// slot's own position, or 0 for a new sequence; no slot twice); each row's token.
-  pub fn batch(self : &mut HashSlots, slots : &Vec<i64>, positions : &Vec<i64>,
-               tokens : &Vec<i64>) -> Result<Vec<i64>, Vec<u8>> {
+  /// `B ..`: one step of several sequences, row i feeding tokens[i] at positions[i] of slot slots[i] (each slot's own
+  /// position, or 0 for a new sequence; no slot twice); each row's greedy token, and the logits of the rows with
+  /// sampled[i] != 0, in row order.
+  pub fn batch(self : &mut HashSlots, slots : &Vec<i64>, positions : &Vec<i64>, tokens : &Vec<i64>,
+               sampled : &Vec<i64>) -> Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>> {
     let mut out = Vec<i64>::new();
+    let mut logits = Vec<Vec<f32>>::new();
     for i in 0..slots.len() {
       let s = slots[i];
       if s < 0i64 || s >= self.models.len() as i64 {
-        return fail<Vec<i64>>("a slot out of range" as *const u8, 19);
+        return fail<(Vec<i64>, Vec<Vec<f32>>)>("a slot out of range" as *const u8, 19);
       }
       for j in 0..i {
         if slots[j] == s {
-          return fail<Vec<i64>>("a batched step with a slot twice" as *const u8, 32);
+          return fail<(Vec<i64>, Vec<Vec<f32>>)>("a batched step with a slot twice" as *const u8, 32);
         }
       }
       if positions[i] == 0i64 {
         self.models[s as i32].reset();
       } else if positions[i] != self.models[s as i32].position() {
-        return fail<Vec<i64>>("a slot's sequence is not at that position" as *const u8, 41);
+        return fail<(Vec<i64>, Vec<Vec<f32>>)>("a slot's sequence is not at that position" as *const u8, 41);
       }
       let ticket = self.models[s as i32].step(tokens[i] as i32)?;
       let t = self.models[s as i32].token_of(ticket)?;
       out.push(t as i64);
+      if sampled[i] != 0i64 {
+        logits.push(self.models[s as i32].logits());
+      }
     }
-    return Result<Vec<i64>, Vec<u8>>::Ok(out);
+    return Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>>::Ok((out, logits));
   }
 }

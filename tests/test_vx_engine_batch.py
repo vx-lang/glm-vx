@@ -74,12 +74,19 @@ def test_a_cancelled_request_frees_its_slot():
         assert got[rid] == alone[rid]
 
 
-def test_a_sampled_request_is_refused_with_batch():
-    frames = [L.submit_frame(1, [1, 2], 3, temperature=0.7, seed=1), L.submit_frame(2, [1, 2], 3)]
-    got = served(serve_args(vocab=1000) + ['--batch', '4'], frames, 2)
-    assert got[1] == [{'kind': 'error', 'id': 1, 'code': 2,
-                       'message': '--batch serves greedy requests (temperature 0) only, for now'}]
-    assert got[2][-1]['reason'] == 'length'
+def test_sampled_requests_in_a_batch_draw_what_they_draw_alone():
+    # Each sampled request draws from its own row's logits with its own generator, one draw a token, as one at a time;
+    # greedy ones batched with them are unchanged.
+    reqs = []
+    for t in (0.5, 1.0, 1.7):
+        for seed in (0, 5, 2**40):
+            reqs.append(([7, 7, 3, 900, 12], 9, t, seed))
+    reqs += [([1, 2, 3], 6, 0.0, 0), (list(range(30)), 5, 0.9, 77), ([9], 4, 0.0, 0)]
+    frames = [L.submit_frame(i + 1, p, n, temperature=t, seed=s) for i, (p, n, t, s) in enumerate(reqs)]
+    alone, together = alone_and_batched(frames, len(reqs), 4, vocab=154880, token_budget=8192, prefill_chunk=4,
+                                        prefill_rows=3)
+    assert together == alone
+    assert all(r[-1]['reason'] == 'length' for r in together.values())
 
 
 def test_status_has_the_batch_as_max_sequences():
@@ -105,5 +112,6 @@ def test_followers_take_the_batched_commands(tmp_path):
     for r in (1, 2):
         lines = (tmp_path / f'commands.{r}').read_text().splitlines()
         assert any(line.startswith('B ') for line in lines) and any(line.startswith('K ') for line in lines)
+        assert all(len(line.split()) % 4 == 1 for line in lines if line.startswith('B '))
         assert any(line.startswith('C 0 ') for line in lines)
         assert len([line for line in lines if line.startswith('B ')]) >= max(n for _p, n in reqs)

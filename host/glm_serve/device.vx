@@ -15,7 +15,8 @@
 // Speculator), from the same commands, so its launches and collectives are rank 0's.
 // With --batch N (#82: N sequences in N slots of the caches, decoded together):
 //   K <slot> <position>  later prefill chunks (C 0 ..) go to that slot from that position (0: a new sequence)
-//   B <slot> <position> <token> ..  one batched greedy step, a row for each (slot, position, token)
+//   B <slot> <position> <token> <sampled> ..  one batched step, a row for each (slot, position, token); the rows with
+//                        sampled 1 have their logits gathered over the ranks after it, in row order
 import front::bytes;
 import glm_decode::engine;
 import glm_decode::mtp;
@@ -154,14 +155,7 @@ impl Device {
     match self {
       Device::Gpu(g) => {
         let b = g.e.all_logits()?;
-        let n = b.len() / 4;
-        let mut out = Vec<f32>::with_capacity(n);
-        for i in 0..n {
-          let w = b[4 * i] as u32 | ((b[4 * i + 1] as u32) << 8) | ((b[4 * i + 2] as u32) << 16)
-                  | ((b[4 * i + 3] as u32) << 24);
-          out.push(f32::from_bits(w));
-        }
-        return Result<Vec<f32>, Vec<u8>>::Ok(out);
+        return Result<Vec<f32>, Vec<u8>>::Ok(f32s(&b));
       }
       Device::Hash(m) => { return Result<Vec<f32>, Vec<u8>>::Ok(m.logits()); }
     }
@@ -204,17 +198,27 @@ impl Device {
     }
   }
 
-  /// `B ..` (--batch): one batched greedy step, row i feeding tokens[i] at positions[i] of slot slots[i]; each
-  /// row's token (on a follower, whatever its engine chose).
-  pub fn batch(self : &mut Device, slots : &Vec<i64>, positions : &Vec<i64>, tokens : &Vec<i64>) -> Result<Vec<i64>, Vec<u8>> {
+  /// `B ..` (--batch): one batched step, row i feeding tokens[i] at positions[i] of slot slots[i]; each row's greedy
+  /// token (on a follower, whatever its engine chose), and on rank 0 the logits of the rows with sampled[i] != 0 over
+  /// the whole vocabulary, in row order (every rank gathers them).
+  pub fn batch(self : &mut Device, slots : &Vec<i64>, positions : &Vec<i64>, tokens : &Vec<i64>,
+               sampled : &Vec<i64>) -> Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>> {
     match self {
       Device::Gpu(g) => {
         if g.e.pf.len() == 0 || g.e.pf[0].bt.len() == 0 {
-          return Result<Vec<i64>, Vec<u8>>::Err(lit("B: a batched step needs --batch" as *const u8, 31));
+          return Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>>::Err(lit("B: a batched step needs --batch" as *const u8, 31));
         }
-        return batch_step(&mut g.e, &g.model, tokens, slots, positions, 1i64);
+        let chosen = batch_step(&mut g.e, &g.model, tokens, slots, positions, 1i64)?;
+        let mut logits = Vec<Vec<f32>>::new();
+        for i in 0..sampled.len() {
+          if sampled[i] != 0i64 {
+            let b = batch_row_logits(&mut g.e, i as i64)?;
+            logits.push(f32s(&b));
+          }
+        }
+        return Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>>::Ok((chosen, logits));
       }
-      Device::Hash(m) => { return m.batch(slots, positions, tokens); }
+      Device::Hash(m) => { return m.batch(slots, positions, tokens, sampled); }
     }
   }
 
@@ -225,6 +229,17 @@ impl Device {
       Device::Hash(_m) => { return Result<i64, Vec<u8>>::Ok(0i64); }
     }
   }
+}
+
+// Little-endian float32s from bytes.
+fn f32s(b : &Vec<u8>) -> Vec<f32> {
+  let n = b.len() / 4;
+  let mut out = Vec<f32>::with_capacity(n);
+  for i in 0..n {
+    let w = b[4 * i] as u32 | ((b[4 * i + 1] as u32) << 8) | ((b[4 * i + 2] as u32) << 16) | ((b[4 * i + 3] as u32) << 24);
+    out.push(f32::from_bits(w));
+  }
+  return out;
 }
 
 // The one Speculation out of its holder (the caller puts it back).
@@ -382,8 +397,10 @@ impl Resident {
     return ok();
   }
 
-  /// `B slot position token ..` (--batch): one batched greedy step; each row's token.
-  pub fn batch(self : &mut Resident, slots : &Vec<i64>, positions : &Vec<i64>, tokens : &Vec<i64>) -> Result<Vec<i64>, Vec<u8>> {
+  /// `B slot position token sampled ..` (--batch): one batched step; each row's greedy token and the sampled rows'
+  /// logits.
+  pub fn batch(self : &mut Resident, slots : &Vec<i64>, positions : &Vec<i64>, tokens : &Vec<i64>,
+               sampled : &Vec<i64>) -> Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>> {
     let mut l = lit("B" as *const u8, 1);
     for i in 0..slots.len() {
       l.push(32u8);
@@ -392,9 +409,11 @@ impl Resident {
       dec(&mut l, positions[i]);
       l.push(32u8);
       dec(&mut l, tokens[i]);
+      l.push(32u8);
+      dec(&mut l, sampled[i]);
     }
     self.tell(l)?;
-    let r = self.dev.batch(slots, positions, tokens);
+    let r = self.dev.batch(slots, positions, tokens, sampled);
     self.dev.tidy();
     return r;
   }
@@ -468,19 +487,21 @@ pub fn obey(dev : &mut Device, line : &Vec<u8>) -> Result<bool, Vec<u8>> {
   } else if op == 75u8 && n == 2 {
     // K <slot> <position> (--batch)
     dev.seek(words[0], words[1])?;
-  } else if op == 66u8 && n >= 3 && n % 3 == 0 {
-    // B (<slot> <position> <token>).. (--batch)
+  } else if op == 66u8 && n >= 4 && n % 4 == 0 {
+    // B (<slot> <position> <token> <sampled>).. (--batch)
     let mut slots = Vec<i64>::new();
     let mut positions = Vec<i64>::new();
     let mut tokens = Vec<i64>::new();
+    let mut sampled = Vec<i64>::new();
     let mut k = 0;
     while k < n {
       slots.push(words[k]);
       positions.push(words[k + 1]);
       tokens.push(words[k + 2]);
-      k = k + 3;
+      sampled.push(words[k + 3]);
+      k = k + 4;
     }
-    let _t = dev.batch(&slots, &positions, &tokens)?;
+    let _t = dev.batch(&slots, &positions, &tokens, &sampled)?;
   } else if op == 87u8 && n == 1 {
     dev.rewind(words[0])?;
   } else if op == 82u8 && n == 0 {

@@ -138,7 +138,7 @@ fn usage() -> void {
   eprintln!("         [--max-waiting 32] [--max-pending-events 64] [--prefill-chunk 16] [--prefill-rows 2048]");
   eprintln!("         [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device]");
   eprintln!("         [--mtp K] (greedy requests by MTP speculative decoding, up to K drafts a step, 1..7)");
-  eprintln!("         [--batch N] (up to N greedy requests at once, decoded together; needs mla_tc, not --mtp)");
+  eprintln!("         [--batch N] (up to N requests at once, decoded together; needs mla_tc, not --mtp)");
   eprintln!("         [--batch-graphs on|off] (each batched step a CUDA graph for its rows; default on)");
   eprintln!("       glm-vx-serve --test-model VOCAB [--test-eos ID,..] ... (the CPU test model, no GPU)");
   eprintln!("       --front - : the link is this program's own standard input and output");

@@ -1998,6 +1998,31 @@ pub fn batch_mtp(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, hiddens :
   return batch_choose(e, count);
 }
 
+/// Row `r`'s logits of the last batched pass over the whole vocabulary (glm-vx-serve --batch's sampled requests):
+/// lm_head's row on each rank gathered in rank order (every rank calls it, in the same order), downloaded on rank 0;
+/// empty on the others, zeros in a dry run. After the pass (its graph has run): an eager gather.
+pub fn batch_row_logits(e : &mut Engine, r : i64) -> Result<Vec<u8>, Vec<u8>> {
+  let vocab_part = e.lm_head.rows;
+  let vocab = e.vocab;
+  let rows = rows_of(e, lit("logits_rows" as *const u8, 11), vocab_part, F32)?;
+  let ranks = e.tp_ranks;
+  if ranks > 1i64 {
+    let all = named(e, lit("_batch_logits_all" as *const u8, 17), ranks * vocab_part * 4i64)?;
+    e.lk.all_gather(&e.bufs, &e.stream, rows, r * vocab_part * 4i64, vocab_part, all, 0i64, ranks)?;
+    if e.tp_rank != 0i64 {
+      return Result<Vec<u8>, Vec<u8>>::Ok(Vec<u8>::new());
+    }
+    if !e.live {
+      return Result<Vec<u8>, Vec<u8>>::Ok(zeros(vocab * 4i64));
+    }
+    return e.bufs.download(all, 0i64, vocab * 4i64);
+  }
+  if !e.live {
+    return Result<Vec<u8>, Vec<u8>>::Ok(zeros(vocab * 4i64));
+  }
+  return e.bufs.download(rows, r * vocab_part * 4i64, vocab * 4i64);
+}
+
 // Row picks[i] of `src`'s rows into row i of `out`'s (copy a row).
 fn gather_rows(e : &mut Engine, out : i32, src : i32, picks : &Vec<i64>) -> Result<i32, Vec<u8>> {
   let hidden = e.hidden;
