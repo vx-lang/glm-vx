@@ -1,0 +1,52 @@
+// glm_vx_spawn_kv_cache_slots_at (#82: batched decode): kv_cache_rows_at for rows of different sequences in one launch.
+// Row t is one token of a sequence in the batch: kv_a's output compressed[t] (rank + rot values), its first `rank`
+// RMSNormed with kv_a_layernorm (eps; the sums of gpu/spawn/rmsnorm_rows with `threads` lanes, so the hand rmsnorm's
+// bits) into the bf16 latent cache, its last `rot` RoPE'd (glm_vx_gpu_rope_strided's packed [rotated even, rotated
+// odd]) with the row's cos and sin (steps[t]: cos at 0.., sin at rot / 2..) into the bf16 rope cache, both at cache
+// row dest[t]: the row's slot's first cache row plus the token's position. So per row what kv_cache_rows_at writes.
+// No two rows write the same cache row: the host makes dest a Distinct tensor (each sequence holds its own slot of
+// the caches, and a sequence's rows have different positions), and a row that should write nothing gets a negative
+// value of its own (-1 - t). A row with dest outside 0 .. positions - 1 (the caches' rows) writes nothing.
+// spawn-include: device.vx
+
+pub extern fn glm_vx_spawn_kv_cache_slots_at(latents: &mut Tensor<bf16, [?, ?], Memory::HBM>, rope_keys: &mut Tensor<bf16, [?, ?], Memory::HBM>,
+                                             compressed: &Tensor<f32, [?, ?], Memory::HBM>, weight: &Tensor<f32, [?], Memory::HBM>,
+                                             steps: &Tensor<f32, [?, ?], Memory::HBM>, dest: &Distinct<Tensor<i32, [?], Memory::HBM>>,
+                                             rows: i32, positions: i32, rank: i32, rot: i32, eps: f32, threads: i32) -> void {
+  spawn on(Topology::Device) {
+    for t in 0..rows across blocks {
+      if rank > 0 && eps > 0.0 && threads >= 32 && threads <= 1024 && threads % 32 == 0 {
+        let mut a = unsafe { Tensor<f32, [1024], Memory::SMEM>::uninit() };
+        for l in 0..1024 across lanes {
+          let mut ss: f32 = 0.0;
+          if l < threads {
+            let mut d: i32 = l;
+            while d < rank { ss = ss + compressed[t][d] * compressed[t][d]; d = d + threads; }
+          }
+          a[l] = ss;
+        }
+        let total: f32 = lanes::sum(&a, threads);
+        for k in 0..rank across lanes(256) {
+          let inv: f32 = 1.0 / (total / (rank as f32) + eps).sqrt();
+          if dest[t] >= 0 && dest[t] < positions {
+            latents[dest[t]][k] = (compressed[t][k] * inv * weight[k]) as bf16;
+          }
+        }
+      }
+      for j in 0..rot across lanes(256) {
+        let pairs: i32 = rot / 2;
+        if pairs > 0 && rot % 2 == 0 && dest[t] >= 0 && dest[t] < positions {
+          let p: i32 = j % pairs;
+          let a0: f32 = compressed[t][rank + p * 2];
+          let b0: f32 = compressed[t][rank + p * 2 + 1];
+          let c: f32 = steps[t][p];
+          let s: f32 = steps[t][pairs + p];
+          let mut v: f32 = a0 * c - b0 * s;
+          if j >= pairs { v = b0 * c + a0 * s; }
+          rope_keys[dest[t]][j] = v as bf16;
+        }
+      }
+    }
+  }
+  return;
+}
