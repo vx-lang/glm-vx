@@ -928,16 +928,20 @@ fn route(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64) -> Res
 // gpu/fp8_gemm.py's FP8GroupedGEMM: the plan (the tile table from the device offsets), the two tensor
 // maps (made once for each pair of matrices), then the GEMM: out[r] = W[e] a[r] for the grouped rows
 // of each expert, float32 or (bf16) bfloat16 bits.
+// pairs > 0 (a batched pass's (token, expert) pairs): the grid has at most that many tiles a column, since an expert's
+// rows take ceil(rows / 64) <= rows tiles; else (prefill, MTP) prefill's bound ceil(capacity / 64) + experts. The
+// tiles past the plan's run no k block and store nothing, so the bound changes no result, only the CTAs launched.
 fn grouped_gemm(e : &mut Engine, a : i32, a_scales : i32, w : Fp8, out : i32, bf16 : bool, starts : i32, n : i64, k : i64,
-                experts : i64, capacity : i64) -> Result<i32, Vec<u8>> {
-  let tiles_max = ceil_div(capacity, 64i64) + experts;
+                experts : i64, capacity : i64, pairs : i64) -> Result<i32, Vec<u8>> {
+  let full = ceil_div(capacity, 64i64) + experts;
+  let tiles_max = if pairs > 0i64 && pairs < full { pairs } else { full };
   let mut tiles_name = lit("_grouped_tiles[" as *const u8, 15);
   push_dec(&mut tiles_name, experts);
   tiles_name.push(93u8);
   // The tile table of `experts`, made once with its first use's size (a verify step's is smaller).
   let mut tiles = e.bufs.find(&tiles_name);
   if tiles < 0 {
-    tiles = e.buf(dup(&tiles_name), (1i64 + 3i64 * tiles_max) * 4i64)?;
+    tiles = e.buf(dup(&tiles_name), (1i64 + 3i64 * full) * 4i64)?;
   }
   let tiles_words = e.bufs.bytes[tiles] / 4i64;
   let mut ranges_name = lit("_grouped.ranges[" as *const u8, 16);
@@ -1038,18 +1042,19 @@ fn grouped_gemm(e : &mut Engine, a : i32, a_scales : i32, w : Fp8, out : i32, bf
 // last): route, group (moe_group_count / offsets / place / finish), gather and quantize the rows,
 // gate and up as grouped GEMMs, SwiGLU, quantize, down in bfloat16, and each token's rows weighted and
 // added (moe_combine_rows_bf16). Returns moe_sum.
-fn moe(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32, Vec<u8>> {
+fn moe(e : &mut Engine, l : i32, norm : i32, count : i64, tight : bool) -> Result<i32, Vec<u8>> {
   let br = e.pf[0].buffer_rows;
   let model_hidden = e.hidden;
   let capacity = grouped_capacity(e);
   let sum = rows_of(e, lit("moe_sum" as *const u8, 7), model_hidden, F32)?;
-  return moe_rows(e, l, norm, br, count, sum, br, capacity);
+  return moe_rows(e, l, norm, br, count, sum, br, capacity, tight);
 }
 
 /// moe on the first `count` of `x_rows` rows of `x`, into `out` ([out_rows, hidden]), its grouped rows
 /// `capacity` (forward_many's many_moe='grouped': MANY_TOKENS rows, _many_grouped_capacity).
+/// `tight`: a batched pass's, whose grouped GEMMs launch a grid of its own pairs (grouped_gemm).
 pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64, out : i32, out_rows : i64,
-                capacity : i64) -> Result<i32, Vec<u8>> {
+                capacity : i64, tight : bool) -> Result<i32, Vec<u8>> {
   let la = e.layers[l];
   let kk = e.top_k + 1i64;
   let total = e.experts + 1i64;
@@ -1130,8 +1135,9 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
   let g = grouped_of(e, lit("gate" as *const u8, 4), inter, F32, capacity)?;
   let u = grouped_of(e, lit("up" as *const u8, 2), inter, F32, capacity)?;
   let act = grouped_of(e, lit("act" as *const u8, 3), inter, F32, capacity)?;
-  grouped_gemm(e, a_codes, a_scales, la.gate, g, false, meta[2], inter, hidden, total, capacity)?;
-  grouped_gemm(e, a_codes, a_scales, la.up, u, false, meta[2], inter, hidden, total, capacity)?;
+  let pairs = if tight { count * kk } else { 0i64 };
+  grouped_gemm(e, a_codes, a_scales, la.gate, g, false, meta[2], inter, hidden, total, capacity, pairs)?;
+  grouped_gemm(e, a_codes, a_scales, la.up, u, false, meta[2], inter, hidden, total, capacity, pairs)?;
   let swiglu_k = e.pf[0].swiglu;
   elementwise(e, swiglu_k, act, g, u, rows * inter)?;
   let q_codes = grouped_of(e, lit("q_codes" as *const u8, 7), inter, U8, capacity)?;
@@ -1145,7 +1151,7 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
   a6.i(inter as i32);
   a6.i(0);
   e.spawn_args(quant_k, &a6)?;
-  grouped_gemm(e, q_codes, q_scales, la.down, y, true, meta[2], hidden, inter, total, capacity)?;
+  grouped_gemm(e, q_codes, q_scales, la.down, y, true, meta[2], hidden, inter, total, capacity, pairs)?;
   let mut a7 = Args::new();
   a7.t2(out, 0i64, out_rows, e.hidden);
   a7.t2(y, 0i64, capacity, hidden);
@@ -1162,10 +1168,10 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
 
 // _prefill_feed_forward: the dense MLP over the rows (_prefill_mlp on cuBLASLt), or the grouped
 // experts. Returns the FFN's rows.
-fn feed_forward(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32, Vec<u8>> {
+fn feed_forward(e : &mut Engine, l : i32, norm : i32, count : i64, tight : bool) -> Result<i32, Vec<u8>> {
   let la = e.layers[l];
   if !la.dense {
-    return moe(e, l, norm, count);
+    return moe(e, l, norm, count, tight);
   }
   let lw = lw_of(e, l);
   let width = lw.gate.rows;
@@ -1207,7 +1213,7 @@ fn prefill_layer(e : &mut Engine, l : i32, x : i32, x_next : i32, norm : i32, in
   a.f(e.eps);
   let residual_k = e.pf[0].residual_rmsnorm;
   e.hand_args(residual_k, count as i32, 1024, &a)?;
-  let ffn = feed_forward(e, l, norm, count)?;
+  let ffn = feed_forward(e, l, norm, count, false)?;
   if e.tp_ranks > 1i64 {
     e.lk.all_reduce_sum(&e.bufs, &e.stream, ffn, 0i64, count * hidden)?;
   }
@@ -1685,7 +1691,7 @@ fn batch_layer(e : &mut Engine, l : i32, x : i32, x_next : i32, norm : i32, inpu
   a.f(e.eps);
   let residual_k = e.pf[0].residual_rmsnorm;
   e.hand_args(residual_k, count as i32, 1024, &a)?;
-  let ffn = feed_forward(e, l, norm, count)?;
+  let ffn = feed_forward(e, l, norm, count, true)?;
   if e.tp_ranks > 1i64 {
     e.lk.all_reduce_sum(&e.bufs, &e.stream, ffn, 0i64, count * hidden)?;
   }

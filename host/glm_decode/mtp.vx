@@ -906,7 +906,7 @@ fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Resul
   if count > 1i64 && !by_rows {
     // _many_grouped_capacity: MANY tokens' slots (k and the shared expert's), rounded up to 64.
     let capacity = ceil_div(MANY * (e.top_k + 1i64), 64i64) * 64i64;
-    moe_rows(e, l, norm, MANY, count, moe, MANY, capacity)?;
+    moe_rows(e, l, norm, MANY, count, moe, MANY, capacity, false)?;
   } else {
     for i in 0..count {
       e.experts_on(l, norm, i * hidden * 4i64, moe, i * hidden * 4i64)?;
