@@ -143,7 +143,7 @@ fn usage() -> void {
   eprintln!("         [--mtp K] (greedy requests by MTP speculative decoding, up to K drafts a step, 1..7)");
   eprintln!("         [--batch N] (up to N requests at once, decoded together; needs mla_tc, not --mtp)");
   eprintln!("         [--batch-graphs on|off] (each batched step a CUDA graph for its rows; default on)");
-  eprintln!("         [--batch-moe grid|loop] [--batch-moe-groups G] (the batched steps' expert GEMMs; default grid)");
+  eprintln!("         [--batch-moe grid|loop] [--batch-moe-groups G] (the batched steps' expert GEMMs; default loop, 3)");
   eprintln!("       glm-vx-serve --test-model VOCAB [--test-eos ID,..] ... (the CPU test model, no GPU)");
   eprintln!("       --front - : the link is this program's own standard input and output");
 }
@@ -156,7 +156,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false, embed_device : false,
     test_vocab : 0i64,
     test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
-    mtp : 0i64, batch : 0i64, batch_graphs : true, batch_moe_loop : false, batch_moe_groups : 2i64,
+    mtp : 0i64, batch : 0i64, batch_graphs : true, batch_moe_loop : true, batch_moe_groups : 3i64,
   };
   let mut i = 1;
   while i < args.len() {

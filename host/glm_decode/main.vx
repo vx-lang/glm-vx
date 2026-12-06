@@ -51,9 +51,9 @@
 //                                          and slot 0's at the same position by prefill (its whole prompt
 //                                          prefilled again after the steps) in logits-prefill-S.bin
 //                                          --batch-moe grid|loop: the routed experts' GEMMs a launch each, a
-//                                          CTA a 128-column tile (grid, the default), or gate and up in one
-//                                          launch with a CTA running all of a matrix's tiles and down's tiles
-//                                          in --batch-moe-groups G groups, a CTA each (loop, default G 2):
+//                                          CTA a 128-column tile (grid), or gate and up in one launch with a
+//                                          CTA running all of a matrix's tiles and down's tiles in
+//                                          --batch-moe-groups G groups, a CTA each (loop, the default; G 3):
 //                                          the same bits, fewer CTAs
 //       --mtp K [--rounds R] [--accept A] [--mtp-moe grouped|rows] [--mtp-linear tokens|rows]
 //                                          MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with up
@@ -468,8 +468,8 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut batch = 0i64;
   let mut batch_graphs = true;
   let mut batch_logits = false;
-  let mut batch_moe_loop = false;
-  let mut batch_moe_groups = 2i64;
+  let mut batch_moe_loop = true;
+  let mut batch_moe_groups = 3i64;
   let mut batches = Vec<i64>::new();
   let mut prompts_path = String::new();
   let mut mtp = 0i64;
@@ -529,9 +529,9 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
       batch_logits = true;
       i = i + 1;
     } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe" as *const u8, 11) {
-      if is_flag(&args[i + 1], "loop" as *const u8, 4) {
-        batch_moe_loop = true;
-      } else if !is_flag(&args[i + 1], "grid" as *const u8, 4) {
+      if is_flag(&args[i + 1], "grid" as *const u8, 4) {
+        batch_moe_loop = false;
+      } else if !is_flag(&args[i + 1], "loop" as *const u8, 4) {
         println!("--batch-moe takes grid or loop");
         return 2;
       }
