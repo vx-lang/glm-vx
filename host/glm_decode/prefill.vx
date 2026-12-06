@@ -2018,6 +2018,8 @@ struct BatchRun {
   tokens : Vec<u8>,
   timing : Vec<u8>,
   median_ms : f32,
+  // With `logits` (glm_decode --batch-logits): the first step's lm_head rows, float32 [S, the rank's vocabulary].
+  logits : Vec<u8>,
 }
 
 // The median of times[skip ..].
@@ -2054,7 +2056,8 @@ fn slot_prompt(prompts : &Vec<Vec<i64>>, s : i64) -> Result<Vec<i64>, Vec<u8>> {
 /// `slots` sequences, slot s taking prompts[s % prompts.len()]: each prompt's tokens before its last prefilled into
 /// its slot, then `steps` batched greedy steps from the last tokens (live: each timed with events on the stream,
 /// from before the step's host work to after the tokens are back).
-pub fn batch_decode(e : &mut Engine, model : &Folder, slots : i64, prompts : &Vec<Vec<i64>>, steps : i64) -> Result<BatchRun, Vec<u8>> {
+pub fn batch_decode(e : &mut Engine, model : &Folder, slots : i64, prompts : &Vec<Vec<i64>>, steps : i64,
+                    logits : bool) -> Result<BatchRun, Vec<u8>> {
   if prompts.len() == 0 || slots < 1i64 || steps < 1i64 {
     return err<BatchRun>(lit("--batch: at least one prompt and one step" as *const u8, 41));
   }
@@ -2080,7 +2083,7 @@ pub fn batch_decode(e : &mut Engine, model : &Folder, slots : i64, prompts : &Ve
     last.push(p[p.len() - 1]);
   }
   e.slot = 0i64;
-  let mut run = BatchRun { tokens : Vec<u8>::new(), timing : Vec<u8>::new(), median_ms : 0.0f32 };
+  let mut run = BatchRun { tokens : Vec<u8>::new(), timing : Vec<u8>::new(), median_ms : 0.0f32, logits : Vec<u8>::new() };
   let mut times = Vec<f32>::new();
   for step in 0..steps {
     let mut note = lit("B step " as *const u8, 7);
@@ -2094,6 +2097,11 @@ pub fn batch_decode(e : &mut Engine, model : &Folder, slots : i64, prompts : &Ve
     }
     let chosen = batch_step(e, model, &last, &ids, &positions, 1i64)?;
     e.pf[0].uploads = Vec<u8>::new();
+    if logits && step == 0i64 && e.live {
+      let vocab_part = e.lm_head.rows;
+      let rows = rows_of(e, lit("logits_rows" as *const u8, 11), vocab_part, F32)?;
+      run.logits = e.bufs.download(rows, 0i64, slots * vocab_part * 4i64)?;
+    }
     if e.live {
       cu<i32>(e.stream[0].record(&events[1]))?;
       cu<i32>(events[1].synchronize())?;

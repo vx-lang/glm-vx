@@ -46,7 +46,8 @@
 //                                          (drafts, verify, extend, round ms); a dry run accepts --accept A
 //                                          drafts (default K). Each pass's device work is a CUDA graph
 //                                          for its rows (run eagerly, then captured); --batch-graphs off:
-//                                          every pass eager
+//                                          every pass eager. --batch-logits: also the first step's lm_head
+//                                          rows, float32 [S, the rank's vocabulary], in logits-batch-S.bin
 //       --mtp K [--rounds R] [--accept A] [--mtp-moe grouped|rows] [--mtp-linear tokens|rows]
 //                                          MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with up
 //                                          to K drafts a step, after a prefill (--prefill-rows) under tensor
@@ -226,10 +227,20 @@ requires initialized(head, n)
   return String::from_utf8(&b).unwrap_or(String::new());
 }
 
+// OUT_DIR/logits-batch-S.bin.
+fn batch_logits_file(dir : &String, s : i64) -> String {
+  let mut b = dir.to_bytes();
+  b.push(47u8);
+  push_lit(&mut b, "logits-batch-" as *const u8, 13);
+  push_dec(&mut b, s);
+  push_lit(&mut b, ".bin" as *const u8, 4);
+  return String::from_utf8(&b).unwrap_or(String::new());
+}
+
 // --batch S,.. (glm_decode/prefill.vx's batch_decode, each S in turn): live, upload the weights first; a dry run writes
 // the launches and the plan.
 fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String, e : &mut Engine, batches : &Vec<i64>,
-             prompts_path : &String, steps : i64, mtp : i64, rounds : i64, accept : i64, graphs : bool) -> i32 {
+             prompts_path : &String, steps : i64, mtp : i64, rounds : i64, accept : i64, graphs : bool, logits : bool) -> i32 {
   let slots = e.cap / e.slot_cap;
   // A pass's rows: a row a slot, or an MTP verify step's K + 1.
   match enable_batch(e, build, slots, slots * (mtp + 1i64), graphs) {
@@ -264,11 +275,14 @@ fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String
                  per_round * (s as f32) * 1000.0f32 / r.median_ms);
       }
     } else {
-      let r = match batch_decode(e, model, s, &prompts, steps) {
+      let r = match batch_decode(e, model, s, &prompts, steps, logits) {
         Result<BatchRun, Vec<u8>>::Ok(r) => { r }
         Result<BatchRun, Vec<u8>>::Err(m) => { say(&m); return 1; }
       };
       rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-" as *const u8, 13, s), &r.tokens);
+      if r.logits.len() > 0 {
+        rc = rc + write_all(files, &batch_logits_file(out_dir, s), &r.logits);
+      }
       if e.live {
         rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-" as *const u8, 13, s), &r.timing);
         println!("glm_decode: --batch {}: {} steps, median {} ms a step past the first two ({} tokens/s for the batch)",
@@ -438,6 +452,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut tp_ranks = 1i64;
   let mut batch = 0i64;
   let mut batch_graphs = true;
+  let mut batch_logits = false;
   let mut batches = Vec<i64>::new();
   let mut prompts_path = String::new();
   let mut mtp = 0i64;
@@ -493,6 +508,9 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         return 2;
       }
       i = i + 2;
+    } else if is_flag(&args[i], "--batch-logits" as *const u8, 14) {
+      batch_logits = true;
+      i = i + 1;
     } else if i + 1 < args.len() && is_flag(&args[i], "--batch-graphs" as *const u8, 14) {
       if is_flag(&args[i + 1], "off" as *const u8, 3) {
         batch_graphs = false;
@@ -623,7 +641,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   }
   if batch > 0i64 {
     return run_batch(files, &model, &build, out_dir, &mut e, &batches, &prompts_path, if dry { 2i64 } else { generate },
-                     mtp, rounds, accept, batch_graphs);
+                     mtp, rounds, accept, batch_graphs, batch_logits);
   }
   let mut prompt = Vec<i64>::new();
   if prompt_path.len() > 0 {
