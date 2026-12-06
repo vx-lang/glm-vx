@@ -226,7 +226,8 @@ requires initialized(head, n)
 fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String, e : &mut Engine, batches : &Vec<i64>,
              prompts_path : &String, steps : i64, mtp : i64, rounds : i64, accept : i64) -> i32 {
   let slots = e.cap / e.slot_cap;
-  match enable_batch(e, build, slots) {
+  // A pass's rows: a row a slot, or an MTP verify step's K + 1.
+  match enable_batch(e, build, slots, slots * (mtp + 1i64)) {
     Result<i32, Vec<u8>>::Ok(_z) => {}
     Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
   }

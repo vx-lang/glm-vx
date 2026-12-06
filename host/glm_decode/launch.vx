@@ -862,6 +862,19 @@ struct Mtp {
   verify_event : i32,
 }
 
+// Batched decode (#82, glm_decode/prefill.vx's batched pass): the kernels of a pass over the rows of sequences in
+// different slots, and the most rows a pass takes (its buffers' rows).
+struct Batch {
+  rows : i64,
+  kv : i32,
+  index_key : i32,
+  scores : i32,
+  topk : i32,
+  q_rope : i32,
+  mla : i32,
+  merge : i32,
+}
+
 struct Prefill {
   // prefill_rows, _prefill_capacity(), _prefill_buffer_rows(), the key rows (_prefill_bucket of
   // max_tokens), and a token's words of _prefill_inputs.
@@ -889,8 +902,8 @@ struct Prefill {
   // prefill_wk='bf16' (#90): the indexer's wk over the rows as SGLang runs it, the bf16 rows times wk
   // dequantized to bfloat16 (lt_bf16), instead of the e4m3 rows times its block-FP8 codes.
   wk_bf16 : bool,
-  // glm_decode --batch (#82, M0): slot_ids, made by enable_batch (else -1).
-  slot_ids : i32,
+  // Batched decode (#82): its kernels and rows, made by enable_batch (else empty).
+  bt : Vec<Batch>,
   iq_rows : i32,
   q_bf16 : i32,
   chunk_scores : i32,

@@ -446,7 +446,7 @@ impl Engine {
     return self.bufs.add(&self.gpu, name, bytes);
   }
 
-  fn filled(self : &mut Engine, name : Vec<u8>, data : Vec<u8>) -> Result<i32, Vec<u8>> {
+  pub fn filled(self : &mut Engine, name : Vec<u8>, data : Vec<u8>) -> Result<i32, Vec<u8>> {
     let b = self.bufs.add(&self.gpu, name, data.len() as i64)?;
     self.fills.push(Fill { buf : b, data : data });
     return Result<i32, Vec<u8>>::Ok(b);
