@@ -147,3 +147,19 @@ def test_argmax_pair_rows_is_argmax_pair_a_row(run):
         bits_equal(got[r, :2], one)
         assert (got[r, 2:] == 7).all()
     assert got[2, 1].view(np.int32) == offset + 17 and got[4, 1].view(np.int32) == offset
+
+
+def test_moe_combine_cols_bf16_is_moe_combine_rows_bf16(run):
+    # A block a (token, 256 columns): every element the same sum in the same order, so the same bits; columns past a
+    # multiple of 256 included.
+    rng = np.random.default_rng(59)
+    tokens, cols, kk, ys = 5, 600, 9, 40
+    y = to_bf16(rng.normal(size=(ys, cols)))
+    slots = np.stack([rng.choice(ys, kk, replace=False) for _ in range(tokens)]).astype(np.int32)
+    picks = np.stack([rng.permutation(kk) for _ in range(tokens)]).astype(np.int32)
+    weights = rng.random(size=(tokens, kk)).astype(F)
+    args = dict(y=y, slots=slots, picks=picks, weights=weights, tokens=tokens, cols=cols, kk=kk)
+    got = run('moe_combine_cols_bf16', out=np.full((tokens + 1, cols), 7, F), chunks=(cols + 255) // 256, **args)['out']
+    want = run('moe_combine_rows_bf16', out=np.full((tokens + 1, cols), 7, F), **args)['out']
+    bits_equal(got, want)
+    assert (got[tokens] == 7).all()

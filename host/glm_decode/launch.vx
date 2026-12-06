@@ -876,6 +876,7 @@ struct Batch {
   mla : i32,
   merge : i32,
   argmax : i32,
+  combine : i32,
 }
 
 struct Prefill {

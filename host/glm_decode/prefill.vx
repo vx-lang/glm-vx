@@ -932,8 +932,9 @@ fn route(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64) -> Res
 // pairs > 0 (a batched pass's (token, expert) pairs): the grid has at most that many tiles a column, since an expert's
 // rows take ceil(rows / 64) <= rows tiles; else (prefill, MTP) prefill's bound ceil(capacity / 64) + experts. The
 // tiles past the plan's run no k block and store nothing, so the bound changes no result, only the CTAs launched.
+// `plan` false: the tile table and ranges are the last call's (the same starts and tiles_max), not planned again.
 fn grouped_gemm(e : &mut Engine, a : i32, a_scales : i32, w : Fp8, out : i32, bf16 : bool, starts : i32, n : i64, k : i64,
-                experts : i64, capacity : i64, pairs : i64) -> Result<i32, Vec<u8>> {
+                experts : i64, capacity : i64, pairs : i64, plan : bool) -> Result<i32, Vec<u8>> {
   let full = ceil_div(capacity, 64i64) + experts;
   let tiles_max = if pairs > 0i64 && pairs < full { pairs } else { full };
   let mut tiles_name = lit("_grouped_tiles[" as *const u8, 15);
@@ -962,7 +963,9 @@ fn grouped_gemm(e : &mut Engine, a : i32, a_scales : i32, w : Fp8, out : i32, bf
   p.i(experts as i32);
   p.i(tiles_max as i32);
   let plan_k = e.pf[0].grouped_plan;
-  e.spawn_args(plan_k, &p)?;
+  if plan {
+    e.spawn_args(plan_k, &p)?;
+  }
   let mut maps_name = lit("_grouped.maps[" as *const u8, 14);
   push_text(&mut maps_name, &e.bufs.names[a]);
   maps_name.push(58u8);
@@ -1136,9 +1139,10 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
   let g = grouped_of(e, lit("gate" as *const u8, 4), inter, F32, capacity)?;
   let u = grouped_of(e, lit("up" as *const u8, 2), inter, F32, capacity)?;
   let act = grouped_of(e, lit("act" as *const u8, 3), inter, F32, capacity)?;
+  // A batched pass plans its tiles once for the three GEMMs (the same starts); prefill and MTP plan each, as Python.
   let pairs = if tight { count * kk } else { 0i64 };
-  grouped_gemm(e, a_codes, a_scales, la.gate, g, false, meta[2], inter, hidden, total, capacity, pairs)?;
-  grouped_gemm(e, a_codes, a_scales, la.up, u, false, meta[2], inter, hidden, total, capacity, pairs)?;
+  grouped_gemm(e, a_codes, a_scales, la.gate, g, false, meta[2], inter, hidden, total, capacity, pairs, true)?;
+  grouped_gemm(e, a_codes, a_scales, la.up, u, false, meta[2], inter, hidden, total, capacity, pairs, !tight)?;
   let swiglu_k = e.pf[0].swiglu;
   elementwise(e, swiglu_k, act, g, u, rows * inter)?;
   let q_codes = grouped_of(e, lit("q_codes" as *const u8, 7), inter, U8, capacity)?;
@@ -1152,7 +1156,7 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
   a6.i(inter as i32);
   a6.i(0);
   e.spawn_args(quant_k, &a6)?;
-  grouped_gemm(e, q_codes, q_scales, la.down, y, true, meta[2], hidden, inter, total, capacity, pairs)?;
+  grouped_gemm(e, q_codes, q_scales, la.down, y, true, meta[2], hidden, inter, total, capacity, pairs, !tight)?;
   let mut a7 = Args::new();
   a7.t2(out, 0i64, out_rows, e.hidden);
   a7.t2(y, 0i64, capacity, hidden);
@@ -1162,8 +1166,15 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
   a7.i(count as i32);
   a7.i(hidden as i32);
   a7.i(kk as i32);
-  let combine_k = e.pf[0].combine;
-  e.spawn_args(combine_k, &a7)?;
+  // A batched pass's few tokens: a block a (token, 256 columns), the same bits (moe_combine_cols_bf16).
+  let cols_k = if tight && e.pf[0].bt.len() > 0 { e.pf[0].bt[0].combine } else { -1 };
+  if cols_k >= 0 {
+    a7.i(ceil_div(hidden, 256i64) as i32);
+    e.spawn_args(cols_k, &a7)?;
+  } else {
+    let combine_k = e.pf[0].combine;
+    e.spawn_args(combine_k, &a7)?;
+  }
   return Result<i32, Vec<u8>>::Ok(out);
 }
 
@@ -1438,6 +1449,7 @@ pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64, g
     mla : spawn_k(e, &spawn_dir, lit("mla_tc_slots_at" as *const u8, 15))?,
     merge : spawn_k(e, &spawn_dir, lit("mla_flash_merge_rows_at" as *const u8, 23))?,
     argmax : spawn_k(e, &spawn_dir, lit("argmax_pair_rows" as *const u8, 16))?,
+    combine : spawn_k(e, &spawn_dir, lit("moe_combine_cols_bf16" as *const u8, 21))?,
   };
   e.pf[0].bt.push(b);
   // The top-k's bins start at zero: the scores add to a row's, and the top-k zeroes them after use.
