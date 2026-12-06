@@ -926,6 +926,57 @@ fn route(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64) -> Res
   return Result<i32, Vec<u8>>::Ok(0);
 }
 
+// The two tensor maps of grouped GEMM over rows `a` [capacity, k] and expert weights `w` [experts * n, k], made once
+// for each pair (named by both buffers and the sizes) and noted in the launch log.
+fn grouped_maps(e : &mut Engine, a : i32, w_codes : i32, capacity : i64, n : i64, k : i64, experts : i64) -> Result<i32, Vec<u8>> {
+  let mut maps_name = lit("_grouped.maps[" as *const u8, 14);
+  push_text(&mut maps_name, &e.bufs.names[a]);
+  maps_name.push(58u8);
+  push_text(&mut maps_name, &e.bufs.names[w_codes]);
+  maps_name.push(58u8);
+  push_dec(&mut maps_name, capacity);
+  maps_name.push(58u8);
+  push_dec(&mut maps_name, n);
+  maps_name.push(58u8);
+  push_dec(&mut maps_name, k);
+  maps_name.push(58u8);
+  push_dec(&mut maps_name, experts);
+  maps_name.push(93u8);
+  let mut maps = e.bufs.find_maps(&maps_name);
+  if maps < 0 {
+    let a_tiles = MatrixTiles { rows : capacity as u64, cols : k as u64, row_stride : k as u64, box_rows : 64u32,
+                                box_cols : 128u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
+    let b_tiles = MatrixTiles { rows : (experts * n) as u64, cols : k as u64, row_stride : k as u64, box_rows : 128u32,
+                                box_cols : 128u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
+    let mut ta = lit("T " as *const u8, 2);
+    push_text(&mut ta, &e.bufs.names[a]);
+    push_lit(&mut ta, "@0 " as *const u8, 3);
+    push_dec(&mut ta, capacity);
+    ta.push(120u8);
+    push_dec(&mut ta, k);
+    push_lit(&mut ta, " s" as *const u8, 2);
+    push_dec(&mut ta, k);
+    push_lit(&mut ta, " b64x128 e1" as *const u8, 11);
+    e.lk.note(&ta);
+    let mut tb = lit("T " as *const u8, 2);
+    push_text(&mut tb, &e.bufs.names[w_codes]);
+    push_lit(&mut tb, "@0 " as *const u8, 3);
+    push_dec(&mut tb, experts * n);
+    tb.push(120u8);
+    push_dec(&mut tb, k);
+    push_lit(&mut tb, " s" as *const u8, 2);
+    push_dec(&mut tb, k);
+    push_lit(&mut tb, " b128x128 e1" as *const u8, 12);
+    e.lk.note(&tb);
+    maps = e.bufs.add_maps(&e.gpu, dup(&maps_name), a, a_tiles, w_codes, b_tiles)?;
+    let mut um = lit("U " as *const u8, 2);
+    push_text(&mut um, &maps_name);
+    push_lit(&mut um, "@0+256 maps" as *const u8, 11);
+    e.lk.note(&um);
+  }
+  return Result<i32, Vec<u8>>::Ok(maps);
+}
+
 // gpu/fp8_gemm.py's FP8GroupedGEMM: the plan (the tile table from the device offsets), the two tensor
 // maps (made once for each pair of matrices), then the GEMM: out[r] = W[e] a[r] for the grouped rows
 // of each expert, float32 or (bf16) bfloat16 bits.
@@ -966,51 +1017,7 @@ fn grouped_gemm(e : &mut Engine, a : i32, a_scales : i32, w : Fp8, out : i32, bf
   if plan {
     e.spawn_args(plan_k, &p)?;
   }
-  let mut maps_name = lit("_grouped.maps[" as *const u8, 14);
-  push_text(&mut maps_name, &e.bufs.names[a]);
-  maps_name.push(58u8);
-  push_text(&mut maps_name, &e.bufs.names[w.codes]);
-  maps_name.push(58u8);
-  push_dec(&mut maps_name, capacity);
-  maps_name.push(58u8);
-  push_dec(&mut maps_name, n);
-  maps_name.push(58u8);
-  push_dec(&mut maps_name, k);
-  maps_name.push(58u8);
-  push_dec(&mut maps_name, experts);
-  maps_name.push(93u8);
-  let mut maps = e.bufs.find_maps(&maps_name);
-  if maps < 0 {
-    let a_tiles = MatrixTiles { rows : capacity as u64, cols : k as u64, row_stride : k as u64, box_rows : 64u32,
-                                box_cols : 128u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
-    let b_tiles = MatrixTiles { rows : (experts * n) as u64, cols : k as u64, row_stride : k as u64, box_rows : 128u32,
-                                box_cols : 128u32, element_bytes : 1u32, swizzle : 3, l2_promotion : 3 };
-    let mut ta = lit("T " as *const u8, 2);
-    push_text(&mut ta, &e.bufs.names[a]);
-    push_lit(&mut ta, "@0 " as *const u8, 3);
-    push_dec(&mut ta, capacity);
-    ta.push(120u8);
-    push_dec(&mut ta, k);
-    push_lit(&mut ta, " s" as *const u8, 2);
-    push_dec(&mut ta, k);
-    push_lit(&mut ta, " b64x128 e1" as *const u8, 11);
-    e.lk.note(&ta);
-    let mut tb = lit("T " as *const u8, 2);
-    push_text(&mut tb, &e.bufs.names[w.codes]);
-    push_lit(&mut tb, "@0 " as *const u8, 3);
-    push_dec(&mut tb, experts * n);
-    tb.push(120u8);
-    push_dec(&mut tb, k);
-    push_lit(&mut tb, " s" as *const u8, 2);
-    push_dec(&mut tb, k);
-    push_lit(&mut tb, " b128x128 e1" as *const u8, 12);
-    e.lk.note(&tb);
-    maps = e.bufs.add_maps(&e.gpu, dup(&maps_name), a, a_tiles, w.codes, b_tiles)?;
-    let mut um = lit("U " as *const u8, 2);
-    push_text(&mut um, &maps_name);
-    push_lit(&mut um, "@0+256 maps" as *const u8, 11);
-    e.lk.note(&um);
-  }
+  let maps = grouped_maps(e, a, w.codes, capacity, n, k, experts)?;
   // The output the launch does not write: [1, 2] of the other type, zeros.
   let dummy_name = if bf16 { lit("_grouped.dummy[float32]" as *const u8, 23) } else { lit("_grouped.dummy[uint16]" as *const u8, 22) };
   let dummy_bytes = if bf16 { 8i64 } else { 4i64 };
@@ -1038,6 +1045,98 @@ fn grouped_gemm(e : &mut Engine, a : i32, a_scales : i32, w : Fp8, out : i32, bf
   g.i(tiles_max as i32);
   g.i(if bf16 { 1 } else { 0 });
   let gemm_k = e.pf[0].grouped_gemm;
+  e.spawn_args(gemm_k, &g)?;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// A batched pass's grouped GEMM (--batch-moe loop, Batch.moe_groups): fp8_gemm_grouped_loop_m64 over moe_tile_plan's
+// table, each element the bits of grouped_gemm's. mats 2: out0 = W0[e] a[r] and out1 = W1[e] a[r] (gate and up, f32)
+// in one launch; mats 1: out0 = W0[e] a[r], f32 or (bf16) bfloat16 bits. A matrix's N / 128 column tiles go in
+// `groups` groups, a CTA each (groups must divide them; else one group). The grid is at most the pass's (token,
+// expert) `pairs` tiles a group, as grouped_gemm's. `plan` false: the table and ranges are the last call's.
+fn grouped_loop(e : &mut Engine, a : i32, a_scales : i32, w0 : Fp8, w1 : Fp8, mats : i64, out0 : i32, out1 : i32, bf16 : bool,
+                starts : i32, n : i64, k : i64, experts : i64, capacity : i64, pairs : i64, groups : i64, plan : bool)
+    -> Result<i32, Vec<u8>> {
+  let full = ceil_div(capacity, 64i64) + experts;
+  let tiles_max = if pairs > 0i64 && pairs < full { pairs } else { full };
+  let n_tiles = ceil_div(n, 128i64);
+  let g0 = if groups > 0i64 && n_tiles % groups == 0i64 { groups } else { 1i64 };
+  let n_per = n_tiles / g0;
+  if n % 128i64 != 0i64 || (mats != 1i64 && mats != 2i64) || (bf16 && mats != 1i64) {
+    return err<i32>(lit("grouped_loop: N a multiple of 128, one or two matrices, bfloat16 for one" as *const u8, 72));
+  }
+  let mut tiles_name = lit("_grouped_tiles4[" as *const u8, 16);
+  push_dec(&mut tiles_name, experts);
+  tiles_name.push(93u8);
+  // The table of `experts` in rows of four, made once with prefill's bound (the most any pass asks for).
+  let mut tiles = e.bufs.find(&tiles_name);
+  if tiles < 0 {
+    tiles = e.buf(dup(&tiles_name), (1i64 + full) * 16i64)?;
+  }
+  let mut ranges_name = lit("_grouped.ranges4[" as *const u8, 17);
+  push_text(&mut ranges_name, &tiles_name);
+  ranges_name.push(58u8);
+  push_dec(&mut ranges_name, tiles_max);
+  ranges_name.push(93u8);
+  if e.bufs.find(&ranges_name) < 0 {
+    let r = e.buf(dup(&ranges_name), tiles_max * 2i64 * 4i64)?;
+    upload(e, r, 0i64, zeros(tiles_max * 2i64 * 4i64))?;
+  }
+  let ranges = e.bufs.find(&ranges_name);
+  if plan {
+    let mut p = Args::new();
+    p.t2(tiles, 0i64, tiles_max + 1i64, 4i64);
+    p.t2(ranges, 0i64, tiles_max, 2i64);
+    p.t1(starts, 0i64, experts + 1i64);
+    p.i(experts as i32);
+    p.i(tiles_max as i32);
+    let plan_k = e.pf[0].bt[0].tile_plan;
+    e.spawn_args(plan_k, &p)?;
+  }
+  let maps0 = grouped_maps(e, a, w0.codes, capacity, n, k, experts)?;
+  let maps1 = if mats == 2i64 { grouped_maps(e, a, w1.codes, capacity, n, k, experts)? } else { maps0 };
+  // The outputs the launch does not write: [1, 1, 1, 128] of zeros, one buffer each.
+  let mut dummies = Vec<i32>::new();
+  for d in 0..3 {
+    let mut name = lit("_grouped.dummy4[" as *const u8, 16);
+    push_dec(&mut name, d as i64);
+    name.push(93u8);
+    if e.bufs.find(&name) < 0 {
+      let b = e.buf(dup(&name), 512i64)?;
+      upload(e, b, 0i64, zeros(512i64))?;
+    }
+    dummies.push(e.bufs.find(&name));
+  }
+  let mut g = Args::new();
+  g.maps(maps0);
+  g.maps(maps1);
+  g.t1(a_scales, 0i64, capacity * k / 128i64);
+  g.t1(w0.scales, 0i64, experts * n_tiles * ceil_div(k, 128i64));
+  g.t1(if mats == 2i64 { w1.scales } else { w0.scales }, 0i64, experts * n_tiles * ceil_div(k, 128i64));
+  if bf16 {
+    g.t4(dummies[0], 0i64, 1i64, 1i64, 1i64, 128i64);
+    g.t4(dummies[1], 0i64, 1i64, 1i64, 1i64, 128i64);
+    g.t4(out0, 0i64, capacity, g0, n_per, 128i64);
+  } else {
+    g.t4(out0, 0i64, capacity, g0, n_per, 128i64);
+    if mats == 2i64 {
+      g.t4(out1, 0i64, capacity, g0, n_per, 128i64);
+    } else {
+      g.t4(dummies[1], 0i64, 1i64, 1i64, 1i64, 128i64);
+    }
+    g.t4(dummies[2], 0i64, 1i64, 1i64, 1i64, 128i64);
+  }
+  g.t2(tiles, 0i64, tiles_max + 1i64, 4i64);
+  g.t2(ranges, 0i64, tiles_max, 2i64);
+  g.i(capacity as i32);
+  g.i(n as i32);
+  g.i(k as i32);
+  g.i(tiles_max as i32);
+  g.i(g0 as i32);
+  g.i(n_per as i32);
+  g.i(mats as i32);
+  g.i(if bf16 { 1 } else { 0 });
+  let gemm_k = e.pf[0].bt[0].grouped_loop;
   e.spawn_args(gemm_k, &g)?;
   return Result<i32, Vec<u8>>::Ok(0);
 }
@@ -1141,8 +1240,15 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
   let act = grouped_of(e, lit("act" as *const u8, 3), inter, F32, capacity)?;
   // A batched pass plans its tiles once for the three GEMMs (the same starts); prefill and MTP plan each, as Python.
   let pairs = if tight { count * kk } else { 0i64 };
-  grouped_gemm(e, a_codes, a_scales, la.gate, g, false, meta[2], inter, hidden, total, capacity, pairs, true)?;
-  grouped_gemm(e, a_codes, a_scales, la.up, u, false, meta[2], inter, hidden, total, capacity, pairs, !tight)?;
+  // --batch-moe loop (a batched pass's): gate and up in one launch, down's column tiles in moe_groups groups.
+  let loop_groups = if tight && e.pf[0].bt.len() > 0 { e.pf[0].bt[0].moe_groups } else { 0i64 };
+  if loop_groups > 0i64 {
+    grouped_loop(e, a_codes, a_scales, la.gate, la.up, 2i64, g, u, false, meta[2], inter, hidden, total, capacity, pairs,
+                 1i64, true)?;
+  } else {
+    grouped_gemm(e, a_codes, a_scales, la.gate, g, false, meta[2], inter, hidden, total, capacity, pairs, true)?;
+    grouped_gemm(e, a_codes, a_scales, la.up, u, false, meta[2], inter, hidden, total, capacity, pairs, !tight)?;
+  }
   let swiglu_k = e.pf[0].swiglu;
   elementwise(e, swiglu_k, act, g, u, rows * inter)?;
   let q_codes = grouped_of(e, lit("q_codes" as *const u8, 7), inter, U8, capacity)?;
@@ -1156,7 +1262,12 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
   a6.i(inter as i32);
   a6.i(0);
   e.spawn_args(quant_k, &a6)?;
-  grouped_gemm(e, q_codes, q_scales, la.down, y, true, meta[2], hidden, inter, total, capacity, pairs, !tight)?;
+  if loop_groups > 0i64 {
+    grouped_loop(e, q_codes, q_scales, la.down, la.down, 1i64, y, y, true, meta[2], hidden, inter, total, capacity, pairs,
+                 loop_groups, false)?;
+  } else {
+    grouped_gemm(e, q_codes, q_scales, la.down, y, true, meta[2], hidden, inter, total, capacity, pairs, !tight)?;
+  }
   let mut a7 = Args::new();
   a7.t2(out, 0i64, out_rows, e.hidden);
   a7.t2(y, 0i64, capacity, hidden);
@@ -1426,9 +1537,14 @@ pub fn prefill(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result<i
 /// Batched passes of up to `rows` rows for sequences in `slots` slots of slot_cap rows each (the engine made with
 /// max_tokens slots * slot_cap), each pass's device work a CUDA graph a key with `graphs`: after enable_prefill,
 /// before `upload`.
-pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64, graphs : bool) -> Result<i32, Vec<u8>> {
+/// moe_groups: --batch-moe (Batch.moe_groups): 0 grid, G > 0 loop with down's column tiles in G groups.
+pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64, graphs : bool, moe_groups : i64)
+    -> Result<i32, Vec<u8>> {
   if e.pf.len() == 0 || !e.pf[0].mla_tc {
     return err<i32>(lit("--batch needs prefill with --prefill-attention mla_tc" as *const u8, 53));
+  }
+  if moe_groups < 0i64 {
+    return err<i32>(lit("--batch-moe-groups: at least 1" as *const u8, 30));
   }
   if slots < 1i64 || e.slot_cap * slots != e.cap || e.slot_cap % 32i64 != 0i64 || rows < 1i64 || rows > e.pf[0].capacity
      || e.index_heads != 32i64 || e.index_dim != 128i64 || e.pf[0].bt.len() > 0 {
@@ -1450,6 +1566,9 @@ pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64, g
     merge : spawn_k(e, &spawn_dir, lit("mla_flash_merge_rows_at" as *const u8, 23))?,
     argmax : spawn_k(e, &spawn_dir, lit("argmax_pair_rows" as *const u8, 16))?,
     combine : spawn_k(e, &spawn_dir, lit("moe_combine_cols_bf16" as *const u8, 21))?,
+    moe_groups : moe_groups,
+    tile_plan : spawn_k(e, &spawn_dir, lit("moe_tile_plan" as *const u8, 13))?,
+    grouped_loop : spawn_k(e, &spawn_dir, lit("fp8_gemm/fp8_gemm_grouped_loop_m64" as *const u8, 34))?,
   };
   e.pf[0].bt.push(b);
   // The top-k's bins start at zero: the scores add to a row's, and the top-k zeroes them after use.

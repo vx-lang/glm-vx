@@ -1,0 +1,269 @@
+// The grouped block-FP8 GEMM of fp8_gemm_grouped.vx.in for a batched decode pass's few tokens: each CTA runs up
+// to `n_per` column tiles of its entry one after another, through one TMA pipeline, and the launch can hold two
+// matrices of the same experts (gate and up).
+//
+//   for each matrix w (W0, and W1 when mats == 2), expert e and gathered row m in offsets[e] .. offsets[e + 1]:
+//   C_w[m, n] = sum_kb a_scale[m, kb] * b_scale_w[e, n / 128, kb] * sum_{k in block kb} A[m, k] * B_w[e, n, k]
+//
+// Every element is fp8_gemm_grouped.vx.in's sum, in the same order with the same instructions, so the same
+// bits. What changes is the launch: with few rows an expert, a column tile of the down projection (K = 256)
+// is two k blocks, and a grid of a CTA a tile spends most of its time starting CTAs. Here CTA (t, g) runs the
+// column tiles g * n_per .. g * n_per + n_per - 1 of entry t, its producer loading the next tile's blocks while
+// the consumers finish this one.
+//
+// A matrix's N / 128 column tiles make N / (128 n_per) groups (n_per divides N / 128); groups 0 .. g0 - 1 are
+// W0's, then (mats == 2) as many of W1's. maps0 holds the CUtensorMaps of A (byte 0) and W0 (byte 128), maps1
+// those of A and W1 (only its W1 is read). The tile table and ranges are moe_tile_plan's (gpu/spawn):
+// fp8_gemm_grouped_plan's entries in rows of four, tiles[1 + t] = (expert, first row, end row, 0), tiles[0][0]
+// of them. The grid is tiles_max x mats * g0; entries past tiles[0] run
+// no k block and store nothing. Each output is seen as [M, g0, n_per, 128], the bytes of [M, N]: the race check
+// of Vx then sees that a CTA's group (the second index of its stores) and its range of rows fix the CTA, and
+// that a lane's row and column in the tile fix the lane.
+// spawn-maxnreg: 200 (build.py: two CTAs of 160 lanes an SM need at most 200; ptxas picks 203 without it)
+// spawn-include: ../device.vx
+// spawn-include: sm90.vx
+// spawn-include: wgmma_m64n128k32.vx
+
+fn ring_a_address(t: &Tensor<i32, [@RING_A_WORDS@], Memory::SMEM, aligned(1024)>) on Topology::Device -> i64
+ensures reads_only(t)
+{
+  return unsafe { mlir!( inputs : (%t = t : memref<@RING_A_WORDS@xi32, 3>), returns : i64, dialects : ["memref", "arith"], ensures : [reads_only(t)]) {
+    %p = memref.extract_aligned_pointer_as_index %t : memref<@RING_A_WORDS@xi32, 3> -> index
+    %r = arith.index_cast %p : index to i64
+    macro.yield %r : i64
+  } };
+}
+
+fn ring_b_address(t: &Tensor<i32, [@RING_B_WORDS@], Memory::SMEM, aligned(1024)>) on Topology::Device -> i64
+ensures reads_only(t)
+{
+  return unsafe { mlir!( inputs : (%t = t : memref<@RING_B_WORDS@xi32, 3>), returns : i64, dialects : ["memref", "arith"], ensures : [reads_only(t)]) {
+    %p = memref.extract_aligned_pointer_as_index %t : memref<@RING_B_WORDS@xi32, 3> -> index
+    %r = arith.index_cast %p : index to i64
+    macro.yield %r : i64
+  } };
+}
+
+fn bars_address(t: &Tensor<i64, [@BARS@], Memory::SMEM>) on Topology::Device -> i64
+ensures reads_only(t)
+{
+  return unsafe { mlir!( inputs : (%t = t : memref<@BARS@xi64, 3>), returns : i64, dialects : ["memref", "arith"], ensures : [reads_only(t)]) {
+    %p = memref.extract_aligned_pointer_as_index %t : memref<@BARS@xi64, 3> -> index
+    %r = arith.index_cast %p : index to i64
+    macro.yield %r : i64
+  } };
+}
+
+// Tells LLVM that the last dimension of `$t` is even, so that it can merge the stores of columns
+// c and c + 1 (c even) into one store: bf16x2 in 4 bytes, f32 pairs in 8. Nothing checks it, and the
+// kernel's caller makes it true. The clause names an element that the lane writes anyway: the race
+// check of Vx refuses a block that names all of `$t`.
+macro_rules! even_pitch4 {
+    ($t:ident, $el:ident, $row:ident, $grp:ident, $tile:ident, $col:ident) => {
+        unsafe { mlir!( inputs : (%o = $t : memref<?x?x?x128x$el>), returns : i32, dialects : ["arith", "memref", "llvm"],
+               ensures : [writes_only($t[$row][$grp][$tile][$col])]) {
+          %c3 = arith.constant 3 : index
+          %n = memref.dim %o, %c3 : memref<?x?x?x128x$el>
+          %c1 = arith.constant 1 : index
+          %m = arith.andi %n, %c1 : index
+          %c0 = arith.constant 0 : index
+          %e = arith.cmpi eq, %m, %c0 : index
+          llvm.intr.assume %e : i1
+          %z = arith.constant 0 : i32
+          macro.yield %z : i32
+        } }
+    };
+}
+
+// out0, out1: f32 C_0 and C_1 [M, g0, n_per, 128] when bf16_out == 0; out_bf16: C_0 in bfloat16 (round to nearest
+// even), written instead when bf16_out != 0 (mats == 1). N is a multiple of 128 n_per.
+pub fn glm_vx_fp8_gemm_grouped_loop_@NAME@(maps0: &Tensor<u8, [?], Memory::HBM>, maps1: &Tensor<u8, [?], Memory::HBM>,
+                                 a_scale: &Tensor<f32, [?], Memory::HBM>, b0_scale: &Tensor<f32, [?], Memory::HBM>,
+                                 b1_scale: &Tensor<f32, [?], Memory::HBM>, out0: &mut Tensor<f32, [?, ?, ?, 128], Memory::HBM>,
+                                 out1: &mut Tensor<f32, [?, ?, ?, 128], Memory::HBM>,
+                                 out_bf16: &mut Tensor<bf16, [?, ?, ?, 128], Memory::HBM>, tiles: &Tensor<i32, [?, 4], Memory::HBM>,
+                                 ranges: &DisjointRanges<Tensor<i32, [?, 2], Memory::HBM>>,
+                                 rows_m: i32, rows_n: i32, cols: i32, tiles_max: i32, g0: i32, n_per: i32,
+                                 mats: i32, bf16_out: i32) -> void {
+  // The loops give the launch shape (Vx #2097): one block for each entry and group of column tiles, of @THREADS@
+  // lanes.
+  spawn on(Topology::Device) {
+    for bid in 0..tiles_max * (mats * g0) across blocks {
+    // The shared tensors come before any loop (Vx #2061).
+    let mut ring_a = unsafe { Tensor<i32, [@RING_A_WORDS@], Memory::SMEM, aligned(1024)>::uninit() };
+    let mut ring_b = unsafe { Tensor<i32, [@RING_B_WORDS@], Memory::SMEM, aligned(1024)>::uninit() };
+    let mut bars = unsafe { Tensor<i64, [@BARS@], Memory::SMEM>::uninit() };
+    for tid in 0..@THREADS@ across lanes(@THREADS@) {
+      if tid == 0 {
+        let bar_base: i64 = bars_address(&bars);
+        for s in 0..@STAGES@ {
+          let _f: i32 = mbar_init(bar_base + 8 * (s as i64), 1);
+          let _e: i32 = mbar_init(bar_base + 8 * ((@STAGES@ + s) as i64), @EMPTY_ARRIVALS@);
+        }
+        let _b: i32 = fence_barrier_init();
+      } else {
+        let _idle: i32 = 0;
+      }
+    }
+    for tid in 0..@THREADS@ across lanes(@THREADS@) {
+      let a_base: i64 = ring_a_address(&ring_a);
+      let b_base: i64 = ring_b_address(&ring_b);
+      let bar_base: i64 = bars_address(&bars);
+      let blocks_k: i32 = (cols + 127) / 128;
+      let t: i32 = bid % tiles_max;
+      let g: i32 = bid / tiles_max;
+      let second: bool = g >= g0;
+      let gl: i32 = if second { g - g0 } else { g };
+      let active: bool = t < tiles[0][0];
+      let expert: i32 = if active { tiles[1 + t][0] } else { 0 };
+      let m0: i32 = if active { tiles[1 + t][1] } else { 0 };
+      let mut acc = unsafe { Tensor<f32, [@ACC@], Memory::REG>::uninit() };
+      let mut part = unsafe { Tensor<f32, [@ACC@], Memory::REG>::uninit() };
+      for r in 0..@ACC@ {
+        acc[r] = 0.0;
+        part[r] = 0.0;
+      }
+      if tid == @PRODUCER@ {
+        // Only this thread reads the maps, so its fences are the block's (sm90.vx, gpu/FP8-GEMM.md).
+        let a_map: i64 = global_address(maps0);
+        let b0_map: i64 = a_map + 128;
+        let b1_map: i64 = global_address(maps1) + 128;
+        let _fa: i32 = fence_tensormap_acquire(a_map);
+        let _f0: i32 = fence_tensormap_acquire(b0_map);
+        let _f1: i32 = fence_tensormap_acquire(b1_map);
+        let _pa: i32 = prefetch_tensormap(a_map);
+        let _p0: i32 = prefetch_tensormap(b0_map);
+        let _p1: i32 = prefetch_tensormap(b1_map);
+        let b_map: i64 = if second { b1_map } else { b0_map };
+        for jj in 0..n_per {
+          let n0: i32 = (gl * n_per + jj) * 128;
+          let nkb: i32 = if active { blocks_k } else { 0 };
+          let mut kb: i32 = 0;
+          while kb < nkb {
+            let i: i32 = jj * blocks_k + kb;
+            let s: i32 = i % @STAGES@;
+            let parity: i32 = (i / @STAGES@) & 1;
+            let _m: i32 = mbar_wait(bar_base + 8 * ((@STAGES@ + s) as i64), parity ^ 1);
+            let full: i64 = bar_base + 8 * (s as i64);
+            let _x: i32 = mbar_arrive_expect_tx(full, @TX_BYTES@);
+            let k: i32 = kb * 128;
+            let _ta: i32 = tma_load_2d(a_base + @A_STAGE@ * (s as i64), a_map, k, m0, full);
+            let _tb: i32 = tma_load_2d(b_base + @B_STAGE@ * (s as i64), b_map, k, expert * rows_n + n0, full);
+            kb = kb + 1;
+          }
+        }
+      } else {
+        // Vx: without this `else`, E3048 says the `if` above has no value (gpu/FP8-GEMM.md).
+        let _idle: i32 = 0;
+      }
+      if tid < @PRODUCER@ {
+        let group: i32 = tid >> 7;
+        let warp: i32 = (tid >> 5) & 3;
+        let lane: i32 = tid & 31;
+        let srow: i32 = m0 + 64 * group + 16 * warp + (lane >> 2);
+        // Rows past M read row M - 1's scale: their A rows are zeros (TMA), so their part is 0 and the scale
+        // only has to be finite. They are not stored.
+        let mut srow_lo: i32 = srow;
+        if srow_lo > rows_m - 1 {
+          srow_lo = rows_m - 1;
+        }
+        let mut srow_hi: i32 = srow + 8;
+        if srow_hi > rows_m - 1 {
+          srow_hi = rows_m - 1;
+        }
+        let kbs: i64 = blocks_k as i64;
+        let a_lo: i64 = (srow_lo as i64) * kbs;
+        let a_hi: i64 = (srow_hi as i64) * kbs;
+        let a_desc: i64 = sw128_desc(a_base + 8192 * (group as i64));
+        let b_desc: i64 = sw128_desc(b_base);
+        // The rows this CTA stores are those of range t, written as parts of tid that the race check follows.
+        let start: i64 = ranges[t][0] as i64;
+        let end: i64 = ranges[t][1] as i64;
+        let row_lo: i64 = start + ((64 * (tid / 128) + 16 * ((tid % 128) / 32) + (tid % 32) / 4) as i64);
+        let row_hi: i64 = row_lo + 8;
+        let n_tiles: i32 = (rows_n + 127) / 128;
+        for jj in 0..n_per {
+          let b_row: i64 = ((expert * n_tiles + gl * n_per + jj) as i64) * kbs;
+          let nkb: i32 = if active { blocks_k } else { 0 };
+          for r in 0..@ACC@ {
+            acc[r] = 0.0;
+          }
+          let mut kb: i32 = 0;
+          while kb < nkb {
+            let i: i32 = jj * blocks_k + kb;
+            let s: i32 = i % @STAGES@;
+            let parity: i32 = (i / @STAGES@) & 1;
+            let kbl: i64 = kb as i64;
+            // The scales are loaded before the wait, so their latency hides behind it.
+            let sb: f32 = if second { b1_scale[b_row + kbl] } else { b0_scale[b_row + kbl] };
+            let s_lo: f32 = a_scale[a_lo + kbl] * sb;
+            let s_hi: f32 = a_scale[a_hi + kbl] * sb;
+            let _m: i32 = mbar_wait(bar_base + 8 * (s as i64), parity);
+            let _w: i32 = wgmma_m64n128k32_k128!(part, a_desc + @A_STAGE_DESC@ * (s as i64), b_desc + @B_STAGE_DESC@ * (s as i64));
+            if lane == 0 {
+              let _a: i32 = mbar_arrive(bar_base + 8 * ((@STAGES@ + s) as i64));
+            }
+            for j in 0..16 {
+              acc[4 * j] = acc[4 * j] + part[4 * j] * s_lo;
+              acc[4 * j + 1] = acc[4 * j + 1] + part[4 * j + 1] * s_lo;
+              acc[4 * j + 2] = acc[4 * j + 2] + part[4 * j + 2] * s_hi;
+              acc[4 * j + 3] = acc[4 * j + 3] + part[4 * j + 3] * s_hi;
+            }
+            kb = kb + 1;
+          }
+          // Epilogue: register 4j + q is row row_lo + 8 (q >> 1), column n0 + 8j + 2 (lane % 4) + (q & 1), as in
+          // fp8_gemm_grouped.vx.in. In the output's view: group gl (g, or g - g0 for C_1), tile jj, column
+          // 8j + 2 (lane % 4) + (q & 1).
+          if active {
+            if bf16_out != 0 {
+              for j in 0..16 {
+                let c: i32 = 2 * (tid % 4) + 8 * j;
+                if row_lo < end {
+                  let _e: i32 = even_pitch4!(out_bf16, bf16, row_lo, g, jj, c);
+                  out_bf16[row_lo][g][jj][c] = acc[4 * j] as bf16;
+                  out_bf16[row_lo][g][jj][c + 1] = acc[4 * j + 1] as bf16;
+                }
+                if row_hi < end {
+                  let _e: i32 = even_pitch4!(out_bf16, bf16, row_hi, g, jj, c);
+                  out_bf16[row_hi][g][jj][c] = acc[4 * j + 2] as bf16;
+                  out_bf16[row_hi][g][jj][c + 1] = acc[4 * j + 3] as bf16;
+                }
+              }
+            } else if second {
+              let g1: i32 = g - g0;
+              for j in 0..16 {
+                let c: i32 = 2 * (tid % 4) + 8 * j;
+                if row_lo < end {
+                  let _e: i32 = even_pitch4!(out1, f32, row_lo, g1, jj, c);
+                  out1[row_lo][g1][jj][c] = acc[4 * j];
+                  out1[row_lo][g1][jj][c + 1] = acc[4 * j + 1];
+                }
+                if row_hi < end {
+                  let _e: i32 = even_pitch4!(out1, f32, row_hi, g1, jj, c);
+                  out1[row_hi][g1][jj][c] = acc[4 * j + 2];
+                  out1[row_hi][g1][jj][c + 1] = acc[4 * j + 3];
+                }
+              }
+            } else {
+              for j in 0..16 {
+                let c: i32 = 2 * (tid % 4) + 8 * j;
+                if row_lo < end {
+                  let _e: i32 = even_pitch4!(out0, f32, row_lo, g, jj, c);
+                  out0[row_lo][g][jj][c] = acc[4 * j];
+                  out0[row_lo][g][jj][c + 1] = acc[4 * j + 1];
+                }
+                if row_hi < end {
+                  let _e: i32 = even_pitch4!(out0, f32, row_hi, g, jj, c);
+                  out0[row_hi][g][jj][c] = acc[4 * j + 2];
+                  out0[row_hi][g][jj][c + 1] = acc[4 * j + 3];
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  }
+  return;
+}

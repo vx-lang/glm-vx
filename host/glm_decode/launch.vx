@@ -302,6 +302,15 @@ impl Args {
     self.list.push(Arg { kind : 3, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : dims, bytes : 0i64 });
   }
 
+  pub fn t4(self : &mut Args, buf : i32, offset : i64, a : i64, b : i64, c : i64, d : i64) -> void {
+    let mut dims = Vec<i64>::new();
+    dims.push(a);
+    dims.push(b);
+    dims.push(c);
+    dims.push(d);
+    self.list.push(Arg { kind : 3, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : dims, bytes : 0i64 });
+  }
+
   /// A device pointer to byte `offset` of buffer `buf`, `bytes` of it from there.
   pub fn p(self : &mut Args, buf : i32, offset : i64, bytes : i64) -> void {
     self.list.push(Arg { kind : 4, int : 0i64, bits : 0u32, buf : buf, offset : offset, dims : Vec<i64>::new(), bytes : bytes });
@@ -877,6 +886,12 @@ struct Batch {
   merge : i32,
   argmax : i32,
   combine : i32,
+  // The experts' GEMMs (--batch-moe): 0, fp8_gemm_grouped_m64 a launch each for gate, up and down, a CTA a 128-column
+  // tile (grid); G > 0, fp8_gemm_grouped_loop_m64, gate and up in one launch with a CTA running all of a matrix's
+  // column tiles, down's in G groups a CTA each (loop), on moe_tile_plan's table.
+  moe_groups : i64,
+  tile_plan : i32,
+  grouped_loop : i32,
 }
 
 struct Prefill {

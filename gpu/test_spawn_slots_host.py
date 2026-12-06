@@ -163,3 +163,45 @@ def test_moe_combine_cols_bf16_is_moe_combine_rows_bf16(run):
     want = run('moe_combine_rows_bf16', out=np.full((tokens + 1, cols), 7, F), **args)['out']
     bits_equal(got, want)
     assert (got[tokens] == 7).all()
+
+
+def serial_plan(offsets, experts, tiles_max):
+    """fp8_gemm_grouped_plan.vx's table: lane 0 walks the experts in order, an entry for each 64 rows of an expert,
+    at most tiles_max of them; the ranges past the last entry are empty."""
+    entries, ranges = [], np.zeros((tiles_max, 2), np.int32)
+    for e in range(experts):
+        start, end = int(offsets[e]), int(offsets[e + 1])
+        for j in range((end - start + 63) // 64):
+            if len(entries) < tiles_max:
+                ranges[len(entries)] = (start + 64 * j, min(start + 64 * (j + 1), end))
+                entries.append((e, start + 64 * j, end))
+    return np.array(entries, np.int32).reshape(-1, 3), ranges
+
+
+@pytest.mark.parametrize('experts,counts,tiles_max', [
+    (257, 'decode16', 144),        # a batched step of 16 tokens, top 8 and the shared expert: the batched pass's bound
+    (257, 'decode16', 60),         # a bound below the tiles: the first 60 entries, as the serial plan
+    (257, 'prefill', 545),         # 2,048 tokens, a bucket's bound: ceil(capacity / 64) + experts
+    (5, [0, 130, 0, 64, 1], 9),    # empty experts, one of three tiles, one exactly a tile
+    (1024, 'sparse', 1100),        # the most experts the kernel takes
+    (3, [0, 0, 0], 4),             # no rows: no entries, every range empty
+])
+def test_moe_tile_plan_is_the_serial_plans_table(run, experts, counts, tiles_max):
+    rng = np.random.default_rng(experts + tiles_max)
+    if counts == 'decode16':
+        ids = np.concatenate([rng.choice(256, 8, replace=False) for _ in range(16)] + [np.full(16, 256)])
+        counts = np.bincount(ids, minlength=experts)
+    elif counts == 'prefill':
+        ids = np.concatenate([rng.choice(256, 8, replace=False) for _ in range(2048)] + [np.full(2048, 256)])
+        counts = np.bincount(ids, minlength=experts)
+    elif counts == 'sparse':
+        counts = np.where(rng.random(experts) < 0.3, rng.integers(1, 200, experts), 0)
+    offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int32)
+    tiles = np.full((tiles_max + 1, 4), -7, np.int32)
+    ranges = np.full((tiles_max, 2), -7, np.int32)
+    got = run('moe_tile_plan', tiles=tiles, ranges=ranges, offsets=offsets, experts=experts, tiles_max=tiles_max)
+    entries, want_ranges = serial_plan(offsets, experts, tiles_max)
+    assert got['tiles'][0][0] == len(entries)
+    np.testing.assert_array_equal(got['tiles'][1:1 + len(entries), :3], entries)
+    np.testing.assert_array_equal(got['tiles'][1:1 + len(entries), 3], 0)
+    np.testing.assert_array_equal(got['ranges'], want_ranges)

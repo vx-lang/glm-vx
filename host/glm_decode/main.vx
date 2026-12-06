@@ -50,6 +50,11 @@
 //                                          rows, float32 [S, the rank's vocabulary], in logits-batch-S.bin,
 //                                          and slot 0's at the same position by prefill (its whole prompt
 //                                          prefilled again after the steps) in logits-prefill-S.bin
+//                                          --batch-moe grid|loop: the routed experts' GEMMs a launch each, a
+//                                          CTA a 128-column tile (grid, the default), or gate and up in one
+//                                          launch with a CTA running all of a matrix's tiles and down's tiles
+//                                          in --batch-moe-groups G groups, a CTA each (loop, default G 2):
+//                                          the same bits, fewer CTAs
 //       --mtp K [--rounds R] [--accept A] [--mtp-moe grouped|rows] [--mtp-linear tokens|rows]
 //                                          MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with up
 //                                          to K drafts a step, after a prefill (--prefill-rows) under tensor
@@ -246,10 +251,11 @@ fn batch_logits_file(dir : &String, s : i64, prefill : bool) -> String {
 // --batch S,.. (glm_decode/prefill.vx's batch_decode, each S in turn): live, upload the weights first; a dry run writes
 // the launches and the plan.
 fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String, e : &mut Engine, batches : &Vec<i64>,
-             prompts_path : &String, steps : i64, mtp : i64, rounds : i64, accept : i64, graphs : bool, logits : bool) -> i32 {
+             prompts_path : &String, steps : i64, mtp : i64, rounds : i64, accept : i64, graphs : bool, logits : bool,
+             moe_groups : i64) -> i32 {
   let slots = e.cap / e.slot_cap;
   // A pass's rows: a row a slot, or an MTP verify step's K + 1.
-  match enable_batch(e, build, slots, slots * (mtp + 1i64), graphs) {
+  match enable_batch(e, build, slots, slots * (mtp + 1i64), graphs, moe_groups) {
     Result<i32, Vec<u8>>::Ok(_z) => {}
     Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
   }
@@ -439,7 +445,7 @@ fn run_mtp(files : &Files, e : &mut Engine, model : &Folder, prompt : &Vec<i64>,
 
 pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   if args.len() < 4 {
-    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device] [--rope-table FILE] [--logits-from K] [--batch S,.. --prompts FILE [--batch-graphs on|off]]");
+    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device] [--rope-table FILE] [--logits-from K] [--batch S,.. --prompts FILE [--batch-graphs on|off] [--batch-moe grid|loop [--batch-moe-groups G]]]");
     return 2;
   }
   let mut dry = false;
@@ -462,6 +468,8 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut batch = 0i64;
   let mut batch_graphs = true;
   let mut batch_logits = false;
+  let mut batch_moe_loop = false;
+  let mut batch_moe_groups = 2i64;
   let mut batches = Vec<i64>::new();
   let mut prompts_path = String::new();
   let mut mtp = 0i64;
@@ -520,6 +528,21 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     } else if is_flag(&args[i], "--batch-logits" as *const u8, 14) {
       batch_logits = true;
       i = i + 1;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe" as *const u8, 11) {
+      if is_flag(&args[i + 1], "loop" as *const u8, 4) {
+        batch_moe_loop = true;
+      } else if !is_flag(&args[i + 1], "grid" as *const u8, 4) {
+        println!("--batch-moe takes grid or loop");
+        return 2;
+      }
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe-groups" as *const u8, 18) {
+      batch_moe_groups = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
+      if batch_moe_groups < 1i64 {
+        println!("--batch-moe-groups takes a number above 0");
+        return 2;
+      }
+      i = i + 2;
     } else if i + 1 < args.len() && is_flag(&args[i], "--batch-graphs" as *const u8, 14) {
       if is_flag(&args[i + 1], "off" as *const u8, 3) {
         batch_graphs = false;
@@ -650,7 +673,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   }
   if batch > 0i64 {
     return run_batch(files, &model, &build, out_dir, &mut e, &batches, &prompts_path, if dry { 2i64 } else { generate },
-                     mtp, rounds, accept, batch_graphs, batch_logits);
+                     mtp, rounds, accept, batch_graphs, batch_logits, if batch_moe_loop { batch_moe_groups } else { 0i64 });
   }
   let mut prompt = Vec<i64>::new();
   if prompt_path.len() > 0 {

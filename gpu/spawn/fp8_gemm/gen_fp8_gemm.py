@@ -25,6 +25,11 @@ VARIANTS = {
 GROUPED = {
     'm64': {'consumers': 1, 'stages': 4},
 }
+# The batched decode pass's grouped GEMM (fp8_gemm_grouped_loop.vx.in): the same tiles and ring, a CTA running
+# several column tiles of its entry.
+GROUPED_LOOP = {
+    'm64': {'consumers': 1, 'stages': 4},
+}
 BLOCK_N = 128
 BLOCK_K = 128          # bytes of k per stage = one 128-byte swizzle row = one scale block
 ACC = BLOCK_N // 2     # f32 accumulator registers per thread for m64nNk32: N / 2
@@ -120,6 +125,8 @@ def outputs():
         files[f'fp8_gemm_{name}.vx'] = kernel(name, v['consumers'], v['stages'])
     for name, v in GROUPED.items():
         files[f'fp8_gemm_grouped_{name}.vx'] = kernel(name, v['consumers'], v['stages'], 'fp8_gemm_grouped.vx.in')
+    for name, v in GROUPED_LOOP.items():
+        files[f'fp8_gemm_grouped_loop_{name}.vx'] = kernel(name, v['consumers'], v['stages'], 'fp8_gemm_grouped_loop.vx.in')
     return files
 
 
