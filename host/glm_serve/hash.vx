@@ -218,3 +218,95 @@ impl HashModel {
     return self.position;
   }
 }
+
+/// The test model's sequences (#82): one HashModel a slot of the caches (glm-vx-serve --batch N: N slots; else one)
+/// and the slot that the one-sequence calls (prefill, step, rewind, ...) take, the one `seek` chose last (0 at first).
+/// A batched step feeds each row's token to its own slot's model, so a sequence's tokens are the ones it gets alone.
+struct HashSlots {
+  models : Vec<HashModel>,
+  slot : i64,
+}
+
+pub fn new_hash_slots(vocab : i64, cap : i64, drafts : i64, slots : i64) -> HashSlots {
+  let mut models = Vec<HashModel>::new();
+  for _s in 0..slots {
+    models.push(new_hash_model(vocab, cap, drafts));
+  }
+  return HashSlots { models : models, slot : 0i64 };
+}
+
+impl HashSlots {
+  pub fn reset(self : &mut HashSlots) -> void {
+    self.models[self.slot as i32].reset();
+  }
+
+  pub fn rewind(self : &mut HashSlots, position : i64) -> Result<i32, Vec<u8>> {
+    return self.models[self.slot as i32].rewind(position);
+  }
+
+  pub fn step(self : &mut HashSlots, token : i32) -> Result<i64, Vec<u8>> {
+    return self.models[self.slot as i32].step(token);
+  }
+
+  pub fn token_of(self : &HashSlots, number : i64) -> Result<i32, Vec<u8>> {
+    return self.models[self.slot as i32].token_of(number);
+  }
+
+  pub fn logits(self : &HashSlots) -> Vec<f32> {
+    return self.models[self.slot as i32].logits();
+  }
+
+  pub fn prefill(self : &mut HashSlots, tokens : &Vec<i32>) -> Result<i32, Vec<u8>> {
+    return self.models[self.slot as i32].prefill(tokens);
+  }
+
+  pub fn speculate(self : &mut HashSlots, token : i32, budget : i64) -> Result<Vec<i64>, Vec<u8>> {
+    return self.models[self.slot as i32].speculate(token, budget);
+  }
+
+  pub fn position(self : &HashSlots) -> i64 {
+    return self.models[self.slot as i32].position();
+  }
+
+  /// `K slot position`: later prefill chunks go to `slot`, from `position`: 0 starts a new sequence there, any other
+  /// must be where the slot's sequence is.
+  pub fn seek(self : &mut HashSlots, slot : i64, position : i64) -> Result<i32, Vec<u8>> {
+    if slot < 0i64 || slot >= self.models.len() as i64 {
+      return fail<i32>("a slot out of range" as *const u8, 19);
+    }
+    self.slot = slot;
+    if position == 0i64 {
+      self.models[slot as i32].reset();
+    } else if position != self.models[slot as i32].position() {
+      return fail<i32>("a slot's sequence is not at that position" as *const u8, 41);
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  /// `B ..`: one greedy step of several sequences, row i feeding tokens[i] at positions[i] of slot slots[i] (each
+  /// slot's own position, or 0 for a new sequence; no slot twice); each row's token.
+  pub fn batch(self : &mut HashSlots, slots : &Vec<i64>, positions : &Vec<i64>,
+               tokens : &Vec<i64>) -> Result<Vec<i64>, Vec<u8>> {
+    let mut out = Vec<i64>::new();
+    for i in 0..slots.len() {
+      let s = slots[i];
+      if s < 0i64 || s >= self.models.len() as i64 {
+        return fail<Vec<i64>>("a slot out of range" as *const u8, 19);
+      }
+      for j in 0..i {
+        if slots[j] == s {
+          return fail<Vec<i64>>("a batched step with a slot twice" as *const u8, 32);
+        }
+      }
+      if positions[i] == 0i64 {
+        self.models[s as i32].reset();
+      } else if positions[i] != self.models[s as i32].position() {
+        return fail<Vec<i64>>("a slot's sequence is not at that position" as *const u8, 41);
+      }
+      let ticket = self.models[s as i32].step(tokens[i] as i32)?;
+      let t = self.models[s as i32].token_of(ticket)?;
+      out.push(t as i64);
+    }
+    return Result<Vec<i64>, Vec<u8>>::Ok(out);
+  }
+}

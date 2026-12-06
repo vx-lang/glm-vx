@@ -59,6 +59,9 @@ struct Options {
   name : Vec<u8>,
   // --mtp K: greedy requests by MTP speculative decoding, up to K drafts a step (0: off).
   mtp : i64,
+  // --batch N (#82): up to N requests at once, each in a slot of max_context rows of the caches, decoded together
+  // (0: one at a time).
+  batch : i64,
 }
 
 enum Inbox {
@@ -131,6 +134,7 @@ fn usage() -> void {
   eprintln!("         [--max-waiting 32] [--max-pending-events 64] [--prefill-chunk 16] [--prefill-rows 2048]");
   eprintln!("         [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16]");
   eprintln!("         [--mtp K] (greedy requests by MTP speculative decoding, up to K drafts a step, 1..7)");
+  eprintln!("         [--batch N] (up to N greedy requests at once, decoded together; needs mla_tc, not --mtp)");
   eprintln!("       glm-vx-serve --test-model VOCAB [--test-eos ID,..] ... (the CPU test model, no GPU)");
   eprintln!("       --front - : the link is this program's own standard input and output");
 }
@@ -143,7 +147,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false,
     test_vocab : 0i64,
     test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
-    mtp : 0i64,
+    mtp : 0i64, batch : 0i64,
   };
   let mut i = 1;
   while i < args.len() {
@@ -189,6 +193,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     else if flag_is(a, "--test-eos" as *const u8, 10) { o.test_eos = numbers(v); }
     else if flag_is(a, "--command-log" as *const u8, 13) { o.command_log = text(&v.to_bytes()); }
     else if flag_is(a, "--mtp" as *const u8, 5) { o.mtp = number(v); }
+    else if flag_is(a, "--batch" as *const u8, 7) { o.batch = number(v); }
     else {
       let mut m = lit("unknown argument " as *const u8, 17);
       append(&mut m, &a.to_bytes());
@@ -198,8 +203,15 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
   }
   if o.ranks < 1i64 || o.rank < 0i64 || o.rank >= o.ranks || o.max_context < 1i64 || o.token_budget < 1i64
      || o.max_waiting < 0i64 || o.max_pending_events < 2i64 || o.prefill_chunk < 1i64 || o.prefill_rows < 1i64
-     || o.port < 0i64 || o.port > 65535i64 || o.test_vocab < 0i64 || o.mtp < 0i64 || o.mtp > 7i64 {
+     || o.port < 0i64 || o.port > 65535i64 || o.test_vocab < 0i64 || o.mtp < 0i64 || o.mtp > 7i64
+     || o.batch < 0i64 || o.batch > 64i64 {
     return Result<Options, Vec<u8>>::Err(lit("a number out of range" as *const u8, 21));
+  }
+  if o.batch > 0i64 && o.mtp > 0i64 {
+    return Result<Options, Vec<u8>>::Err(lit("--batch does not take --mtp yet" as *const u8, 31));
+  }
+  if o.batch > 0i64 && o.test_vocab == 0i64 && !o.mla_tc {
+    return Result<Options, Vec<u8>>::Err(lit("--batch needs --prefill-attention mla_tc" as *const u8, 40));
   }
   if o.test_vocab == 0i64 && (o.checkpoint.len() == 0 || o.build.len() == 0) {
     return Result<Options, Vec<u8>>::Err(lit("--checkpoint and --build are needed (or --test-model)" as *const u8, 53));
@@ -223,7 +235,8 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
     for k in 0..o.test_eos.len() {
       eos.push(o.test_eos[k]);
     }
-    return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((hash_device(o.test_vocab, o.max_context, o.mtp), o.test_vocab, 0i64, eos));
+    let slots = if o.batch > 0i64 { o.batch } else { 1i64 };
+    return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((hash_device(o.test_vocab, o.max_context, o.mtp, slots), o.test_vocab, 0i64, eos));
   }
   let model = match Folder::open(files, &o.checkpoint) {
     Result<Folder, FileError>::Ok(f) => { f }
@@ -233,9 +246,18 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
     Result<Folder, FileError>::Ok(f) => { f }
     Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the build folder" as *const u8, 28)); }
   };
-  let mut e = new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks, o.mtp > 0i64)?;
+  // --batch N: N slots of max_context rows (rounded up to 32, the batched kernels' slots).
+  let mut e = if o.batch > 0i64 {
+    new_batch_engine(true, &model, &build, (o.max_context + 31i64) / 32i64 * 32i64, o.batch, &Vec<u8>::new(), o.rank,
+                     o.ranks, false)?
+  } else {
+    new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks, o.mtp > 0i64)?
+  };
   e.join(files, network)?;
   enable_prefill(&mut e, &build, o.prefill_rows, o.mla_tc, o.wk_bf16)?;
+  if o.batch > 0i64 {
+    enable_batch(&mut e, &build, o.batch, o.batch)?;
+  }
   if o.mtp > 0i64 {
     enable_mtp(&mut e, &build)?;
   }
@@ -565,7 +587,7 @@ pub fn serve(processes : &Processes, files : &Files, network : &Network, stdin :
   let context = if positions > 0i64 && positions < o.max_context { positions } else { o.max_context };
   let lim = Limits { max_pending_events : o.max_pending_events, max_waiting : o.max_waiting,
                      token_budget : o.token_budget, context : context, prefill_chunk : o.prefill_chunk,
-                     prefill_rows : o.prefill_rows, vocab : vocab, eos : eos, mtp_drafts : o.mtp };
+                     prefill_rows : o.prefill_rows, vocab : vocab, eos : eos, mtp_drafts : o.mtp, slots : o.batch };
   let stdio = flag_is(&o.front, "-" as *const u8, 1);
   let mut sched = new_scheduler(lim, new_resident(dev, follower_inputs, o.max_context));
   // Every layer and expert up front, as server.py's preloaded().

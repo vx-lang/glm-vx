@@ -9,6 +9,12 @@
 // the front end's writer (glm_serve/serve.vx), which counts what it has written: a request whose
 // frames the front end has not read reaches the bound of the Python engine (its link's queue of
 // 1024 frames and the request's own queue of max_pending_events) and ends with `backpressure`.
+//
+// With --batch N (#82, Limits.slots): up to N admitted requests, each in its own slot of the caches. A turn ends the
+// cancelled and backpressured ones, then runs one prefill chunk of the first request whose prompt (all but its last
+// token) is not yet in its slot, as SGLang runs a waiting prefill before the next decode batch; with none, one
+// batched greedy step of every request: its prompt's last token or its last generated one, at its own position. Its
+// tokens are emitted as one request's are. Greedy requests only, no MTP; no step launched ahead.
 import core::sync::atomic;
 import core::time;
 import front::bytes;
@@ -38,6 +44,8 @@ struct Limits {
   // ResidentGLM's mtp_drafts (--mtp K): greedy requests by MTP speculative decoding, each step up to
   // this many drafts and several tokens; no step launched ahead (0: off).
   mtp_drafts : i64,
+  // --batch N: up to N requests at once, each in a slot of the caches, decoded together (0: one at a time).
+  slots : i64,
 }
 
 struct Request {
@@ -66,6 +74,9 @@ struct Request {
   prefix_seconds : f64,
   // The writer's numbers of its frames sent and maybe not yet written.
   frames : Vec<i64>,
+  // --batch: its slot of the caches (-1 before it is admitted), and the tokens in it.
+  slot : i64,
+  position : i64,
 }
 
 /// The current front end's writer: frames go out in order, and `written` counts those written.
@@ -104,6 +115,8 @@ struct Scheduler {
   active : Vec<Request>,
   waiting : Vec<Request>,
   reserved : i64,
+  // --batch: the slots no admitted request holds.
+  free : Vec<i64>,
   res : Resident,
   // ResidentSequenceModel._ahead: the token a step launched ahead starts from, and its ticket.
   has_ahead : bool,
@@ -114,8 +127,14 @@ struct Scheduler {
 
 pub fn new_scheduler(lim : Limits, res : Resident) -> Scheduler {
   let seed = (Instant::now().as_nanos_i64() as u64) ^ unix_timestamp().to_bits();
+  let mut free = Vec<i64>::new();
+  let mut k = lim.slots - 1i64;
+  while k >= 0i64 {
+    free.push(k);
+    k = k - 1i64;
+  }
   return Scheduler { lim : lim, active : Vec<Request>::new(), waiting : Vec<Request>::new(), reserved : 0i64,
-                     res : res, has_ahead : false, ahead_token : -1, ahead_ticket : -1i64,
+                     free : free, res : res, has_ahead : false, ahead_token : -1, ahead_ticket : -1i64,
                      names : Rng::seeded(seed) };
 }
 
@@ -174,6 +193,9 @@ impl Scheduler {
   }
 
   fn fits(self : &Scheduler, amount : i64) -> bool {
+    if self.lim.slots > 0i64 {
+      return (self.active.len() as i64) < self.lim.slots && self.reserved + amount <= self.lim.token_budget;
+    }
     return self.active.len() == 0 && self.reserved + amount <= self.lim.token_budget;
   }
 
@@ -212,6 +234,10 @@ impl Scheduler {
       let _n = out.send(gen, error_frame(rid, 2u8, &lit("temperature must be finite and nonnegative" as *const u8, 42)));
       return;
     }
+    if self.lim.slots > 0i64 && s.temperature != 0.0f64 {
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("--batch serves greedy requests (temperature 0) only, for now" as *const u8, 60)));
+      return;
+    }
     let amount = s.tokens.len() as i64 + s.max_tokens;
     if amount > self.lim.context {
       let _n = out.send(gen, error_frame(rid, 2u8, &lit("request exceeds context limit" as *const u8, 29)));
@@ -233,7 +259,7 @@ impl Scheduler {
       ignore_eos : s.ignore_eos, rng : pcg64_seeded(s.seed), name : self.name(), created : now, admitted : false,
       admitted_at : now, started : false, cursor : 0i64, generated : 0i64, next_token : -1, reservation : amount,
       max_events : events, cancelled : false, prefill_seconds : 0.0f64, decode_seconds : 0.0f64,
-      prefix_seconds : 0.0f64, frames : Vec<i64>::new(),
+      prefix_seconds : 0.0f64, frames : Vec<i64>::new(), slot : -1i64, position : 0i64,
     };
     let created = unix_timestamp() as u64;
     let accepted = accepted_frame(rid, created, &req.name);
@@ -248,6 +274,12 @@ impl Scheduler {
   }
 
   fn admit(self : &mut Scheduler, req : &mut Request) -> void {
+    if self.lim.slots > 0i64 {
+      req.slot = match self.free.pop() {
+        Option<i64>::Some(k) => { k }
+        Option<i64>::None => { panic("admitted with no free slot"); }
+      };
+    }
     req.admitted = true;
     req.admitted_at = Instant::now();
     self.reserved = self.reserved + req.reservation;
@@ -283,7 +315,15 @@ impl Scheduler {
   // _finish of the active request: reason 1 length, 2 stop, 3 cancelled; 0 an error, with `error`
   // (ERROR code 3, as link.py's pump sends for `error` and `backpressure`).
   fn finish(self : &mut Scheduler, out : &mut Out, reason : u8, error : Vec<u8>) -> void {
-    let req = take_at(&mut self.active, 0);
+    self.finish_at(0, out, reason, error);
+  }
+
+  // finish of active request `i`; with --batch its slot is free again.
+  fn finish_at(self : &mut Scheduler, i : i32, out : &mut Out, reason : u8, error : Vec<u8>) -> void {
+    let req = take_at(&mut self.active, i);
+    if self.lim.slots > 0i64 && req.slot >= 0i64 {
+      self.free.push(req.slot);
+    }
     self.reserved = self.reserved - req.reservation;
     self.promote();
     if reason == 0u8 {
@@ -341,7 +381,9 @@ impl Scheduler {
     dec(out, self.waiting.len() as i64);
     append(out, &lit(", \"reserved_tokens\": " as *const u8, 21));
     dec(out, self.reserved);
-    append(out, &lit(", \"max_sequences\": 1, \"token_budget\": " as *const u8, 38));
+    append(out, &lit(", \"max_sequences\": " as *const u8, 19));
+    dec(out, if self.lim.slots > 0i64 { self.lim.slots } else { 1i64 });
+    append(out, &lit(", \"token_budget\": " as *const u8, 18));
     dec(out, self.lim.token_budget);
     append(out, &lit(", \"max_pending_events\": " as *const u8, 24));
     dec(out, self.lim.max_pending_events);
@@ -438,19 +480,24 @@ impl Scheduler {
 
   // Frames of the active request not yet written.
   fn unread(self : &mut Scheduler, out : &Out) -> i64 {
+    return self.unread_at(0, out);
+  }
+
+  // Frames of active request `a` not yet written.
+  fn unread_at(self : &mut Scheduler, a : i32, out : &Out) -> i64 {
     let w = out.written();
-    if self.active[0].gen != out.gen {
+    if self.active[a].gen != out.gen {
       return 0i64;
     }
     let mut keep = Vec<i64>::new();
-    for i in 0..self.active[0].frames.len() {
-      let f = self.active[0].frames[i];
+    for i in 0..self.active[a].frames.len() {
+      let f = self.active[a].frames[i];
       if f >= w {
         keep.push(f);
       }
     }
     let n = keep.len() as i64;
-    self.active[0].frames = keep;
+    self.active[a].frames = keep;
     return n;
   }
 
@@ -458,6 +505,10 @@ impl Scheduler {
   /// token. Nothing without an active request.
   pub fn turn(self : &mut Scheduler, out : &mut Out) -> void {
     if self.active.len() == 0 {
+      return;
+    }
+    if self.lim.slots > 0i64 {
+      self.turn_batch(out);
       return;
     }
     match self.step(out) {
@@ -569,17 +620,22 @@ impl Scheduler {
 
   // Scheduler._emit: one generated token sent; false when that ended the request (stop or length).
   fn emit(self : &mut Scheduler, out : &mut Out, token : i32) -> bool {
-    let generated = self.active[0].generated + 1i64;
-    self.active[0].generated = generated;
-    self.active[0].next_token = token;
-    let gen = self.active[0].gen;
-    let rid = self.active[0].rid;
+    return self.emit_at(0, out, token);
+  }
+
+  // emit for active request `a`.
+  fn emit_at(self : &mut Scheduler, a : i32, out : &mut Out, token : i32) -> bool {
+    let generated = self.active[a].generated + 1i64;
+    self.active[a].generated = generated;
+    self.active[a].next_token = token;
+    let gen = self.active[a].gen;
+    let rid = self.active[a].rid;
     let k = out.send(gen, token_frame(rid, token));
     if k >= 0i64 {
-      self.active[0].frames.push(k);
+      self.active[a].frames.push(k);
     }
     let mut eos = false;
-    let ignore = self.active[0].ignore_eos;
+    let ignore = self.active[a].ignore_eos;
     if !ignore {
       for e in 0..self.lim.eos.len() {
         if self.lim.eos[e] == token as i64 {
@@ -587,16 +643,144 @@ impl Scheduler {
         }
       }
     }
-    let max_tokens = self.active[0].max_tokens;
+    let max_tokens = self.active[a].max_tokens;
     if eos {
-      self.finish(out, 2u8, Vec<u8>::new());
+      self.finish_at(a, out, 2u8, Vec<u8>::new());
       return false;
     }
     if generated >= max_tokens {
-      self.finish(out, 1u8, Vec<u8>::new());
+      self.finish_at(a, out, 1u8, Vec<u8>::new());
       return false;
     }
     return true;
+  }
+
+  // --- --batch (#82) ---------------------------------------------------------------------------
+
+  // One turn with --batch: the cancelled and backpressured requests end; then a prefill chunk of the first request
+  // whose prompt is not yet in its slot, or else one batched step of every request.
+  fn turn_batch(self : &mut Scheduler, out : &mut Out) -> void {
+    let mut i = 0;
+    while i < self.active.len() {
+      let cancelled = self.active[i].cancelled;
+      if cancelled {
+        self.finish_at(i, out, 3u8, Vec<u8>::new());
+        continue;
+      }
+      let bound = 1024i64 + self.active[i].max_events - 1i64;
+      if self.unread_at(i, out) >= bound {
+        self.finish_at(i, out, 0u8, lit("client output queue is full" as *const u8, 27));
+        continue;
+      }
+      i = i + 1;
+    }
+    if self.active.len() == 0 {
+      return;
+    }
+    let mut first = -1;
+    let count = self.active.len();
+    for a in 0..count {
+      let n = self.active[a].tokens.len() as i64;
+      if first < 0 && self.active[a].position < n - 1i64 {
+        first = a;
+      }
+    }
+    if first >= 0 {
+      match self.prefill_slot(first) {
+        Result<i32, Vec<u8>>::Ok(_z) => {}
+        Result<i32, Vec<u8>>::Err(m) => { self.finish_at(first, out, 0u8, m); }
+      }
+      return;
+    }
+    match self.batch_step(out) {
+      Result<i32, Vec<u8>>::Ok(_z) => {}
+      Result<i32, Vec<u8>>::Err(m) => {
+        // The step's state is unknown for every row: each request in it ends with the error (finishing the first
+        // `count` times: requests admitted meanwhile go to the end of the list).
+        let count = self.active.len();
+        for _k in 0..count {
+          let mut e = Vec<u8>::new();
+          append(&mut e, &m);
+          self.finish_at(0, out, 0u8, e);
+        }
+      }
+    }
+  }
+
+  // Request `a`'s next prefill chunk (at most prefill_chunk tokens, and not its prompt's last) into its slot, in
+  // calls of at most prefill_rows.
+  fn prefill_slot(self : &mut Scheduler, a : i32) -> Result<i32, Vec<u8>> {
+    let t0 = Instant::now();
+    let n = self.active[a].tokens.len() as i64;
+    let from = self.active[a].position;
+    let to = if from + self.lim.prefill_chunk < n - 1i64 { from + self.lim.prefill_chunk } else { n - 1i64 };
+    let slot = self.active[a].slot;
+    self.active[a].started = true;
+    self.res.seek(slot, from)?;
+    let rows = self.lim.prefill_rows;
+    let mut start = from;
+    while start < to {
+      let end = if start + rows < to { start + rows } else { to };
+      let mut chunk = Vec<i32>::with_capacity((end - start) as i32);
+      for k in start..end {
+        chunk.push(self.active[a].tokens[k as i32]);
+      }
+      self.res.prefill_chunk(&chunk)?;
+      start = end;
+      self.active[a].position = end;
+      self.active[a].cursor = end;
+    }
+    let dt = since(&t0);
+    self.active[a].prefill_seconds = self.active[a].prefill_seconds + dt;
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+
+  // One batched step of every active request (each past its prompt but the last token): its token at its position,
+  // then each request's next token emitted, the last request first (an ended one leaves the list, and those after
+  // it, already done, move down).
+  fn batch_step(self : &mut Scheduler, out : &mut Out) -> Result<i32, Vec<u8>> {
+    let t0 = Instant::now();
+    let count = self.active.len();
+    let mut slots = Vec<i64>::new();
+    let mut positions = Vec<i64>::new();
+    let mut tokens = Vec<i64>::new();
+    let mut prompt = Vec<bool>::new();
+    for a in 0..count {
+      let n = self.active[a].tokens.len() as i64;
+      let p = self.active[a].position;
+      self.active[a].started = true;
+      slots.push(self.active[a].slot);
+      positions.push(p);
+      if p < n {
+        tokens.push(self.active[a].tokens[(n - 1i64) as i32] as i64);
+        prompt.push(true);
+      } else {
+        tokens.push(self.active[a].next_token as i64);
+        prompt.push(false);
+      }
+    }
+    let chosen = self.res.batch(&slots, &positions, &tokens)?;
+    let dt = since(&t0);
+    for a in 0..count {
+      let n = self.active[a].tokens.len() as i64;
+      self.active[a].position = self.active[a].position + 1i64;
+      if prompt[a] {
+        self.active[a].cursor = n;
+        self.active[a].prefill_seconds = self.active[a].prefill_seconds + dt;
+      } else {
+        self.active[a].decode_seconds = self.active[a].decode_seconds + dt;
+      }
+    }
+    let mut a = count - 1;
+    while a >= 0 {
+      if chosen[a] < 0i64 {
+        self.finish_at(a, out, 0u8, lit("nonfinite logits" as *const u8, 16));
+      } else {
+        let _more = self.emit_at(a, out, chosen[a] as i32);
+      }
+      a = a - 1;
+    }
+    return Result<i32, Vec<u8>>::Ok(0);
   }
 
   pub fn close(self : &mut Scheduler) -> void {
