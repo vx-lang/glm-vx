@@ -62,6 +62,8 @@ struct Options {
   // --batch N (#82): up to N requests at once, each in a slot of max_context rows of the caches, decoded together
   // (0: one at a time).
   batch : i64,
+  // --batch-graphs off: each batched step eager instead of a CUDA graph for its rows.
+  batch_graphs : bool,
 }
 
 enum Inbox {
@@ -135,6 +137,7 @@ fn usage() -> void {
   eprintln!("         [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16]");
   eprintln!("         [--mtp K] (greedy requests by MTP speculative decoding, up to K drafts a step, 1..7)");
   eprintln!("         [--batch N] (up to N greedy requests at once, decoded together; needs mla_tc, not --mtp)");
+  eprintln!("         [--batch-graphs on|off] (each batched step a CUDA graph for its rows; default on)");
   eprintln!("       glm-vx-serve --test-model VOCAB [--test-eos ID,..] ... (the CPU test model, no GPU)");
   eprintln!("       --front - : the link is this program's own standard input and output");
 }
@@ -147,7 +150,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false,
     test_vocab : 0i64,
     test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
-    mtp : 0i64, batch : 0i64,
+    mtp : 0i64, batch : 0i64, batch_graphs : true,
   };
   let mut i = 1;
   while i < args.len() {
@@ -194,6 +197,11 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     else if flag_is(a, "--command-log" as *const u8, 13) { o.command_log = text(&v.to_bytes()); }
     else if flag_is(a, "--mtp" as *const u8, 5) { o.mtp = number(v); }
     else if flag_is(a, "--batch" as *const u8, 7) { o.batch = number(v); }
+    else if flag_is(a, "--batch-graphs" as *const u8, 14) {
+      if flag_is(v, "off" as *const u8, 3) { o.batch_graphs = false; }
+      else if flag_is(v, "on" as *const u8, 2) { o.batch_graphs = true; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--batch-graphs takes on or off" as *const u8, 30)); }
+    }
     else {
       let mut m = lit("unknown argument " as *const u8, 17);
       append(&mut m, &a.to_bytes());
@@ -256,7 +264,7 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
   e.join(files, network)?;
   enable_prefill(&mut e, &build, o.prefill_rows, o.mla_tc, o.wk_bf16)?;
   if o.batch > 0i64 {
-    enable_batch(&mut e, &build, o.batch, o.batch)?;
+    enable_batch(&mut e, &build, o.batch, o.batch, o.batch_graphs)?;
   }
   if o.mtp > 0i64 {
     enable_mtp(&mut e, &build)?;

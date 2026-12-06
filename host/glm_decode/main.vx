@@ -41,7 +41,9 @@
 //                                          slot and the MTP rows again; writes tokens-batch-mtp-S.txt (round,
 //                                          slot, position, input, accepted, the tokens) and timing-batch-mtp-S.txt
 //                                          (drafts, verify, extend, round ms); a dry run accepts --accept A
-//                                          drafts (default K)
+//                                          drafts (default K). Each pass's device work is a CUDA graph
+//                                          for its rows (run eagerly, then captured); --batch-graphs off:
+//                                          every pass eager
 //       --mtp K [--rounds R] [--accept A] [--mtp-moe grouped|rows] [--mtp-linear tokens|rows]
 //                                          MTP speculative greedy decoding (glm_decode/mtp.vx, #16) with up
 //                                          to K drafts a step, after a prefill (--prefill-rows) under tensor
@@ -224,10 +226,10 @@ requires initialized(head, n)
 // --batch S,.. (glm_decode/prefill.vx's batch_decode, each S in turn): live, upload the weights first; a dry run writes
 // the launches and the plan.
 fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String, e : &mut Engine, batches : &Vec<i64>,
-             prompts_path : &String, steps : i64, mtp : i64, rounds : i64, accept : i64) -> i32 {
+             prompts_path : &String, steps : i64, mtp : i64, rounds : i64, accept : i64, graphs : bool) -> i32 {
   let slots = e.cap / e.slot_cap;
   // A pass's rows: a row a slot, or an MTP verify step's K + 1.
-  match enable_batch(e, build, slots, slots * (mtp + 1i64)) {
+  match enable_batch(e, build, slots, slots * (mtp + 1i64), graphs) {
     Result<i32, Vec<u8>>::Ok(_z) => {}
     Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
   }
@@ -431,6 +433,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut tp_rank = 0i64;
   let mut tp_ranks = 1i64;
   let mut batch = 0i64;
+  let mut batch_graphs = true;
   let mut batches = Vec<i64>::new();
   let mut prompts_path = String::new();
   let mut mtp = 0i64;
@@ -483,6 +486,14 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         wk_bf16 = true;
       } else if !is_flag(&args[i + 1], "fp8" as *const u8, 3) {
         println!("--prefill-wk takes fp8 or bf16");
+        return 2;
+      }
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-graphs" as *const u8, 14) {
+      if is_flag(&args[i + 1], "off" as *const u8, 3) {
+        batch_graphs = false;
+      } else if !is_flag(&args[i + 1], "on" as *const u8, 2) {
+        println!("--batch-graphs takes on or off");
         return 2;
       }
       i = i + 2;
@@ -594,7 +605,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   }
   if batch > 0i64 {
     return run_batch(files, &model, &build, out_dir, &mut e, &batches, &prompts_path, if dry { 2i64 } else { generate },
-                     mtp, rounds, accept);
+                     mtp, rounds, accept, batch_graphs);
   }
   let mut prompt = Vec<i64>::new();
   if prompt_path.len() > 0 {

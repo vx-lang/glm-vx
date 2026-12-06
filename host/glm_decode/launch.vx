@@ -866,6 +866,8 @@ struct Mtp {
 // different slots, and the most rows a pass takes (its buffers' rows).
 struct Batch {
   rows : i64,
+  // Each pass's device work a CUDA graph a key (batch_graph_begin), or every pass eager.
+  graphs : bool,
   kv : i32,
   index_key : i32,
   scores : i32,
@@ -873,6 +875,7 @@ struct Batch {
   q_rope : i32,
   mla : i32,
   merge : i32,
+  argmax : i32,
 }
 
 struct Prefill {

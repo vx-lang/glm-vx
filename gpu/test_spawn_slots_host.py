@@ -130,3 +130,20 @@ def test_mla_tc_slots_at_is_mla_tc_at_on_each_rows_slot(run, heads):
                   splits_max=splits_max)['out']
         bits_equal(merged[r * heads:(r + 1) * heads], out)
         assert np.abs(out).max() > 0
+
+
+def test_argmax_pair_rows_is_argmax_pair_a_row(run):
+    # lm_head's rows of a batched step: each row's (value, offset + index) pair in its 16-byte slot, as argmax_pair
+    # gives on that row; ties take the first; words 2 and 3 of a slot are left alone.
+    rng = np.random.default_rng(53)
+    rows, dim, offset, threads = 6, 1000, 3000, 1024
+    x = rng.normal(size=(rows, dim)).astype(F)
+    x[2, 17] = x[2, 400] = 50.0  # a tie
+    x[4] = -1.0  # all equal
+    got = run('argmax_pair_rows', out=np.full((rows, 4), 7, F), x=x, rows=rows, dim=dim, offset=offset,
+              threads=threads)['out']
+    for r in range(rows):
+        one = run('argmax_pair', out=np.full(2, 7, F), x=x[r].copy(), dim=dim, offset=offset, threads=threads)['out']
+        bits_equal(got[r, :2], one)
+        assert (got[r, 2:] == 7).all()
+    assert got[2, 1].view(np.int32) == offset + 17 and got[4, 1].view(np.int32) == offset

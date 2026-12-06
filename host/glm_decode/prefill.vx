@@ -1354,8 +1354,9 @@ pub fn prefill(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result<i
 // argmax_pair end the pass; the host takes the largest pair over the ranks. Needs mla_tc (its absorbs). No graphs.
 
 /// Batched passes of up to `rows` rows for sequences in `slots` slots of slot_cap rows each (the engine made with
-/// max_tokens slots * slot_cap): after enable_prefill, before `upload`.
-pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64) -> Result<i32, Vec<u8>> {
+/// max_tokens slots * slot_cap), each pass's device work a CUDA graph a key with `graphs`: after enable_prefill,
+/// before `upload`.
+pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64, graphs : bool) -> Result<i32, Vec<u8>> {
   if e.pf.len() == 0 || !e.pf[0].mla_tc {
     return err<i32>(lit("--batch needs prefill with --prefill-attention mla_tc" as *const u8, 53));
   }
@@ -1369,6 +1370,7 @@ pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64) -
   };
   let b = Batch {
     rows : rows,
+    graphs : graphs,
     kv : spawn_k(e, &spawn_dir, lit("kv_cache_slots_at" as *const u8, 17))?,
     index_key : spawn_k(e, &spawn_dir, lit("index_key_slots_at" as *const u8, 18))?,
     scores : spawn_k(e, &spawn_dir, lit("index_mma/index_scores_mma_hist_slots_at" as *const u8, 40))?,
@@ -1376,6 +1378,7 @@ pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64) -
     q_rope : spawn_k(e, &spawn_dir, lit("mla_q_rope_bf16_rows_at" as *const u8, 23))?,
     mla : spawn_k(e, &spawn_dir, lit("mla_tc_slots_at" as *const u8, 15))?,
     merge : spawn_k(e, &spawn_dir, lit("mla_flash_merge_rows_at" as *const u8, 23))?,
+    argmax : spawn_k(e, &spawn_dir, lit("argmax_pair_rows" as *const u8, 16))?,
   };
   e.pf[0].bt.push(b);
   // The top-k's bins start at zero: the scores add to a row's, and the top-k zeroes them after use.
@@ -1738,7 +1741,7 @@ fn batch_inputs(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, slots : &V
 
 // lm_head on the first `count` rows of `rows` (bfloat16 rows) and each row's argmax_pair, then the host's choice a row:
 // the largest value over the ranks, the lower rank on a tie (decode_next's rule); a NaN is an error. -1s in a dry run.
-fn batch_head(e : &mut Engine, rows : i32, count : i64) -> Result<Vec<i64>, Vec<u8>> {
+fn batch_head(e : &mut Engine, rows : i32, count : i64) -> Result<i32, Vec<u8>> {
   let hidden = e.hidden;
   let head = e.lm_head;
   let vocab_part = head.rows;
@@ -1750,20 +1753,30 @@ fn batch_head(e : &mut Engine, rows : i32, count : i64) -> Result<Vec<i64>, Vec<
   // boundary (8-byte slots put every odd row's off it).
   let pairs = named(e, lit("_batch_pairs" as *const u8, 12), pair_rows * 16i64)?;
   let all = named(e, lit("_batch_pairs_all" as *const u8, 16), ranks * pair_rows * 16i64)?;
-  let argmax_k = e.k.argmax_pair;
-  for r in 0..count {
-    let mut a = Args::new();
-    a.t1(pairs, r * 16i64, 2i64);
-    a.t1(logits, r * vocab_part * 4i64, vocab_part);
-    a.i(vocab_part as i32);
-    a.i((e.tp_rank * vocab_part) as i32);
-    a.i(1024);
-    e.spawn_args(argmax_k, &a)?;
-  }
-  let mut chosen = Vec<i64>::new();
+  // Each row's pair in one launch (argmax_pair_rows: argmax_pair's bits a row).
+  let mut a = Args::new();
+  a.t2(pairs, 0i64, pair_rows, 4i64);
+  a.t2(logits, 0i64, e.pf[0].buffer_rows, vocab_part);
+  a.i(count as i32);
+  a.i(vocab_part as i32);
+  a.i((e.tp_rank * vocab_part) as i32);
+  a.i(1024);
+  let argmax_k = e.pf[0].bt[0].argmax;
+  e.spawn_args(argmax_k, &a)?;
   if ranks > 1i64 {
     e.lk.all_gather(&e.bufs, &e.stream, pairs, 0i64, 4i64 * count, all, 0i64, ranks)?;
   }
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+// batch_head's pairs downloaded, and the host's choice a row: the largest value over the ranks, the lower rank on a
+// tie (decode_next's rule); a NaN is an error. -1s in a dry run.
+fn batch_choose(e : &mut Engine, count : i64) -> Result<Vec<i64>, Vec<u8>> {
+  let ranks = e.tp_ranks;
+  let pair_rows = e.pf[0].capacity;
+  let pairs = named(e, lit("_batch_pairs" as *const u8, 12), pair_rows * 16i64)?;
+  let all = named(e, lit("_batch_pairs_all" as *const u8, 16), ranks * pair_rows * 16i64)?;
+  let mut chosen = Vec<i64>::new();
   if !e.live {
     for _r in 0..count {
       chosen.push(-1i64);
@@ -1796,6 +1809,58 @@ fn batch_head(e : &mut Engine, rows : i32, count : i64) -> Result<Vec<i64>, Vec<
   return Result<Vec<i64>, Vec<u8>>::Ok(chosen);
 }
 
+// The batched passes' CUDA graphs (#82): a pass's device work (the layers, the final norm, lm_head and each row's
+// argmax pair, with their gather over the ranks) for one key (its rows, `per`, model or MTP layer), run eagerly the
+// first time, captured and replayed the second, replayed after. Its inputs are uploaded before the replay (fixed
+// buffers) and the pairs downloaded after. Keys from 1,000,000 up, apart from the decode step's and MTP's. With
+// Batch.graphs off (--batch-graphs off), every pass is eager. Returns -1 (run eagerly, then mark the key warm), -2
+// (run under capture) or the replayed graph's index.
+fn batch_graph_begin(e : &mut Engine, key : i32) -> Result<i32, Vec<u8>> {
+  if !e.pf[0].bt[0].graphs {
+    return Result<i32, Vec<u8>>::Ok(-3);
+  }
+  for i in 0..e.graph_keys.len() {
+    if e.graph_keys[i] == key {
+      e.lk.note(&lit("G replay" as *const u8, 8));
+      if e.live {
+        cu<i32>(e.graphs[i].launch(&e.stream[0]))?;
+      }
+      return Result<i32, Vec<u8>>::Ok(i);
+    }
+  }
+  for i in 0..e.warmed.len() {
+    if e.warmed[i] == key {
+      e.lk.note(&lit("C capture" as *const u8, 9));
+      if e.live {
+        cu<i32>(e.stream[0].begin_capture())?;
+      }
+      return Result<i32, Vec<u8>>::Ok(-2);
+    }
+  }
+  return Result<i32, Vec<u8>>::Ok(-1);
+}
+
+// After a pass's device work under batch_graph_begin's -1 or -2: the eager run marks the key warm; the captured one
+// becomes the key's graph and runs. -3 (graphs off): nothing.
+fn batch_graph_end(e : &mut Engine, key : i32, mode : i32) -> Result<i32, Vec<u8>> {
+  if mode == -1 {
+    e.warmed.push(key);
+  } else if mode == -2 {
+    e.lk.note(&lit("G replay" as *const u8, 8));
+    if e.live {
+      let graph = cu<Graph>(e.stream[0].end_capture())?;
+      cu<i32>(graph.launch(&e.stream[0]))?;
+      e.graphs.push(graph);
+    }
+    e.graph_keys.push(key);
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+fn batch_key(count : i64, per : i64, mtp : bool) -> i32 {
+  return 1000000 + (count as i32) * 64 + (per as i32) * 2 + (if mtp { 1 } else { 0 });
+}
+
 /// One batched pass of the model: sequence i's `per` tokens (tokens[i * per ..]) at positions[i] .. of its slot
 /// slots[i] (distinct slots, the rows within slot_cap), through the layers over the rows, the final norm into the hidden_norm rows (the MTP
 /// layer's inputs, as prefill_hidden_rows'), then lm_head and each row's greedy token. per 1: a decode step of S
@@ -1805,20 +1870,26 @@ pub fn batch_step(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, slots : 
                   per : i64) -> Result<Vec<i64>, Vec<u8>> {
   let bi = batch_inputs(e, model, tokens, slots, positions, per)?;
   let count = tokens.len() as i64;
-  let hidden = e.hidden;
-  let x = rows_of(e, lit("x" as *const u8, 1), hidden, F32)?;
-  let x_next = rows_of(e, lit("x_next" as *const u8, 6), hidden, F32)?;
-  let norm = rows_of(e, lit("norm" as *const u8, 4), hidden, F32)?;
-  e.pf[0].selected_layer = -1i64;
-  let n = e.n_layers as i32;
-  for l in 0..n {
-    batch_layer(e, l, x, x_next, norm, bi.inputs, bi.dest, count)?;
+  let key = batch_key(count, per, false);
+  let mode = batch_graph_begin(e, key)?;
+  if mode < 0 {
+    let hidden = e.hidden;
+    let x = rows_of(e, lit("x" as *const u8, 1), hidden, F32)?;
+    let x_next = rows_of(e, lit("x_next" as *const u8, 6), hidden, F32)?;
+    let norm = rows_of(e, lit("norm" as *const u8, 4), hidden, F32)?;
+    e.pf[0].selected_layer = -1i64;
+    let n = e.n_layers as i32;
+    for l in 0..n {
+      batch_layer(e, l, x, x_next, norm, bi.inputs, bi.dest, count)?;
+    }
+    let hiddens = rows_of(e, lit("hidden_norm" as *const u8, 11), hidden, F32)?;
+    let eps = e.eps;
+    let fnorm = e.final_norm;
+    rmsnorm_rows(e, hiddens, x, fnorm, count, hidden, eps)?;
+    batch_head(e, hiddens, count)?;
+    batch_graph_end(e, key, mode)?;
   }
-  let hiddens = rows_of(e, lit("hidden_norm" as *const u8, 11), hidden, F32)?;
-  let eps = e.eps;
-  let fnorm = e.final_norm;
-  rmsnorm_rows(e, hiddens, x, fnorm, count, hidden, eps)?;
-  return batch_head(e, hiddens, count);
+  return batch_choose(e, count);
 }
 
 /// One batched pass of the MTP layer (#16), as mtp_prefill_chunk's over the batch's rows: row r from tokens[r] (the
@@ -1832,6 +1903,11 @@ pub fn batch_mtp(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, hiddens :
   }
   let bi = batch_inputs(e, model, tokens, slots, positions, per)?;
   let count = tokens.len() as i64;
+  let key = batch_key(count, per, true);
+  let mode = batch_graph_begin(e, key)?;
+  if mode >= 0 {
+    return batch_choose(e, count);
+  }
   let hidden = e.hidden;
   let x = rows_of(e, lit("x" as *const u8, 1), hidden, F32)?;
   let x_next = rows_of(e, lit("x_next" as *const u8, 6), hidden, F32)?;
@@ -1858,7 +1934,9 @@ pub fn batch_mtp(e : &mut Engine, model : &Folder, tokens : &Vec<i64>, hiddens :
   batch_layer(e, l, x, x_next, norm, bi.inputs, bi.dest, count)?;
   let w = e.head_norm;
   rmsnorm_rows(e, norm, x, w, count, hidden, eps)?;
-  return batch_head(e, norm, count);
+  batch_head(e, norm, count)?;
+  batch_graph_end(e, key, mode)?;
+  return batch_choose(e, count);
 }
 
 // Row picks[i] of `src`'s rows into row i of `out`'s (copy a row).
