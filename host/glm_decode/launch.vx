@@ -907,6 +907,9 @@ struct Prefill {
   wk_bf16 : bool,
   // Batched decode (#82): its kernels and rows, made by enable_batch (else empty).
   bt : Vec<Batch>,
+  // prefill_embed='device': embed_rows, the chunk's embedding rows gathered on the device from the decode step's
+  // bfloat16 table instead of made on the host and uploaded (enable_device_embed; else -1).
+  embed_rows : i32,
   iq_rows : i32,
   q_bf16 : i32,
   chunk_scores : i32,

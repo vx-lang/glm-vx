@@ -53,6 +53,8 @@ struct Options {
   mla_tc : bool,
   // --prefill-wk bf16 (else fp8): glm_decode's enable_prefill, the indexer's wk as SGLang runs it (#90).
   wk_bf16 : bool,
+  // --prefill-embed device (else host): glm_decode's enable_device_embed, a chunk's embedding rows gathered on the GPU.
+  embed_device : bool,
   test_vocab : i64,
   test_eos : Vec<i64>,
   command_log : String,
@@ -134,7 +136,7 @@ fn usage() -> void {
   eprintln!("usage: glm-vx-serve --checkpoint DIR --build gpu/build --front BINARY [--tokenizer tokenizer.json]");
   eprintln!("         [--host 127.0.0.1] [--port 8000] [--tp N] [--max-context 8192] [--token-budget 8192]");
   eprintln!("         [--max-waiting 32] [--max-pending-events 64] [--prefill-chunk 16] [--prefill-rows 2048]");
-  eprintln!("         [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16]");
+  eprintln!("         [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device]");
   eprintln!("         [--mtp K] (greedy requests by MTP speculative decoding, up to K drafts a step, 1..7)");
   eprintln!("         [--batch N] (up to N greedy requests at once, decoded together; needs mla_tc, not --mtp)");
   eprintln!("         [--batch-graphs on|off] (each batched step a CUDA graph for its rows; default on)");
@@ -147,7 +149,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     follower : false, rank : 0i64, ranks : 1i64, checkpoint : String::new(), build : String::new(),
     front : String::new(), tokenizer : String::new(), host : text(&lit("127.0.0.1" as *const u8, 9)),
     port : 8000i64, heartbeat_ms : -1i64, max_context : 8192i64, token_budget : 8192i64, max_waiting : 32i64,
-    max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false,
+    max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false, embed_device : false,
     test_vocab : 0i64,
     test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
     mtp : 0i64, batch : 0i64, batch_graphs : true,
@@ -191,6 +193,11 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
       if flag_is(v, "bf16" as *const u8, 4) { o.wk_bf16 = true; }
       else if flag_is(v, "fp8" as *const u8, 3) { o.wk_bf16 = false; }
       else { return Result<Options, Vec<u8>>::Err(lit("--prefill-wk takes fp8 or bf16" as *const u8, 30)); }
+    }
+    else if flag_is(a, "--prefill-embed" as *const u8, 15) {
+      if flag_is(v, "device" as *const u8, 6) { o.embed_device = true; }
+      else if flag_is(v, "host" as *const u8, 4) { o.embed_device = false; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--prefill-embed takes host or device" as *const u8, 36)); }
     }
     else if flag_is(a, "--test-model" as *const u8, 12) { o.test_vocab = number(v); }
     else if flag_is(a, "--test-eos" as *const u8, 10) { o.test_eos = numbers(v); }
@@ -265,6 +272,9 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
   enable_prefill(&mut e, &build, o.prefill_rows, o.mla_tc, o.wk_bf16)?;
   if o.batch > 0i64 {
     enable_batch(&mut e, &build, o.batch, o.batch, o.batch_graphs)?;
+  }
+  if o.embed_device {
+    enable_device_embed(&mut e, &build)?;
   }
   if o.mtp > 0i64 {
     enable_mtp(&mut e, &build)?;
