@@ -59,6 +59,20 @@ struct Absorb {
 
 impl Copy for Absorb {}
 
+// A block-FP8 Linear dequantized to bfloat16 at upload (gpu/resident.py's _bf16_dequant, prefill_wk='bf16'): rows
+// row0 .. row0 + rows of the codes and scales (tensors `codes` and `scales`), each code times its 128x128 block's
+// scale in float32 and rounded to bfloat16, into `buf` as [rows, cols].
+struct Dequant {
+  buf : i32,
+  codes : i32,
+  scales : i32,
+  row0 : i64,
+  rows : i64,
+  cols : i64,
+}
+
+impl Copy for Dequant {}
+
 struct Fp8 {
   codes : i32,
   scales : i32,
@@ -157,6 +171,7 @@ struct Engine {
   pieces : Vec<Piece>,
   fills : Vec<Fill>,
   absorbs : Vec<Absorb>,
+  dequants : Vec<Dequant>,
   layers : Vec<Layer>,
   // The model's sizes.
   hidden : i64,
@@ -555,6 +570,22 @@ impl Engine {
                      heads : self.heads, nope : self.nope, value : self.value, rank : self.rank };
     self.absorbs.push(a);
     return Result<Absorb, Vec<u8>>::Ok(a);
+  }
+
+  /// The block-FP8 Linear `prefix` (this rank's rows of it) dequantized to bfloat16 at upload
+  /// (gpu/resident.py's _bf16_dequant): the buffer `prefix:bf16_dequant[0]`, ResidentGLM's name for it.
+  pub fn bf16_dequant(self : &mut Engine, prefix : &Vec<u8>) -> Result<Bf16, Vec<u8>> {
+    let w = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
+    let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
+    let split = split_of(prefix);
+    if split == 2 {
+      return err<Bf16>(lit("a bfloat16 dequant split by columns" as *const u8, 35));
+    }
+    let part = self.fp8_part(prefix, w, s, split)?;
+    let b = self.buf(weight_key(prefix, ":bf16_dequant[0]" as *const u8, 16), part.rows * part.cols * 2i64)?;
+    let row0 = if split == 0 { 0i64 } else { self.part_start(self.info(w).d0, split) };
+    self.dequants.push(Dequant { buf : b, codes : w, scales : s, row0 : row0, rows : part.rows, cols : part.cols });
+    return Result<Bf16, Vec<u8>>::Ok(Bf16 { buf : b, rows : part.rows, cols : part.cols });
   }
 
   // A block-FP8 Linear `prefix`: its codes (`prefix.weight`) and scales (`.weight_scale_inv`) as stored,
@@ -1501,6 +1532,32 @@ impl Engine {
       push_dec(&mut out, a.value);
       out.push(10u8);
     }
+    // `D buf codes-shard codes-byte scales-shard scales-byte cols scale-cols row0 rows`: a bfloat16 dequant, from
+    // the codes and the scale grid that start at those bytes of their shards.
+    for i in 0..self.dequants.len() {
+      let d = self.dequants[i];
+      let ct = &self.table.tensors[d.codes];
+      let st = &self.table.tensors[d.scales];
+      push_lit(&mut out, "D " as *const u8, 2);
+      push_text(&mut out, &self.bufs.names[d.buf]);
+      out.push(32u8);
+      push_text(&mut out, &self.table.shards[ct.shard].name);
+      out.push(32u8);
+      push_dec(&mut out, self.table.shards[ct.shard].data_start + ct.start);
+      out.push(32u8);
+      push_text(&mut out, &self.table.shards[st.shard].name);
+      out.push(32u8);
+      push_dec(&mut out, self.table.shards[st.shard].data_start + st.start);
+      out.push(32u8);
+      push_dec(&mut out, d.cols);
+      out.push(32u8);
+      push_dec(&mut out, self.info(d.scales).d1);
+      out.push(32u8);
+      push_dec(&mut out, d.row0);
+      out.push(32u8);
+      push_dec(&mut out, d.rows);
+      out.push(10u8);
+    }
     return out;
   }
 
@@ -1574,6 +1631,18 @@ impl Engine {
       self.bufs.upload_at(a.uv, 0i64, &uv)?;
       total = total + (uk.len() + uv.len()) as i64;
     }
+    for i in 0..self.dequants.len() {
+      let d = self.dequants[i];
+      let ct = &self.table.tensors[d.codes];
+      let st = &self.table.tensors[d.scales];
+      let codes_from = self.table.shards[ct.shard].data_start + ct.start;
+      let scales_from = self.table.shards[st.shard].data_start + st.start;
+      let scale_cols = self.info(d.scales).d1;
+      let mut bits = zeros(d.rows * d.cols * 2i64);
+      dequant_bits(&maps[ct.shard], codes_from, &maps[st.shard], scales_from, scale_cols, d, &mut bits);
+      self.bufs.upload_at(d.buf, 0i64, &bits)?;
+      total = total + bits.len() as i64;
+    }
     return Result<i64, Vec<u8>>::Ok(total);
   }
 }
@@ -1638,6 +1707,34 @@ fn absorb_bits(codes : &Mapping, codes_from : i64, scales : &Mapping, scales_fro
         uv[at as i32] = lo;
         uv[(at + 1i64) as i32] = hi;
       }
+    }
+  }
+}
+
+// A dequant's bytes (gpu/resident.py's _bf16_dequant): each code of rows row0 .. times its 128x128 block's scale in
+// float32 (glm_vx/checkpoint.py's dequantize_block_fp8), rounded to bfloat16, row-major.
+fn dequant_bits(codes : &Mapping, codes_from : i64, scales : &Mapping, scales_from : i64, scale_cols : i64, d : Dequant,
+                out : &mut Vec<u8>) -> void {
+  let blocks = ceil_div(d.cols, 128i64);
+  let mut scale_row = Vec<f32>::with_capacity(blocks as i32);
+  for j in 0..d.rows {
+    let row = d.row0 + j;
+    if j == 0i64 || row % 128i64 == 0i64 {
+      scale_row = Vec<f32>::with_capacity(blocks as i32);
+      for c in 0..blocks {
+        let at = scales_from + ((row / 128i64) * scale_cols + c) * 4i64;
+        let mut w = 0u32;
+        for k in 0..4 {
+          w = w | ((scales.byte(at + k as i64) as u32) << ((8 * k) as u32));
+        }
+        scale_row.push(f32::from_bits(w));
+      }
+    }
+    for c in 0..d.cols {
+      let bits = bf16_bits_of(e4m3_value(codes.byte(codes_from + row * d.cols + c)) * scale_row[(c / 128i64) as i32]);
+      let at = (j * d.cols + c) * 2i64;
+      out[at as i32] = (bits & 255u16) as u8;
+      out[(at + 1i64) as i32] = (bits >> 8u16) as u8;
     }
   }
 }
@@ -1757,7 +1854,8 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
   let width = if moe_inter > dense_inter { moe_inter } else { dense_inter };
   let mut e = Engine {
     live : live, gpu : gpu, stream : stream, table : table, bufs : Bufs::new(live), lk : lk, k : k,
-    pieces : Vec<Piece>::new(), fills : Vec<Fill>::new(), absorbs : Vec<Absorb>::new(), layers : Vec<Layer>::new(),
+    pieces : Vec<Piece>::new(), fills : Vec<Fill>::new(), absorbs : Vec<Absorb>::new(), dequants : Vec<Dequant>::new(),
+    layers : Vec<Layer>::new(),
     hidden : hidden, heads : heads, q_rank : q_rank, rank : rank, rot : rot, nope : nope, value : value,
     index_heads : index_heads, index_dim : index_dim, index_topk : index_topk, experts : experts, top_k : top_k,
     moe_inter : moe_inter, dense_inter : dense_inter, vocab : vocab, cap : cap, splits_max : 64i64,

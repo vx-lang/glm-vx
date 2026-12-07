@@ -344,7 +344,7 @@ def static(args):
     chunk_names = {a['name'] for a in trace['allocations'] if a['id'] in chunk_uploaded}
     used_names = {a['name'] for a in trace['allocations'] if a['id'] in used}
     plan = (dry / 'plan-vx.txt').read_text().splitlines()
-    buffers, fills, pieces, absorbs = {}, {}, [], []
+    buffers, fills, pieces, absorbs, dequants = {}, {}, [], [], []
     for line in plan:
         kind, rest = line.split(' ', 1)
         if kind == 'B':
@@ -362,6 +362,9 @@ def static(args):
             uk, uv, cshard, cstart, sshard, sstart, cols, scols, row0, heads, nope, value = rest.split(' ')
             absorbs.append((uk, uv, cshard, int(cstart), sshard, int(sstart), int(cols), int(scols), int(row0),
                             int(heads), int(nope), int(value)))
+        elif kind == 'D':  # a block-FP8 Linear's rows dequantized to bfloat16 at upload (prefill_wk='bf16')
+            name, cshard, cstart, sshard, sstart, cols, scols, row0, nrows = rest.split(' ')
+            dequants.append((name, cshard, int(cstart), sshard, int(sstart), int(cols), int(scols), int(row0), int(nrows)))
     for name in sorted(used_names - set(buffers)):
         failures.append(f'buffer {name}: Python uses it, the engine has none')
     # The engine uploads every weight up front, as the server's preload does; ResidentGLM on the recorder uploads
@@ -444,6 +447,22 @@ def static(args):
             if expect.get(name, {}).get((0, len(data))) != hashlib.sha256(data).hexdigest():
                 failures.append(f'weight {name}: not Python\'s bf16 absorb')
             checked += 1
+    # The dequants: gpu/resident.py's _bf16_dequant of rows row0 .. of a block-FP8 Linear, recomputed from the shards.
+    for name, cshard, cstart, sshard, sstart, cols, scols, row0, nrows in dequants:
+        covered[name] = covered.get(name, 0) + nrows * cols * 2
+        if name in idle_weights:
+            continue
+        srows = (row0 + nrows + 127) // 128
+        with open(Path(args.checkpoint) / cshard, 'rb') as f:
+            f.seek(cstart + row0 * cols)
+            codes = np.frombuffer(f.read(nrows * cols), np.uint8).reshape(nrows, cols)
+        with open(Path(args.checkpoint) / sshard, 'rb') as f:
+            f.seek(sstart)
+            scales = np.frombuffer(f.read(srows * scols * 4), np.float32).reshape(srows, scols)
+        data = _bf16_bits(dequantize_block_fp8(codes, scales, row_offset=row0)).tobytes()
+        if expect.get(name, {}).get((0, len(data))) != hashlib.sha256(data).hexdigest():
+            failures.append(f'weight {name}: not Python\'s bf16 dequant')
+        checked += 1
     for name in buffers:
         if name.startswith('w:') and covered.get(name) != buffers[name]:
             failures.append(f'weight {name}: the pieces cover {covered.get(name)} of {buffers[name]} bytes')

@@ -195,9 +195,16 @@ fn lt_layer(e : &mut Engine, l : i64) -> Result<LtLayer, Vec<u8>> {
     uv = a.uv;
   }
   let mut wk = no_lt();
+  let mut wk16 = -1;
   let mut wq_b = no_lt();
+  let wk_bf16 = e.pf[0].wk_bf16;
+  if la.full && wk_bf16 {
+    wk16 = e.bf16_dequant(&layer_name(l, ".self_attn.indexer.wk" as *const u8, 21))?.buf;
+  }
   if la.full {
-    wk = lt_weight(e, &layer_name(l, ".self_attn.indexer.wk" as *const u8, 21), la.wk.codes)?;
+    if !wk_bf16 {
+      wk = lt_weight(e, &layer_name(l, ".self_attn.indexer.wk" as *const u8, 21), la.wk.codes)?;
+    }
     wq_b = lt_weight(e, &layer_name(l, ".self_attn.indexer.wq_b" as *const u8, 23), la.wq_b.codes)?;
   }
   let mut gate = no_lt();
@@ -209,7 +216,7 @@ fn lt_layer(e : &mut Engine, l : i64) -> Result<LtLayer, Vec<u8>> {
     down = lt_weight(e, &layer_name(l, ".mlp.down_proj" as *const u8, 14), la.down.codes)?;
   }
   return Result<LtLayer, Vec<u8>>::Ok(LtLayer { q_a : q_a, q_b : q_b, kv_a : kv_a, wk : wk, wq_b : wq_b, kv_b : kv_b,
-                                                uk : uk, uv : uv, o : o, gate : gate, up : up, down : down });
+                                                uk : uk, uv : uv, wk16 : wk16, o : o, gate : gate, up : up, down : down });
 }
 
 fn spawn_k(e : &mut Engine, dir : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>> {
@@ -223,8 +230,9 @@ fn hand(e : &mut Engine, build : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>
 /// Prefill in chunks of up to `rows` tokens (prefill_rows): its kernels, and the weights it adds to
 /// the engine's upload plan. Call before `upload`. `mla_tc`: prefill_attention='mla_tc' instead of
 /// 'mha_tc', taken only where gpu/resident.py takes it (rank 512, rope 64, at most 16 heads a rank;
-/// the cache is always bf16 here), else 'mha_tc' as Python falls back.
-pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64, mla_tc : bool) -> Result<i32, Vec<u8>> {
+/// the cache is always bf16 here), else 'mha_tc' as Python falls back. `wk_bf16`: prefill_wk='bf16',
+/// the indexer's wk as a bfloat16 matmul on its bfloat16 dequant.
+pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64, mla_tc : bool, wk_bf16 : bool) -> Result<i32, Vec<u8>> {
   if rows < 1i64 || e.pf.len() > 0 {
     return err<i32>(lit("prefill rows must be positive, and prefill enabled once" as *const u8, 55));
   }
@@ -249,6 +257,8 @@ pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64, mla_tc : boo
     mha_sparse : spawn_k(e, &spawn_dir, lit("mha_prefill_sparse" as *const u8, 18))?,
     mla_tc : use_mla,
     mla_sparse_tc : if use_mla { spawn_k(e, &spawn_dir, lit("mla_prefill_sparse_tc" as *const u8, 21))? } else { -1 },
+    wk_bf16 : wk_bf16,
+    embed_rows : -1,
     iq_rows : spawn_k(e, &spawn_dir, lit("iq_rows_prefill" as *const u8, 15))?,
     q_bf16 : spawn_k(e, &spawn_dir, lit("index_mma/index_q_bf16_at" as *const u8, 25))?,
     chunk_scores : spawn_k(e, &spawn_dir, lit("index_mma/index_scores_chunk_at" as *const u8, 31))?,
@@ -744,7 +754,11 @@ fn attention(e : &mut Engine, l : i32, norm : i32, inputs : i32, start : i64, co
   let long = start + count > e.index_topk;
   if la.full {
     let ik = rows_of(e, lit("ik" as *const u8, 2), index_dim, F32)?;
-    lt_linear(e, lw.wk, norm, ik, count)?;
+    if lw.wk16 >= 0 {
+      lt_bf16(e, Bf16 { buf : lw.wk16, rows : la.wk.rows, cols : la.wk.cols }, norm, hidden, ik, count)?;
+    } else {
+      lt_linear(e, lw.wk, norm, ik, count)?;
+    }
     let mut a2 = Args::new();
     a2.t2(la.index_keys, 0i64, ceil_div(e.cap, 32i64) * 32i64, e.index_dim);
     a2.t2(ik, 0i64, br, e.index_dim);
@@ -1123,6 +1137,59 @@ fn feed_forward(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32
   return Result<i32, Vec<u8>>::Ok(out);
 }
 
+/// prefill_embed='device' (glm_decode/glm-vx-serve --prefill-embed device): a chunk's embedding rows are gathered on
+/// the device (embed_rows) from the decode step's bfloat16 table, with the same bits as the host's rows. After
+/// enable_prefill.
+pub fn enable_device_embed(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
+  if e.pf.len() == 0 {
+    return err<i32>(lit("--prefill-embed device needs prefill" as *const u8, 36));
+  }
+  let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn" as *const u8, 5)).unwrap_or(String::new())) {
+    Result<Folder, FileError>::Ok(f) => { f }
+    Result<Folder, FileError>::Err(_e) => { return err<i32>(lit("no spawn folder in the build folder" as *const u8, 35)); }
+  };
+  let k = spawn_k(e, &spawn_dir, lit("embed_rows" as *const u8, 10))?;
+  e.pf[0].embed_rows = k;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
+/// The embedding rows of `tokens` into the first rows of `x` ([buffer rows, hidden] float32): made on the host and
+/// uploaded (embeddings), or with prefill_embed='device' the tokens uploaded and embed_rows run.
+pub fn embed_into(e : &mut Engine, model : &Folder, x : i32, tokens : &Vec<i64>) -> Result<i32, Vec<u8>> {
+  let on_host = e.pf[0].embed_rows < 0;
+  if on_host {
+    let rows = embeddings(e, model, tokens)?;
+    upload(e, x, 0i64, rows)?;
+    return Result<i32, Vec<u8>>::Ok(0);
+  }
+  let vocab = e.embed.rows;
+  let count = tokens.len() as i64;
+  if e.embed.cols != e.hidden || count > e.pf[0].buffer_rows {
+    return err<i32>(lit("the embedding table is not [vocab, hidden], or too many rows" as *const u8, 59));
+  }
+  let mut ids = Vec<u8>::with_capacity((count * 4i64) as i32);
+  for i in 0..tokens.len() {
+    if tokens[i] < 0i64 || tokens[i] >= vocab {
+      return err<i32>(lit("a token past the vocabulary" as *const u8, 27));
+    }
+    le32(&mut ids, tokens[i] as u32);
+  }
+  let br = e.pf[0].buffer_rows;
+  let hidden = e.hidden;
+  let table = e.embed.buf;
+  let b = named(e, lit("_prefill_tokens" as *const u8, 15), br * 4i64)?;
+  upload(e, b, 0i64, ids)?;
+  let mut a = Args::new();
+  a.t2(x, 0i64, br, hidden);
+  a.t1(table, 0i64, vocab * hidden);
+  a.t1(b, 0i64, count);
+  a.i(count as i32);
+  a.i(hidden as i32);
+  a.i(vocab as i32);
+  let k = e.pf[0].embed_rows;
+  return e.spawn_args(k, &a);
+}
+
 /// prefill_chunk: append `tokens` (1 to the capacity) at the current position in one pass, leaving the
 /// caches that a decode step of each would, and the last row in the decode step's inputs.
 fn prefill_chunk(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result<i32, Vec<u8>> {
@@ -1134,8 +1201,7 @@ fn prefill_chunk(e : &mut Engine, model : &Folder, tokens : &Vec<i64>) -> Result
   e.device_position = -1i64;
   let hidden = e.hidden;
   let x = rows_of(e, lit("x" as *const u8, 1), hidden, F32)?;
-  let rows = embeddings(e, model, tokens)?;
-  upload(e, x, 0i64, rows)?;
+  embed_into(e, model, x, tokens)?;
   let inputs_bytes = e.pf[0].capacity * e.pf[0].block * 4i64;
   let inputs = named(e, lit("_prefill_inputs" as *const u8, 15), inputs_bytes)?;
   let steps = step_rows(e, start, count);

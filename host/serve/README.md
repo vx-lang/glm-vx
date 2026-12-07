@@ -18,7 +18,7 @@ The model runs under the README's serving options, the ones glm_decode implement
 sums, device decode one step ahead, prefill in chunks of `--prefill-rows` with cuBLASLt, NCCL sums and grouped experts.
 The flags are server.py's for that backend: `--host`, `--port`, `--tp`, `--max-context`, `--token-budget`,
 `--max-waiting` (default 32), `--max-pending-events`, `--prefill-chunk`, `--prefill-attention mha_tc|mla_tc` (default
-`mha_tc`; host/decode/README.md), and `--tokenizer` for the front end. Its
+`mha_tc`), `--prefill-wk fp8|bf16` (default `fp8`; both in host/decode/README.md), and `--tokenizer` for the front end. Its
 standard output gets server.py's two JSON lines (`preloaded_weight_bytes`, `listening`); standard error the front end's
 restarts.
 

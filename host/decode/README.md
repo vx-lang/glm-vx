@@ -132,6 +132,13 @@ There is no `kv_b_proj` over every cached key. It adds `kv_b_proj`'s two absorbs
 `_bf16_absorb` makes them. The plan lists them as `A` lines, and `check_decode.py --static` recomputes their bytes
 from the shards.
 
+`--prefill-wk bf16` (gpu/resident.py's `prefill_wk='bf16'`, #90) runs the indexer's `wk` over the rows as SGLang
+does: the rows rounded to bfloat16 (`bf16_rows`) times `wk` dequantized to bfloat16, on cuBLASLt's bfloat16 matmul
+with float32 sums, as `weights_proj` runs. The default, `fp8`, quantizes the rows to e4m3 for the block-FP8 matmul,
+below SGLang's precision for this Linear. It adds `wk` dequantized at upload (`:bf16_dequant[0]`, each code times its
+block's scale in float32, rounded to bfloat16) in place of its `:fp8:cublaslt-scales`. The plan lists it as a `D`
+line, and `check_decode.py --static` recomputes its bytes from the shards. Decode's `wk` is unchanged.
+
 Its scratch buffers are made on first use, under ResidentGLM's names.
 
 **No GPU:**

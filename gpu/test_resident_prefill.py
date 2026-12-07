@@ -256,6 +256,41 @@ def test_cublaslt_router_is_the_bf16_rows_times_the_gate():
         np.testing.assert_array_equal(np.sort(got_ids[i]), routes[i])
 
 
+def test_prefill_wk_bf16_is_the_bf16_rows_times_the_dequantized_wk():
+    # prefill_wk='bf16' (#90): the indexer's block-FP8 wk over the rows as SGLang runs it, the rows rounded to bfloat16
+    # times wk dequantized and rounded to bfloat16 once (cuBLASLt's bfloat16 matmul, the test context's float64
+    # stand-in), not the e4m3 rows of 'fp8'. The whole prompt stays near the token-at-a-time logits.
+    model, _ = fp8_model(29, hidden_size=128, moe_intermediate_size=128)
+    layer = next(i for i in range(model.n_layers) if model.indexer_type(i) == 'full')
+    prefix = f'model.layers.{layer}.self_attn.indexer.wk'
+    resident = ResidentGLM(model, ctx=Context(), max_tokens=32, prefill_gemm='cublaslt', prefill_wk='bf16')
+    try:
+        count, hidden = 6, resident.hidden
+        x = np.random.default_rng(5).normal(size=(count, hidden)).astype(np.float32)
+        rows = resident._prefill_rows('norm', hidden)
+        rows.view((count * hidden,)).upload(x.tobytes())
+        width = resident._bf16_dequant(prefix)[1][0]
+        out = resident._prefill_rows('ik', width)
+        resident._prefill_linear(prefix, rows, out, count)
+        got = np.frombuffer(out.download(), np.float32).reshape(-1, width)[:count]
+        assert resident.launches == {'bf16_rows': 1, 'cublaslt_bf16_rows': 1}
+        assert prefix + ':fp8:cublaslt-scales' not in resident._weights
+    finally:
+        resident.close()
+    w = bf16_values(np.asarray(model._weight(prefix + '.weight'), np.float32))
+    want = bf16_values(x).astype(np.float64) @ w.astype(np.float64).T
+    np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6 * np.abs(want).max())
+    (last, after, _, _), (chunk_last, chunk_after, _, launches) = run(
+        model, [PROMPT], prefill_gemm='cublaslt', prefill_wk='bf16', device_experts=True)
+    scale = float(np.abs(last).max())
+    np.testing.assert_allclose(chunk_last, last, rtol=0.1, atol=0.05 * scale)
+    np.testing.assert_allclose(chunk_after, after, rtol=0.1, atol=0.05 * scale)
+    full = sum(model.indexer_type(i) == 'full' for i in range(model.n_layers))
+    assert launches.get('cublaslt_bf16_rows', 0) >= full
+    with pytest.raises(ValueError, match="prefill_wk must be"):
+        ResidentGLM(model, ctx=Context(), max_tokens=32, prefill_wk='e4m3')
+
+
 def test_grouped_experts_in_the_chunk_stay_near_the_token_at_a_time_logits():
     # prefill_chunk with prefill_moe='grouped' end to end (the shared expert added after, not folded): e4m3 activations
     # in every routed expert move this tiny model's logits by up to ~9% of the largest (the layer itself is pinned
