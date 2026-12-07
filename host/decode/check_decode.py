@@ -68,12 +68,19 @@ def canonical_python(trace, spawn_dir, uploads=None):
             if e['type'] == 'fp8_block' and e['layout'] != {'out_dtype': 'float32', 'orientation': 'weights_a'}:
                 lines.append(f"M unexpected layout {e['layout']}")
                 continue
-            if e['type'] == 'bf16' and e['layout']:
-                lines.append(f"M unexpected layout {e['layout']}")
-                continue
+            strided = ''
+            if e['type'] == 'bf16' and e['layout']:  # Bf16Matmul's batch and strides, as glm_decode logs them
+                lay = dict(batch=1, x_ld=e['k'], w_ld=e['k'], out_ld=e['n'], x_stride=0, w_stride=0, out_stride=0)
+                if set(e['layout']) - set(lay):
+                    lines.append(f"M unexpected layout {e['layout']}")
+                    continue
+                lay.update(e['layout'])
+                strided = (f" b{lay['batch']} ld {lay['x_ld']},{lay['w_ld']},{lay['out_ld']}"
+                           f" st {lay['x_stride']},{lay['w_stride']},{lay['out_stride']}")
             words = [f"ws={_place(names, e['workspace'])}"]
             words += [f"{op}={_place(names, e['operands'][op])}" for op in _MATMUL_OPERANDS[e['type']]]
-            lines.append(f"M {'fp8' if e['type'] == 'fp8_block' else 'bf16'} m{e['m']} n{e['n']} k{e['k']} : " + ' '.join(words))
+            lines.append(f"M {'fp8' if e['type'] == 'fp8_block' else 'bf16'} m{e['m']} n{e['n']} k{e['k']}{strided} : "
+                         + ' '.join(words))
         elif kind == 'tensor_map':
             if (e['data_type'], e['swizzle'], e['l2_promotion']) != (0, '128B', '256B'):
                 lines.append(f"T unexpected map {e}")
@@ -337,7 +344,7 @@ def static(args):
     chunk_names = {a['name'] for a in trace['allocations'] if a['id'] in chunk_uploaded}
     used_names = {a['name'] for a in trace['allocations'] if a['id'] in used}
     plan = (dry / 'plan-vx.txt').read_text().splitlines()
-    buffers, fills, pieces = {}, {}, []
+    buffers, fills, pieces, absorbs = {}, {}, [], []
     for line in plan:
         kind, rest = line.split(' ', 1)
         if kind == 'B':
@@ -351,6 +358,10 @@ def static(args):
         elif kind == 'W':  # `rows` runs of nbytes, `stride` apart in the shard, back to back in the buffer
             name, at, shard, start, nbytes, widen, rows, stride = rest.rsplit(' ', 7)
             pieces.append((name, int(at), shard, int(start), int(nbytes), widen == '1', int(rows), int(stride)))
+        elif kind == 'A':  # kv_b_proj's two bf16 absorbs, made from its codes and scale grid at upload
+            uk, uv, cshard, cstart, sshard, sstart, cols, scols, row0, heads, nope, value = rest.split(' ')
+            absorbs.append((uk, uv, cshard, int(cstart), sshard, int(sstart), int(cols), int(scols), int(row0),
+                            int(heads), int(nope), int(value)))
     for name in sorted(used_names - set(buffers)):
         failures.append(f'buffer {name}: Python uses it, the engine has none')
     # The engine uploads every weight up front, as the server's preload does; ResidentGLM on the recorder uploads
@@ -409,6 +420,30 @@ def static(args):
     covered = {}
     for name, at, _s, _f, nbytes, widen, rows, _stride in pieces:
         covered[name] = covered.get(name, 0) + nbytes * rows * (2 if widen else 1)
+    # The absorbs: gpu/resident.py's _bf16_absorb of rows row0 .. of kv_b_proj, recomputed here from the shards.
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from glm_vx.checkpoint import dequantize_block_fp8
+    from gpu.resident import _bf16_bits
+    for uk, uv, cshard, cstart, sshard, sstart, cols, scols, row0, heads, nope, value in absorbs:
+        covered[uk] = covered.get(uk, 0) + heads * cols * nope * 2
+        covered[uv] = covered.get(uv, 0) + heads * value * cols * 2
+        if uk in idle_weights and uv in idle_weights:
+            continue
+        rows = heads * (nope + value)
+        srows = (row0 + rows + 127) // 128
+        with open(Path(args.checkpoint) / cshard, 'rb') as f:
+            f.seek(cstart + row0 * cols)
+            codes = np.frombuffer(f.read(rows * cols), np.uint8).reshape(rows, cols)
+        with open(Path(args.checkpoint) / sshard, 'rb') as f:
+            f.seek(sstart)
+            scales = np.frombuffer(f.read(srows * scols * 4), np.float32).reshape(srows, scols)
+        kv = dequantize_block_fp8(codes, scales, row_offset=row0).reshape(heads, nope + value, cols)
+        for name, part in ((uk, kv[:, :nope, :].transpose(0, 2, 1)), (uv, kv[:, nope:, :])):
+            data = _bf16_bits(np.ascontiguousarray(part)).tobytes()
+            if expect.get(name, {}).get((0, len(data))) != hashlib.sha256(data).hexdigest():
+                failures.append(f'weight {name}: not Python\'s bf16 absorb')
+            checked += 1
     for name in buffers:
         if name.startswith('w:') and covered.get(name) != buffers[name]:
             failures.append(f'weight {name}: the pieces cover {covered.get(name)} of {buffers[name]} bytes')

@@ -186,6 +186,14 @@ fn lt_layer(e : &mut Engine, l : i64) -> Result<LtLayer, Vec<u8>> {
   let kv_b_plain = e.fp8(&kv_b_prefix, weight_key(&kv_b_prefix, ":fp8:codes" as *const u8, 10),
                          weight_key(&kv_b_prefix, ":fp8:scales" as *const u8, 11))?;
   let kv_b = lt_weight(e, &kv_b_prefix, kv_b_plain.codes)?;
+  let mut uk = -1;
+  let mut uv = -1;
+  let mla_tc = e.pf[0].mla_tc;
+  if mla_tc {
+    let a = e.absorb(&kv_b_prefix)?;
+    uk = a.uk;
+    uv = a.uv;
+  }
   let mut wk = no_lt();
   let mut wq_b = no_lt();
   if la.full {
@@ -200,8 +208,8 @@ fn lt_layer(e : &mut Engine, l : i64) -> Result<LtLayer, Vec<u8>> {
     up = lt_weight(e, &layer_name(l, ".mlp.up_proj" as *const u8, 12), la.up.codes)?;
     down = lt_weight(e, &layer_name(l, ".mlp.down_proj" as *const u8, 14), la.down.codes)?;
   }
-  return Result<LtLayer, Vec<u8>>::Ok(LtLayer { q_a : q_a, q_b : q_b, kv_a : kv_a, wk : wk, wq_b : wq_b, kv_b : kv_b, o : o,
-                                                gate : gate, up : up, down : down });
+  return Result<LtLayer, Vec<u8>>::Ok(LtLayer { q_a : q_a, q_b : q_b, kv_a : kv_a, wk : wk, wq_b : wq_b, kv_b : kv_b,
+                                                uk : uk, uv : uv, o : o, gate : gate, up : up, down : down });
 }
 
 fn spawn_k(e : &mut Engine, dir : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>> {
@@ -213,11 +221,14 @@ fn hand(e : &mut Engine, build : &Folder, name : Vec<u8>) -> Result<i32, Vec<u8>
 }
 
 /// Prefill in chunks of up to `rows` tokens (prefill_rows): its kernels, and the weights it adds to
-/// the engine's upload plan. Call before `upload`.
-pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64) -> Result<i32, Vec<u8>> {
+/// the engine's upload plan. Call before `upload`. `mla_tc`: prefill_attention='mla_tc' instead of
+/// 'mha_tc', taken only where gpu/resident.py takes it (rank 512, rope 64, at most 16 heads a rank;
+/// the cache is always bf16 here), else 'mha_tc' as Python falls back.
+pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64, mla_tc : bool) -> Result<i32, Vec<u8>> {
   if rows < 1i64 || e.pf.len() > 0 {
     return err<i32>(lit("prefill rows must be positive, and prefill enabled once" as *const u8, 55));
   }
+  let use_mla = mla_tc && e.rank == 512i64 && e.rot == 64i64 && e.heads <= 16i64;
   let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn" as *const u8, 5)).unwrap_or(String::new())) {
     Result<Folder, FileError>::Ok(f) => { f }
     Result<Folder, FileError>::Err(_e) => { return err<i32>(lit("no spawn folder in the build folder" as *const u8, 35)); }
@@ -236,6 +247,8 @@ pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64) -> Result<i3
     rows_bf16_f32 : spawn_k(e, &spawn_dir, lit("rows_bf16_f32" as *const u8, 13))?,
     mha_tc : spawn_k(e, &spawn_dir, lit("mha_prefill_tc" as *const u8, 14))?,
     mha_sparse : spawn_k(e, &spawn_dir, lit("mha_prefill_sparse" as *const u8, 18))?,
+    mla_tc : use_mla,
+    mla_sparse_tc : if use_mla { spawn_k(e, &spawn_dir, lit("mla_prefill_sparse_tc" as *const u8, 21))? } else { -1 },
     iq_rows : spawn_k(e, &spawn_dir, lit("iq_rows_prefill" as *const u8, 15))?,
     q_bf16 : spawn_k(e, &spawn_dir, lit("index_mma/index_q_bf16_at" as *const u8, 25))?,
     chunk_scores : spawn_k(e, &spawn_dir, lit("index_mma/index_scores_chunk_at" as *const u8, 31))?,
@@ -252,7 +265,7 @@ pub fn enable_prefill(e : &mut Engine, build : &Folder, rows : i64) -> Result<i3
     grouped_gemm : spawn_k(e, &spawn_dir, lit("fp8_gemm/fp8_gemm_grouped_m64" as *const u8, 29))?,
     layers : Vec<LtLayer>::new(),
     lt_kind : Vec<i32>::new(), lt_m : Vec<i64>::new(), lt_n : Vec<i64>::new(), lt_k : Vec<i64>::new(),
-    lts : Vec<LtMatmul>::new(), selected_layer : -1i64, uploads : Vec<u8>::new(),
+    lt_strides : Vec<LtStrides>::new(), lts : Vec<LtMatmul>::new(), selected_layer : -1i64, uploads : Vec<u8>::new(),
   };
   e.pf.push(p);
   let n = e.layers.len();
@@ -292,8 +305,20 @@ fn elementwise(e : &mut Engine, k : i32, out : i32, a : i32, b : i32, n : i64) -
 // The cuBLASLt matmul of `kind` (0 block FP8, 1 bfloat16) for m (padded) x n x k: made once (live),
 // on the shared 32 MiB workspace, which is made with the first matmul.
 fn lt_matmul(e : &mut Engine, kind : i32, m : i64, n : i64, k : i64) -> Result<i32, Vec<u8>> {
+  return lt_matmul_with(e, kind, m, n, k, plain_strides(n as u64, k as u64));
+}
+
+fn same_strides(a : LtStrides, b : LtStrides) -> bool {
+  return a.batch == b.batch && a.x_ld == b.x_ld && a.w_ld == b.w_ld && a.out_ld == b.out_ld && a.x_stride == b.x_stride
+         && a.w_stride == b.w_stride && a.out_stride == b.out_stride;
+}
+
+// lt_matmul, and kind 2: the bfloat16 matmul with Bf16Matmul's batch and strides `s`
+// (ResidentGLM._bf16_matmul makes one for each shape and layout).
+fn lt_matmul_with(e : &mut Engine, kind : i32, m : i64, n : i64, k : i64, s : LtStrides) -> Result<i32, Vec<u8>> {
   for i in 0..e.pf[0].lt_kind.len() {
-    if e.pf[0].lt_kind[i] == kind && e.pf[0].lt_m[i] == m && e.pf[0].lt_n[i] == n && e.pf[0].lt_k[i] == k {
+    if e.pf[0].lt_kind[i] == kind && e.pf[0].lt_m[i] == m && e.pf[0].lt_n[i] == n && e.pf[0].lt_k[i] == k
+       && same_strides(e.pf[0].lt_strides[i], s) {
       return Result<i32, Vec<u8>>::Ok(i);
     }
   }
@@ -301,8 +326,10 @@ fn lt_matmul(e : &mut Engine, kind : i32, m : i64, n : i64, k : i64) -> Result<i
   if e.live {
     let made = if kind == 0 {
       cu<LtMatmul>(e.gpu[0].fp8_block_matmul(m as u64, n as u64, k as u64, &e.bufs.mems[ws]))?
-    } else {
+    } else if kind == 1 {
       cu<LtMatmul>(e.gpu[0].bf16_matmul_on(m as u64, n as u64, k as u64, &e.bufs.mems[ws]))?
+    } else {
+      cu<LtMatmul>(e.gpu[0].bf16_matmul_strided(m as u64, n as u64, k as u64, s, &e.bufs.mems[ws]))?
     };
     e.pf[0].lts.push(made);
   }
@@ -310,7 +337,48 @@ fn lt_matmul(e : &mut Engine, kind : i32, m : i64, n : i64, k : i64) -> Result<i
   e.pf[0].lt_m.push(m);
   e.pf[0].lt_n.push(n);
   e.pf[0].lt_k.push(k);
+  e.pf[0].lt_strides.push(s);
   return Result<i32, Vec<u8>>::Ok(e.pf[0].lt_kind.len() - 1);
+}
+
+// gpu/cublaslt.py's Bf16Matmul with a batch and strides, logged as check_decode.py writes Python's:
+// "M bf16 mM nN kK bB ld X,W,O st X,W,O : ws=.. out=.. x=.. w=..", every operand its whole buffer.
+fn lt_bf16_strided(e : &mut Engine, m : i64, n : i64, k : i64, s : LtStrides, out : i32, x : i32, w : i32) -> Result<i32, Vec<u8>> {
+  let i = lt_matmul_with(e, 2, m, n, k, s)?;
+  let ws = e.bufs.find(&lit("_prefill_workspace" as *const u8, 18));
+  let mut line = lit("M bf16 m" as *const u8, 8);
+  push_dec(&mut line, m);
+  push_lit(&mut line, " n" as *const u8, 2);
+  push_dec(&mut line, n);
+  push_lit(&mut line, " k" as *const u8, 2);
+  push_dec(&mut line, k);
+  push_lit(&mut line, " b" as *const u8, 2);
+  push_dec(&mut line, s.batch as i64);
+  push_lit(&mut line, " ld " as *const u8, 4);
+  push_dec(&mut line, s.x_ld as i64);
+  line.push(44u8);
+  push_dec(&mut line, s.w_ld as i64);
+  line.push(44u8);
+  push_dec(&mut line, s.out_ld as i64);
+  push_lit(&mut line, " st " as *const u8, 4);
+  push_dec(&mut line, s.x_stride as i64);
+  line.push(44u8);
+  push_dec(&mut line, s.w_stride as i64);
+  line.push(44u8);
+  push_dec(&mut line, s.out_stride as i64);
+  push_lit(&mut line, " : ws=" as *const u8, 6);
+  place(e, &mut line, ws, 0i64, e.bufs.bytes[ws]);
+  push_lit(&mut line, " out=" as *const u8, 5);
+  place(e, &mut line, out, 0i64, e.bufs.bytes[out]);
+  push_lit(&mut line, " x=" as *const u8, 3);
+  place(e, &mut line, x, 0i64, e.bufs.bytes[x]);
+  push_lit(&mut line, " w=" as *const u8, 3);
+  place(e, &mut line, w, 0i64, e.bufs.bytes[w]);
+  e.lk.note(&line);
+  if e.live {
+    cu<i32>(e.pf[0].lts[i].run_bf16(&e.bufs.mems[out], &e.bufs.mems[x], &e.bufs.mems[w], &e.bufs.mems[ws], &e.stream[0]))?;
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
 }
 
 /// _prefill_linear on cuBLASLt's block-FP8 matmul (_prefill_cublaslt): out[:count] = x[:count] W^T,
@@ -570,9 +638,73 @@ fn select(e : &mut Engine, l : i32, norm : i32, q_res : i32, inputs : i32, start
   return Result<i32, Vec<u8>>::Ok(0);
 }
 
+// bf16_rows: the first `count` rows of `x` ([rows, cols] float32) as bfloat16 bits into `out`.
+fn bf16_rows_of(e : &mut Engine, out : i32, x : i32, rows : i64, cols : i64, count : i64) -> Result<i32, Vec<u8>> {
+  let mut a = Args::new();
+  a.t2(out, 0i64, rows, cols);
+  a.t2(x, 0i64, rows, cols);
+  a.i(count as i32);
+  a.i(cols as i32);
+  let k = e.pf[0].bf16_rows;
+  return e.spawn_args(k, &a);
+}
+
+// _prefill_mla_sparse (prefill_attention='mla_tc' past index_topk): each query's attention over its
+// DSA selection in the absorbed form, as SGLang's flashmla_sparse. q_latent = W_UK^T q_nope a head
+// (one batched cuBLASLt bfloat16 matmul over the rows, the queries rounded to bfloat16 by bf16_rows),
+// mla_prefill_sparse_tc over each query's selected rows of the bf16 cache (16 heads a query, the
+// rank's padded), then out = W_UV latent a head (another batched matmul). No kv_b_proj over the
+// cached keys, whose cost grows with the position. `q` is q_rows_prefill's rows, `out` heads_out.
+fn mla_sparse(e : &mut Engine, l : i32, q : i32, out : i32, start : i64, count : i64) -> Result<i32, Vec<u8>> {
+  let la = e.layers[l];
+  let lw = lw_of(e, l);
+  let heads = e.heads;
+  let nope = e.nope;
+  let rank = e.rank;
+  let value = e.value;
+  let rot = e.rot;
+  let topk = e.index_topk;
+  let qk = nope + rot;
+  let br = e.pf[0].buffer_rows;
+  let padded = bucket(count);
+  let q_bits = rows_of(e, lit("q_bf16" as *const u8, 6), heads * qk, U16)?;
+  bf16_rows_of(e, q_bits, q, br, heads * qk, count)?;
+  let q_latent = rows_of(e, lit("q_latent" as *const u8, 8), heads * rank, F32)?;
+  let s1 = batched_strides(heads as u64, (heads * qk) as u64, nope as u64, (heads * rank) as u64, qk as u64,
+                           (rank * nope) as u64, rank as u64);
+  lt_bf16_strided(e, padded, rank, nope, s1, q_latent, q_bits, lw.uk)?;
+  let latent = rows_of(e, lit("mla_latent" as *const u8, 10), 16i64 * rank, F32)?;
+  let selected = rows_of(e, lit("selected_rows" as *const u8, 13), topk, I32)?;
+  let scale = (qk as f64).powf(-0.5f64) as f32;
+  let mut a = Args::new();
+  a.t2(latent, 0i64, br * 16i64, rank);
+  a.t3(q_latent, 0i64, br, heads, rank);
+  a.t3(q, 0i64, br, heads, qk);
+  a.t2(la.latents, 0i64, e.cap, rank);
+  a.t2(la.rope_keys, 0i64, e.cap, rot);
+  a.t2(selected, 0i64, br, topk);
+  a.i(start as i32);
+  a.i(count as i32);
+  a.i(heads as i32);
+  a.i(nope as i32);
+  a.i(rank as i32);
+  a.i(rot as i32);
+  a.i(topk as i32);
+  a.f(scale);
+  let k = e.pf[0].mla_sparse_tc;
+  e.spawn_args(k, &a)?;
+  let latent_bits = rows_of(e, lit("mla_latent_bf16" as *const u8, 15), 16i64 * rank, U16)?;
+  bf16_rows_of(e, latent_bits, latent, br * 16i64, rank, count * 16i64)?;
+  let s2 = batched_strides(heads as u64, (16i64 * rank) as u64, rank as u64, (heads * value) as u64, rank as u64,
+                           (value * rank) as u64, value as u64);
+  lt_bf16_strided(e, padded, value, rank, s2, out, latent_bits, lw.uv)?;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
 // _prefill_mha: the projections over the rows, the chunk's cache rows, the indexer's key rows (and its
 // selection past index_topk), the queries with RoPE, kv_b_proj over every cached latent, then
-// mha_prefill_tc (or mha_prefill_sparse) and o_proj. Returns attn_out.
+// mha_prefill_tc (or mha_prefill_sparse) and o_proj; with mla_tc past index_topk, mla_sparse in place
+// of the last three. Returns attn_out.
 fn attention(e : &mut Engine, l : i32, norm : i32, inputs : i32, start : i64, count : i64) -> Result<i32, Vec<u8>> {
   let la = e.layers[l];
   let lw = lw_of(e, l);
@@ -644,6 +776,14 @@ fn attention(e : &mut Engine, l : i32, norm : i32, inputs : i32, start : i64, co
   a3.i(e.rot as i32);
   let q_k = e.pf[0].q_rows;
   e.spawn_args(q_k, &a3)?;
+  let mla_tc = e.pf[0].mla_tc;
+  if long && mla_tc {
+    let heads_out = rows_of(e, lit("heads_out" as *const u8, 9), heads * value, F32)?;
+    mla_sparse(e, l, q, heads_out, start, count)?;
+    let attended = rows_of(e, lit("attn_out" as *const u8, 8), hidden, F32)?;
+    lt_linear(e, lw.o, heads_out, attended, count)?;
+    return Result<i32, Vec<u8>>::Ok(attended);
+  }
   let keys = start + count;
   let latent = key_rows_of(e, lit("latent_f32" as *const u8, 10), rank, F32)?;
   let rope = key_rows_of(e, lit("rope_f32" as *const u8, 8), rot, F32)?;

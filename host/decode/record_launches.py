@@ -431,6 +431,8 @@ def main():
                                     'but the last token, in chunks of --prefill-rows, as ResidentSequenceModel feeds '
                                     'them), then a device_step of the last token and one from the token it chose')
     p.add_argument('--prefill-rows', type=int, default=PREFILL_OPTIONS['prefill_rows'])
+    p.add_argument('--prefill-attention', choices=('mha_tc', 'mla_tc'), default=PREFILL_OPTIONS['prefill_attention'],
+                   help="prefill_attention: 'mla_tc' runs the attention past index_topk in the absorbed form")
     p.add_argument('--rank', type=int, default=0, help='with --ranks: this rank of a tensor-parallel job')
     p.add_argument('--ranks', type=int, default=1,
                    help="the job's ranks, as gpu/tp_serve.build_rank makes them (the README's one-shot sums)")
@@ -441,7 +443,7 @@ def main():
     model = load_model(args.checkpoint, args.layers)
     options = {**OPTIONS, **DECODE_OPTIONS}
     if args.prompt:
-        options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows)
+        options.update(PREFILL_OPTIONS, prefill_rows=args.prefill_rows, prefill_attention=args.prefill_attention)
         ctx = PrefillRecorder()
         record_libraries(ctx)
     else:
