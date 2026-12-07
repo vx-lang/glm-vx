@@ -1,0 +1,12 @@
+diff -ru a/infx-client/infx/bench_serving/backend_request_func.py b/infx-client/infx/bench_serving/backend_request_func.py
+--- a/infx-client/infx/bench_serving/backend_request_func.py	2026-12-02 02:32:58.136178318 +0000
++++ b/infx-client/infx/bench_serving/backend_request_func.py	2026-12-02 02:32:58.145891322 +0000
+@@ -249,6 +249,8 @@
+                 "include_usage": True,
+             },
+         }
++        if payload["logprobs"] is None:  # glm-vx: its front end refuses fields it does not take, logprobs among them
++            del payload["logprobs"]
+         if request_func_input.ignore_eos:
+             payload["ignore_eos"] = request_func_input.ignore_eos
+         if request_func_input.extra_body:
