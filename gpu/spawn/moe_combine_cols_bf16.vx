@@ -1,0 +1,28 @@
+// glm_vx_spawn_moe_combine_cols_bf16 (#82: batched decode): moe_combine_rows_bf16 with a block a (token, 256 columns)
+// in place of a block a token, for a batched pass's few tokens (16 tokens are 16 blocks there, 384 here at 6,144
+// columns). Each element is the same sum in the same order: out[t][d] = sum over j < kk of
+// weights[t][picks[t][j]] * y[slots[t][j]][d] (each bf16 term widened to f32 exactly) from +0.0, so the same bits.
+// `chunks` is ceil(cols / 256): the blocks of a token.
+// spawn-include: device.vx
+
+pub extern fn glm_vx_spawn_moe_combine_cols_bf16(out: &mut Tensor<f32, [?, ?], Memory::HBM>, y: &Tensor<bf16, [?, ?], Memory::HBM>,
+                                                 slots: &Tensor<i32, [?, ?], Memory::HBM>, picks: &Tensor<i32, [?, ?], Memory::HBM>,
+                                                 weights: &Tensor<f32, [?, ?], Memory::HBM>,
+                                                 tokens: i32, cols: i32, kk: i32, chunks: i32) -> void {
+  spawn on(Topology::Device) {
+    for b in 0..tokens * chunks across blocks {
+      for l in 0..256 across lanes(256) {
+        let t: i32 = b / chunks;
+        let d: i32 = (b % chunks) * 256 + l;
+        if d < cols && chunks * 256 >= cols {
+          let mut acc: f32 = 0.0;
+          for j in 0..kk {
+            acc = acc + weights[t][picks[t][j]] * (y[slots[t][j]][d] as f32);
+          }
+          out[b / chunks][(b % chunks) * 256 + l] = acc;
+        }
+      }
+    }
+  }
+  return;
+}

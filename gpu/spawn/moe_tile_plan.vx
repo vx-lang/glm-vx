@@ -1,0 +1,93 @@
+// glm_vx_spawn_moe_tile_plan (#82): the tile table of fp8_gemm/fp8_gemm_grouped_plan.vx, made by all the lanes
+// of a block: the same entries and `ranges` for the same offsets, the table in rows of four (a row a lane writes;
+// fp8_gemm/fp8_gemm_grouped_loop reads it). That kernel's lane 0 walks the experts one after another, about 20 us
+// on the H200 for 257 experts. Here each lane counts its expert's tiles; an inclusive scan over the experts
+// (Hillis-Steele, ten steps) gives each expert's last tile + 1; and each tile t finds its expert by a binary
+// search of the scan, the first expert whose scan is past t. Entry t is then (expert, first row + 64 j, end row),
+// j = t minus the expert's first tile, as there.
+//
+// tiles [tiles_max + 1, 4]: tiles[1 + t] = (expert, first row, the expert's end row, 0) for each t below
+// tiles[0][0] = min(tiles in all, tiles_max); `ranges` [tiles_max, 2] gets [first row, min(first row + 64, end
+// row)) for those t and the empty range [0, 0) for each t past them. experts <= 1024.
+// spawn-include: device.vx
+
+pub extern fn glm_vx_spawn_moe_tile_plan(tiles: &mut Tensor<i32, [?, 4], Memory::HBM>, ranges: &mut Tensor<i32, [?, ?], Memory::HBM>,
+                                          offsets: &Tensor<i32, [?], Memory::HBM>, experts: i32, tiles_max: i32) -> void {
+  spawn on(Topology::Device) {
+    for b in 0..1 across blocks {
+      let mut counts = unsafe { Tensor<i32, [1024], Memory::SMEM>::uninit() };
+      let mut sa = unsafe { Tensor<i32, [1024], Memory::SMEM>::uninit() };
+      let mut sb = unsafe { Tensor<i32, [1024], Memory::SMEM>::uninit() };
+      for e in 0..1024 across lanes(1024) {
+        let c: i32 = if e < experts { (offsets[e + 1] - offsets[e] + 63) / 64 } else { 0 };
+        counts[e] = c;
+        sa[e] = c;
+      }
+      // The scan, from sa to sb and back: after step d, each element is the sum of the 2d before it and itself.
+      for e in 0..1024 across lanes(1024) {
+        sb[e] = sa[e] + (if e >= 1 { sa[e - 1] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sa[e] = sb[e] + (if e >= 2 { sb[e - 2] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sb[e] = sa[e] + (if e >= 4 { sa[e - 4] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sa[e] = sb[e] + (if e >= 8 { sb[e - 8] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sb[e] = sa[e] + (if e >= 16 { sa[e - 16] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sa[e] = sb[e] + (if e >= 32 { sb[e - 32] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sb[e] = sa[e] + (if e >= 64 { sa[e - 64] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sa[e] = sb[e] + (if e >= 128 { sb[e - 128] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sb[e] = sa[e] + (if e >= 256 { sa[e - 256] } else { 0 });
+      }
+      for e in 0..1024 across lanes(1024) {
+        sa[e] = sb[e] + (if e >= 512 { sb[e - 512] } else { 0 });
+      }
+      for l in 0..1024 across lanes(1024) {
+        let total: i32 = if experts > 0 { sa[experts - 1] } else { 0 };
+        for q in 0..(tiles_max + 1023) / 1024 {
+          let t: i32 = 1024 * q + l;
+          if t < tiles_max {
+            if t < total {
+              let mut lo: i32 = 0;
+              let mut hi: i32 = experts - 1;
+              while lo < hi {
+                let mid: i32 = (lo + hi) / 2;
+                if sa[mid] > t {
+                  hi = mid;
+                } else {
+                  lo = mid + 1;
+                }
+              }
+              let start: i32 = offsets[lo] + 64 * (t - (sa[lo] - counts[lo]));
+              let end: i32 = offsets[lo + 1];
+              tiles[1 + t][0] = lo;
+              tiles[1 + t][1] = start;
+              tiles[1 + t][2] = end;
+              tiles[1 + t][3] = 0;
+              ranges[t][0] = start;
+              ranges[t][1] = if start + 64 < end { start + 64 } else { end };
+            } else {
+              ranges[t][0] = 0;
+              ranges[t][1] = 0;
+            }
+          }
+        }
+      }
+      let total: i32 = if experts > 0 { sa[experts - 1] } else { 0 };
+      tiles[0][0] = if total < tiles_max { total } else { tiles_max };
+    }
+  }
+  return;
+}

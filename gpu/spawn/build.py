@@ -197,7 +197,7 @@ def kernel_params(manifest_params):
         elif p['kind'] == 'tensor':
             # A `Distinct` or `DisjointRanges` tensor is its tensor at run time.
             element = re.match(r'&(?:mut )?(?:(?:Distinct|DisjointRanges)<)?Tensor<(\w+),', p['type'])
-            if not element or element[1] not in ELEMENT_BITS or p['rank'] not in (1, 2, 3) or p['words'] != 3 + 2 * p['rank']:
+            if not element or element[1] not in ELEMENT_BITS or p['rank'] not in (1, 2, 3, 4) or p['words'] != 3 + 2 * p['rank']:
                 raise ValueError(f'unsupported tensor parameter {p}')
             if p['mutable'] != p['type'].startswith('&mut '):
                 raise ValueError(f'manifest mutable flag disagrees with the type: {p}')
@@ -365,6 +365,14 @@ def main() -> int:
                     'assembly_validated': False, 'gpu_execution_validated': False}
         if raised:
             evidence['ptx_version'] = {'vxc': raised, 'raised_to': args.ptx_version, 'vxc_ptx_sha256': vxc_ptx_sha}
+        # Vx PR #3675 (VX_GPU_PDL=1): the kernel waits for the kernel before it, so gpu/spawn/launch.py may start it
+        # early (GLM_VX_PDL=1). Carried only with the wait in the PTX: an early start without it could read memory
+        # before the kernel before it wrote it.
+        if kernels[0].get('waits_for_earlier_kernels'):
+            if 'griddepcontrol.wait' not in ptx:
+                raise ValueError('the vxc manifest says the kernel waits for earlier kernels, but its PTX has no '
+                                 'griddepcontrol.wait')
+            evidence['waits_for_earlier_kernels'] = True
         if args.ptxas:
             with tempfile.TemporaryDirectory(prefix='vx-spawn-') as temp:
                 path = Path(temp, 'k.ptx'); path.write_text(ptx)

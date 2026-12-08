@@ -141,6 +141,51 @@ line, and `check_decode.py --static` recomputes its bytes from the shards. Decod
 
 Its scratch buffers are made on first use, under ResidentGLM's names.
 
+**Batched decode's spike (#82, M0): `--batch S,.. --prompts FILE`.** This measures a decode step against the number
+of sequences S before the real batched decode is written (docs/BATCHED-DECODE.md). It is not checked against Python
+and is not served.
+- **The caches** hold S slots of `--max-tokens` rows each (a multiple of 32). Slot s takes line s of FILE (cycled),
+  a prompt longer than `index_topk`, prefilled with prefill's path on its own rows (`Engine.slot`).
+- **A step** is prefill's layer loop over S rows, one a sequence, with prefill's numerics, which are SGLang's for a
+  batched step:
+  - e4m3 rows into the block-FP8 matmuls and bfloat16 rows into the bfloat16 ones;
+  - the norms over the rows;
+  - the experts grouped by expert.
+- **What depends on a sequence's position and cache** runs once a slot on that slot's rows:
+  - its cache rows (`kv_rows_prefill_bf16`, `index_key_rows`);
+  - its indexer selection (the key words, `index_scores_chunk_at`, `topk_select_rows`).
+- **`slot_ids`** makes the selections rows of the shared cache, so `mla_prefill_sparse_tc` takes every slot's query in
+  one launch.
+- **The tokens:** `lm_head` on bfloat16 rows and each row's `argmax_pair` end the step, and the host takes the largest
+  pair over the ranks.
+
+It needs `--prefill-rows` and `--prefill-attention mla_tc` (TP8 on GLM-5.3), and every prompt past `index_topk`.
+There are no graphs. For each S in turn, it writes `tokens-batch-S.txt` (step, slot, position, input, chosen) and
+`timing-batch-S.txt` (each step's ms, events on the stream from before the step's host work to after its tokens are
+back). A dry run writes the launches and the plan of two steps of each.
+
+**MTP over the batch (#16 with #82): `--batch S,.. --prompts FILE --mtp K --rounds R`.** The same spike with MTP
+speculative decoding for all S sequences together. It measures a round's cost against S and K. It is not checked
+against Python and is not served.
+- **The prompts:** each chunk is prefilled in its slot, then its MTP rows go in with `mtp_prefill_chunk`.
+- **A round:**
+  1. Drafts 1 to K - 1: the MTP layer over S rows, one a sequence.
+  2. The verify step: the model over K + 1 rows a sequence, its token and its drafts. Each slot's rows are consecutive
+     positions, so its cache rows and its selection run as a prefill chunk's.
+  3. Each slot accepts its drafts up to the first that is not the model's token.
+  4. The MTP rows again, K + 1 a sequence, as SGLang's draft extend. The row after the last accepted draft gives the
+     next round's first draft.
+
+  Every pass has the same shape whatever the slots accept.
+- **Numerics:** the verify step's are a prefill chunk's, which are SGLang's for its batched verify, not the decode
+  step's. So a sequence's tokens can differ from its tokens under `--batch` alone.
+- **The selection:** each MTP pass runs its own indexer. The config's `index_share_for_mtp_iteration` is not followed.
+- **Tokens:** the host chooses every token, one download a pass.
+
+It writes `tokens-batch-mtp-S.txt` (round, slot, position, input, accepted, the tokens) and `timing-batch-mtp-S.txt`
+(the drafts', the verify step's, the extend's and the round's ms). A dry run accepts `--accept A` drafts a round
+(default K).
+
 **No GPU:**
 - `record_launches.py --prompt P --prefill-rows R` records `ResidentGLM`'s prefill and the two steps after it. The
   GPU path's kernels, cuBLASLt calls and tensor maps record where it calls them, so it takes the GPU's branches.
@@ -208,6 +253,66 @@ vocabulary rows of the logits must be bit-identical.
 python host/decode/reference.py --checkpoint PROXY --layers 4 --prompt P.txt --prefill-rows 2048 --generate 32 --ranks 8 --out PY
 host/decode/ranks.sh 8 PROXY gpu/build VX --prompt P.txt --prefill-rows 2048 --generate 32
 python host/decode/check_decode.py --gpu --vx VX --py PY --ranks 8
+```
+
+## MTP speculative decoding (#16, off unless `--mtp`)
+
+`--mtp K` decodes greedily with the checkpoint's MTP layer drafting up to K tokens a step (glm_decode/mtp.vx, after
+docs/MTP.md). It needs `--prefill-rows`. It follows a greedy request of `glm-vx-serve --mtp K` (host/serve/README.md):
+ResidentSequenceModel with mtp_drafts, gpu/speculative's PromptRows and Speculator, over ResidentGLM(mtp=True,
+many_attention='rows', many_linear='rows', many_moe='grouped'), launch for launch:
+- **The prompt**: each prefill chunk, then its MTP rows:
+  - the chunk's final hidden rows (`prefill_hidden_rows`);
+  - the previous chunk's last row as an `mtp_step`, now that its next token is known;
+  - the chunk's other rows with prefill's kernels (`mtp_prefill_chunk`: enorm and hnorm over the rows,
+    `concat_rows`, eh_proj on cuBLASLt in bf16, then prefill's layer as the MTP layer).
+- **The last prompt token**: a decode step (the server's `forward(logits='greedy')`, the same kernels on the same
+  inputs as `device_step`), and its final hidden state is downloaded for the MTP layer.
+- **Each step** (the server's `V token budget`; the first one runs the prompt's MTP rows still owed):
+  - Up to K `mtp_step`s, at most the budget minus one. Each step's inputs are made on the device (`rows_inputs`),
+    and its draft stays in the step's token list (`token_next`), so the next step reads it there.
+    - The first draft starts from the prompt's last hidden state, uploaded, or from a verify step's row.
+    - With no draft (one token left), a one-token verify step.
+    - A one-token prompt's first step has no draft: Python's `mtp_step` has no device inputs at position 0. That
+      step writes the MTP row at 0 alone, from uploaded inputs.
+  - One verify step of the round's token and its drafts (`forward_many`):
+    - every layer's projections for all the rows at once (`fp8_matvec_cvt_tiles_m4` on up to four rows a launch,
+      q_a, kv_a and wk together in `fp8_matvec_cvt_tiles3_m4`, a dense MLP's `fp8_moe_cvt_gate_up_rows` and
+      `bf16_matvec4_rows`), with the decode step's bits (`--mtp-linear tokens`: a row at a time with the decode step's
+      kernels);
+    - the attention kernels run once for all the rows (the `*_rows_at` kernels), the indexer's scores and top-k too
+      (`index_scores_mma_hist_rows_at`, `topk_select_bitmap_rows_at`: the decode kernels' blocks on each row's inputs);
+    - the routed experts are grouped by expert as in prefill (e4m3 inputs, as SGLang's; `--mtp-moe rows`: a token at
+      a time with the decode step's kernels);
+    - its cross-rank sums are one `tp_all_reduce` for all its rows, over a peer buffer for that row count.
+  - The host reads the verified tokens and the drafts back once. Drafts are accepted up to the first that differs,
+    and the accepted drafts' MTP rows are written again from the model's hidden states.
+
+Each step's layers are a graph keyed as `_replay` keys it.
+
+Live, it writes `tokens-mtp.txt` (position, token) and `rounds-mtp.txt` (each step's position, drafts, accepted drafts
+and device ms, and of them the drafts' and the verify step's ms). Because of the grouped experts' e4m3 rounding, the
+tokens are close to plain greedy decoding's (`--generate` without `--mtp`), not equal. With `--mtp-moe rows` the
+verify step runs the decode step's kernels on the same inputs, so its tokens should be plain greedy decoding's bit for
+bit: gpu/test_resident_many.py checks that of the Python reference on the CPU emulator.
+
+**No GPU:**
+
+```
+python host/decode/record_launches.py --checkpoint PROXY_MTP --prompt P.txt --prefill-rows 2048 --mtp 3 --rounds 3 --accept 1 --rank 3 --ranks 8 --out launches.json
+host/build/glm_decode PROXY_MTP gpu/build DRY --dry-run --prompt P.txt --prefill-rows 2048 --mtp 3 --rounds 3 --accept 1 --rank 3 --ranks 8
+python host/decode/check_decode.py --static --trace launches.json --dry DRY --checkpoint PROXY_MTP
+```
+
+`PROXY_MTP` is a proxy with the MTP layer (`python -m validation.write_proxy --layers 4 --mtp`). A dry run reads zeros
+back, so every draft agrees, unless `--accept A` makes each step accept A drafts (both engines). `--rounds R` runs R
+steps with a budget of K + 1. `--generate N` instead runs steps until N tokens, each with what is left as its budget,
+as a request's `max_tokens` does.
+
+**8 GPUs:**
+
+```
+host/decode/ranks.sh 8 MODEL gpu/build VX --prompt P.txt --prefill-rows 2048 --mtp 3 --generate 256
 ```
 
 ## Step time

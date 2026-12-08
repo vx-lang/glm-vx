@@ -1,0 +1,79 @@
+// fp8_matvec_cvt_tiles for m = 1 to 4 vectors at once (#16, the MTP verify step's projections under
+// many_linear='rows'): out[t][r] ([m, rows]) is what fp8_matvec_cvt_tiles writes to out[r] for the vector x[t * cols ..], bit for
+// bit, and each weight word is loaded and decoded once for all m. The blocks, warps and lanes are
+// fp8_matvec_cvt_tiles': block rb has rows rb * 8 .., warp w rows rb * 8 + 2w and + 1, and lane l walks the words
+// l, l + 32, l + 64, .. of both rows. For each word, a vector's sum is fp8t_pair_group!'s: the word's four codes times
+// the vector's four x values, four fmas from zero, then that times the word's scale fma'd into the row's sum. The
+// codes are decoded once (each code's exact float32 value, as fp8_word_f32x4! gives it) and the same fmas run for each
+// vector in turn, so each vector's sums, and then lanes::sum's tree, are the decode kernel's. Whole tiles load their
+// eight words and four scales first, as fp8t_pair_tile! does.
+// Each m has its own loop (fp8t_m4_rows! with m a literal; the macros are in fp8_m4.vx), so the loop body has no
+// branch. Vector t's x is read from t * ((cols / 16) * 16): LLVM sees a 64-byte-aligned start, so a word's four x
+// values are one 16-byte load. m outside 1..4 writes nothing; other widths (cols % 16 != 0) write zeros, as
+// fp8_matvec_cvt_tiles does.
+// The sm_90 build decodes two codes an instruction with Hopper's e4m3x2 -> f16x2 conversion; `_ref` decodes with
+// integers and runs anywhere, the host included, with the same bits.
+// spawn-include: device.vx
+// spawn-include: fp8_m4.vx
+// spawn-variant: - fp8_cvt_sm90.vx machine-sm90.vx
+// spawn-variant: _ref fp8_cvt_ref.vx
+// spawn-maxnreg: 128
+
+pub extern fn glm_vx_spawn_fp8_matvec_cvt_tiles_m4(out: &mut Tensor<f32, [?, ?], Memory::HBM>,
+                                                   weight: &Tensor<u32, [?], Memory::HBM>, scales: &Tensor<f32, [?], Memory::HBM>,
+                                                   x: &Tensor<f32, [?], Memory::HBM>, rows: i32, cols: i32, m: i32) -> void {
+  spawn on(Topology::Device) {
+    for rb in 0..(rows - 1) / 8 + 1 across blocks {
+      // [vector * 8 + the block's row][lane]
+      let mut a = unsafe { Tensor<f32, [32, 32], Memory::SMEM>::uninit() };
+      for w in 0..4 across subgroups {
+        for lane in 0..32 across lanes {
+          let row: i64 = (rb * 8 + w * 2) as i64;
+          let mut sa0: f32 = 0.0;
+          let mut sb0: f32 = 0.0;
+          let mut sa1: f32 = 0.0;
+          let mut sb1: f32 = 0.0;
+          let mut sa2: f32 = 0.0;
+          let mut sb2: f32 = 0.0;
+          let mut sa3: f32 = 0.0;
+          let mut sb3: f32 = 0.0;
+          if m == 4 {
+            fp8t_m4_rows!(4, weight, scales, x, row, rows, cols, lane, sa0, sb0, sa1, sb1, sa2, sb2, sa3, sb3);
+          } else if m == 3 {
+            fp8t_m4_rows!(3, weight, scales, x, row, rows, cols, lane, sa0, sb0, sa1, sb1, sa2, sb2, sa3, sb3);
+          } else if m == 2 {
+            fp8t_m4_rows!(2, weight, scales, x, row, rows, cols, lane, sa0, sb0, sa1, sb1, sa2, sb2, sa3, sb3);
+          } else if m == 1 {
+            fp8t_m4_rows!(1, weight, scales, x, row, rows, cols, lane, sa0, sb0, sa1, sb1, sa2, sb2, sa3, sb3);
+          }
+          a[w * 2][lane] = sa0;
+          a[w * 2 + 1][lane] = sb0;
+          a[8 + w * 2][lane] = sa1;
+          a[8 + w * 2 + 1][lane] = sb1;
+          a[16 + w * 2][lane] = sa2;
+          a[16 + w * 2 + 1][lane] = sb2;
+          a[24 + w * 2][lane] = sa3;
+          a[24 + w * 2 + 1][lane] = sb3;
+        }
+        let ta0: f32 = lanes::sum(&a[w * 2], 32);
+        let tb0: f32 = lanes::sum(&a[w * 2 + 1], 32);
+        let ta1: f32 = lanes::sum(&a[8 + w * 2], 32);
+        let tb1: f32 = lanes::sum(&a[8 + w * 2 + 1], 32);
+        let ta2: f32 = lanes::sum(&a[16 + w * 2], 32);
+        let tb2: f32 = lanes::sum(&a[16 + w * 2 + 1], 32);
+        let ta3: f32 = lanes::sum(&a[24 + w * 2], 32);
+        let tb3: f32 = lanes::sum(&a[24 + w * 2 + 1], 32);
+        let ok: bool = m >= 1 && m <= 4 && cols >= 0;
+        if ok && rb * 8 + w * 2 < rows { out[0][rb * 8 + w * 2] = ta0; }
+        if ok && rb * 8 + w * 2 + 1 < rows { out[0][rb * 8 + w * 2 + 1] = tb0; }
+        if ok && m > 1 && rb * 8 + w * 2 < rows { out[1][rb * 8 + w * 2] = ta1; }
+        if ok && m > 1 && rb * 8 + w * 2 + 1 < rows { out[1][rb * 8 + w * 2 + 1] = tb1; }
+        if ok && m > 2 && rb * 8 + w * 2 < rows { out[2][rb * 8 + w * 2] = ta2; }
+        if ok && m > 2 && rb * 8 + w * 2 + 1 < rows { out[2][rb * 8 + w * 2 + 1] = tb2; }
+        if ok && m > 3 && rb * 8 + w * 2 < rows { out[3][rb * 8 + w * 2] = ta3; }
+        if ok && m > 3 && rb * 8 + w * 2 + 1 < rows { out[3][rb * 8 + w * 2 + 1] = tb3; }
+      }
+    }
+  }
+  return;
+}

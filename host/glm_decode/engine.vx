@@ -190,6 +190,11 @@ struct Engine {
   dense_inter : i64,
   vocab : i64,
   cap : i64,
+  // Batched decode's spike (#82, M0; glm_decode --batch): the caches hold `cap / slot_cap` sequences of
+  // slot_cap rows each, and prefill writes and reads slot `slot`'s rows. One slot of all `cap` rows
+  // otherwise.
+  slot_cap : i64,
+  slot : i64,
   splits_max : i64,
   eps : f32,
   theta : f64,
@@ -247,6 +252,17 @@ struct Engine {
   warmed : Vec<i32>,
   // Prefill (glm_decode/prefill.vx's enable_prefill), when on.
   pf : Vec<Prefill>,
+  // The model's decoder layers (`layers` holds the MTP layer after them when `mtp`), and MTP
+  // speculative decoding (#16, glm_decode/mtp.vx): the MTP layer's norms and eh_proj, the shared
+  // head's norm, eh_proj's input row, and forward_many's state (enable_mtp).
+  n_layers : i64,
+  mtp : bool,
+  enorm : i32,
+  hnorm : i32,
+  eh_proj : Bf16,
+  head_norm : i32,
+  mtp_input : i32,
+  mt : Vec<Mtp>,
   // Tensor parallelism (gpu/tp.py): this rank of `tp_ranks`, on its slice of the model. `heads`,
   // `moe_inter` and `dense_inter` are the rank's; mla_tc_at runs `mla_heads` (heads padded to 16).
   tp_rank : i64,
@@ -430,7 +446,7 @@ impl Engine {
     return self.bufs.add(&self.gpu, name, bytes);
   }
 
-  fn filled(self : &mut Engine, name : Vec<u8>, data : Vec<u8>) -> Result<i32, Vec<u8>> {
+  pub fn filled(self : &mut Engine, name : Vec<u8>, data : Vec<u8>) -> Result<i32, Vec<u8>> {
     let b = self.bufs.add(&self.gpu, name, data.len() as i64)?;
     self.fills.push(Fill { buf : b, data : data });
     return Result<i32, Vec<u8>>::Ok(b);
@@ -749,36 +765,60 @@ impl Engine {
   // step buffer [position, tokens, count, splits].
   fn rope_table(self : &Engine) -> Vec<u8> {
     let half = self.rot / 2i64;
+    let inverse = self.inverse_frequencies();
+    let mut out = Vec<u8>::with_capacity((self.cap * (2i64 * half + 4i64) * 4i64) as i32);
+    for p in 0..self.cap {
+      self.push_rope_row(&mut out, &inverse, p);
+    }
+    return out;
+  }
+
+  /// Position `p`'s row of decode_inputs' table: its cosines, sines and step buffer.
+  pub fn rope_row(self : &Engine, p : i64) -> Vec<u8> {
+    let inverse = self.inverse_frequencies();
+    let mut out = Vec<u8>::new();
+    self.push_rope_row(&mut out, &inverse, p);
+    return out;
+  }
+
+  fn inverse_frequencies(self : &Engine) -> Vec<f32> {
+    let half = self.rot / 2i64;
     let mut inverse = Vec<f32>::new();
     let theta = self.theta as f32;
     for i in 0..half {
       let e = 0.0f32 - ((2i64 * i) as f32) / (self.rot as f32);
       inverse.push(theta.powf(e));
     }
-    let mut out = Vec<u8>::with_capacity((self.cap * (2i64 * half + 4i64) * 4i64) as i32);
-    for p in 0..self.cap {
-      let position = p as f32;
-      for i in 0..half {
-        le32(&mut out, (position * inverse[i as i32]).cos().to_bits());
-      }
-      for i in 0..half {
-        le32(&mut out, (position * inverse[i as i32]).sin().to_bits());
-      }
-      let count = if p + 1i64 < self.index_topk { p + 1i64 } else { self.index_topk };
-      let per = 32i64;
-      let mut splits = ceil_div(count, per);
-      if splits < 1i64 {
-        splits = 1i64;
-      }
-      if splits > self.splits_max {
-        splits = self.splits_max;
-      }
-      le32(&mut out, p as u32);
-      le32(&mut out, (p + 1i64) as u32);
-      le32(&mut out, count as u32);
-      le32(&mut out, splits as u32);
+    return inverse;
+  }
+
+  fn push_rope_row(self : &Engine, out : &mut Vec<u8>, inverse : &Vec<f32>, p : i64) -> void {
+    let half = self.rot / 2i64;
+    let position = p as f32;
+    for i in 0..half {
+      le32(out, (position * inverse[i as i32]).cos().to_bits());
     }
-    return out;
+    for i in 0..half {
+      le32(out, (position * inverse[i as i32]).sin().to_bits());
+    }
+    let count = if p + 1i64 < self.index_topk { p + 1i64 } else { self.index_topk };
+    let per = 32i64;
+    let mut splits = ceil_div(count, per);
+    if splits < 1i64 {
+      splits = 1i64;
+    }
+    if splits > self.splits_max {
+      splits = self.splits_max;
+    }
+    le32(out, p as u32);
+    le32(out, (p + 1i64) as u32);
+    le32(out, count as u32);
+    le32(out, splits as u32);
+  }
+
+  /// Drop the launch log: a live server's would only grow (its lines are for dry runs and checks).
+  pub fn drop_log(self : &mut Engine) -> void {
+    self.lk.log = Vec<u8>::new();
   }
 
   // ---- Launch helpers ----
@@ -798,7 +838,7 @@ impl Engine {
   }
 
   // fp8_matvec_cvt_tiles: out = W x for a block-FP8 Linear (codes as u32 words).
-  fn tiles(self : &mut Engine, out : i32, out_at : i64, w : &Fp8, x : i32, x_at : i64) -> Result<i32, Vec<u8>> {
+  pub fn tiles(self : &mut Engine, out : i32, out_at : i64, w : &Fp8, x : i32, x_at : i64) -> Result<i32, Vec<u8>> {
     let mut a = Args::new();
     a.t1(out, out_at, w.rows);
     a.t1(w.codes, 0i64, w.rows * w.cols / 4i64);
@@ -809,7 +849,7 @@ impl Engine {
     return self.spawn_args(self.k.tiles, &a);
   }
 
-  fn bf16_matvec(self : &mut Engine, out : i32, w : &Bf16, x : i32) -> Result<i32, Vec<u8>> {
+  pub fn bf16_matvec(self : &mut Engine, out : i32, w : &Bf16, x : i32) -> Result<i32, Vec<u8>> {
     let mut a = Args::new();
     a.t1(out, 0i64, w.rows);
     a.t1(w.buf, 0i64, w.rows * w.cols / 2i64);
@@ -819,7 +859,7 @@ impl Engine {
     return self.spawn_args(self.k.bf16_matvec4, &a);
   }
 
-  fn rmsnorm(self : &mut Engine, out : i32, x : i32, weight : i32, n : i64, eps : f32) -> Result<i32, Vec<u8>> {
+  pub fn rmsnorm(self : &mut Engine, out : i32, x : i32, weight : i32, n : i64, eps : f32) -> Result<i32, Vec<u8>> {
     let mut a = Args::new();
     a.p(out, 0i64, n * 4i64);
     a.p(x, 0i64, n * 4i64);
@@ -830,7 +870,7 @@ impl Engine {
   }
 
   // residual_rmsnorm8: residual_out = x + residual, out = its RMSNorm with `weight`.
-  fn residual8(self : &mut Engine, out : i32, residual_out : i32, x : i32, residual : i32, weight : i32) -> Result<i32, Vec<u8>> {
+  pub fn residual8(self : &mut Engine, out : i32, residual_out : i32, x : i32, residual : i32, weight : i32) -> Result<i32, Vec<u8>> {
     let n = self.hidden;
     let mut a = Args::new();
     a.p(out, 0i64, n * 4i64);
@@ -843,7 +883,7 @@ impl Engine {
     return self.hand_args(self.k.residual8, 1, 1024, &a);
   }
 
-  fn copy(self : &mut Engine, out : i32, x : i32, n : i64) -> Result<i32, Vec<u8>> {
+  pub fn copy(self : &mut Engine, out : i32, x : i32, n : i64) -> Result<i32, Vec<u8>> {
     let mut a = Args::new();
     a.p(out, 0i64, n * 4i64);
     a.p(x, 0i64, n * 4i64);
@@ -853,13 +893,15 @@ impl Engine {
 
   // ---- The step ----
 
-  fn attention(self : &mut Engine, l : i32, short : bool, x : i32) -> Result<i32, Vec<u8>> {
+  // `reuse` (an MTP draft step, index_share_for_mtp_iteration): a full indexer's layer as a shared one,
+  // attending to the selection already made (`_attention(reuse_selection=True)`).
+  pub fn attention(self : &mut Engine, l : i32, short : bool, x : i32, reuse : bool) -> Result<i32, Vec<u8>> {
     let hidden = self.hidden;
     let step_at = (hidden + self.rot) * 4i64;
     let cos_at = hidden * 4i64;
     let sin_at = (hidden + self.rot / 2i64) * 4i64;
     let half = self.rot / 2i64;
-    let full = self.layers[l].full;
+    let full = self.layers[l].full && !reuse;
     let kv_at = pad8(self.q_rank) * 4i64;
     let ik_at = (pad8(self.q_rank) + pad8(self.rank + self.rot)) * 4i64;
     // q_a, kv_a and (a full indexer's) wk in one launch.
@@ -1041,29 +1083,45 @@ impl Engine {
   }
 
   // The feed-forward of layer `l` on self.norm; the buffer holding its output.
-  fn feed_forward(self : &mut Engine, l : i32) -> Result<i32, Vec<u8>> {
+  pub fn feed_forward(self : &mut Engine, l : i32) -> Result<i32, Vec<u8>> {
     if self.layers[l].dense {
-      let la = self.layers[l];
-      let inter = la.gate.rows;
-      let mut a = Args::new();
-      a.t1(self.act, 0i64, inter);
-      a.t1(la.gate.codes, 0i64, la.gate.rows * la.gate.cols / 4i64);
-      a.t1(la.gate.scales, 0i64, ceil_div(la.gate.rows, 128i64) * ceil_div(la.gate.cols, 128i64));
-      a.t1(la.up.codes, 0i64, la.up.rows * la.up.cols / 4i64);
-      a.t1(la.up.scales, 0i64, ceil_div(la.up.rows, 128i64) * ceil_div(la.up.cols, 128i64));
-      a.t1(self.norm, 0i64, self.hidden);
-      a.t1(self.expert_zero, 0i64, 1i64);
-      a.i(1);
-      a.i(1);
-      a.i(inter as i32);
-      a.i(0);
-      a.i(inter as i32);
-      a.i(self.hidden as i32);
-      self.spawn_args(self.k.moe_gate_up, &a)?;
-      let down = self.layers[l].down;
-      self.tiles(self.ffn_out, 0i64, &down, self.act, 0i64)?;
-      return Result<i32, Vec<u8>>::Ok(self.ffn_out);
+      let norm = self.norm;
+      let ffn_out = self.ffn_out;
+      return self.mlp_on(l, norm, 0i64, ffn_out, 0i64);
     }
+    let norm = self.norm;
+    let moe_sum = self.moe_sum;
+    return self.experts_on(l, norm, 0i64, moe_sum, 0i64);
+  }
+
+  // The dense MLP of layer `l` (`_mlp`: gate and up in one fp8_moe_cvt_gate_up launch of one expert, then down)
+  // on the row at byte `x_at` of `x` into the row at byte `out_at` of `out` (forward_many's rows too); returns `out`.
+  pub fn mlp_on(self : &mut Engine, l : i32, x : i32, x_at : i64, out : i32, out_at : i64) -> Result<i32, Vec<u8>> {
+    let la = self.layers[l];
+    let inter = la.gate.rows;
+    let mut a = Args::new();
+    a.t1(self.act, 0i64, inter);
+    a.t1(la.gate.codes, 0i64, la.gate.rows * la.gate.cols / 4i64);
+    a.t1(la.gate.scales, 0i64, ceil_div(la.gate.rows, 128i64) * ceil_div(la.gate.cols, 128i64));
+    a.t1(la.up.codes, 0i64, la.up.rows * la.up.cols / 4i64);
+    a.t1(la.up.scales, 0i64, ceil_div(la.up.rows, 128i64) * ceil_div(la.up.cols, 128i64));
+    a.t1(x, x_at, self.hidden);
+    a.t1(self.expert_zero, 0i64, 1i64);
+    a.i(1);
+    a.i(1);
+    a.i(inter as i32);
+    a.i(0);
+    a.i(inter as i32);
+    a.i(self.hidden as i32);
+    self.spawn_args(self.k.moe_gate_up, &a)?;
+    let down = self.layers[l].down;
+    self.tiles(out, out_at, &down, self.act, 0i64)?;
+    return Result<i32, Vec<u8>>::Ok(out);
+  }
+
+  // The routed experts (the shared one folded in) of layer `l` on the row at byte `x_at` of `x` into the
+  // row at byte `out_at` of `out` (`_route` and `_device_moe(out=)`: forward_many's rows too); returns `out`.
+  pub fn experts_on(self : &mut Engine, l : i32, x : i32, x_at : i64, out : i32, out_at : i64) -> Result<i32, Vec<u8>> {
     let slots = self.top_k + 1i64;
     let count = self.experts + 1i64;
     let la15 = self.layers[l];
@@ -1072,7 +1130,7 @@ impl Engine {
     a15.t1(self.route_weights, 0i64, slots);
     a15.t1(self.router_logits, 0i64, self.experts);
     a15.t1(la15.router.buf, 0i64, la15.router.rows * la15.router.cols / 2i64);
-    a15.t1(self.norm, 0i64, self.hidden);
+    a15.t1(x, x_at, self.hidden);
     a15.t1(la15.router_bias, 0i64, self.experts);
     a15.i(self.experts as i32);
     a15.i(self.hidden as i32);
@@ -1088,7 +1146,7 @@ impl Engine {
     a16.t1(la16.gate.scales, 0i64, count * ceil_div(la16.gate.rows, 128i64) * ceil_div(la16.gate.cols, 128i64));
     a16.t1(la16.up.codes, 0i64, count * la16.up.rows * la16.up.cols / 4i64);
     a16.t1(la16.up.scales, 0i64, count * ceil_div(la16.up.rows, 128i64) * ceil_div(la16.up.cols, 128i64));
-    a16.t1(self.norm, 0i64, self.hidden);
+    a16.t1(x, x_at, self.hidden);
     a16.t1(self.route_ids, 0i64, slots);
     a16.i(slots as i32);
     a16.i(count as i32);
@@ -1099,7 +1157,7 @@ impl Engine {
     self.spawn_args(self.k.moe_gate_up, &a16)?;
     let la17 = self.layers[l];
     let mut a17 = Args::new();
-    a17.t1(self.moe_sum, 0i64, self.hidden);
+    a17.t1(out, out_at, self.hidden);
     a17.t1(la17.down.codes, 0i64, count * la17.down.rows * la17.down.cols / 4i64);
     a17.t1(la17.down.scales, 0i64, count * ceil_div(la17.down.rows, 128i64) * ceil_div(la17.down.cols, 128i64));
     a17.t1(self.moe_act, 0i64, slots * la17.down.cols);
@@ -1110,7 +1168,7 @@ impl Engine {
     a17.i(la17.down.rows as i32);
     a17.i(la17.down.cols as i32);
     self.spawn_args(self.k.moe_down, &a17)?;
-    return Result<i32, Vec<u8>>::Ok(self.moe_sum);
+    return Result<i32, Vec<u8>>::Ok(out);
   }
 
   // `_device_body`: decode_inputs, the layers, the final norm and lm_head, argmax_pair, decode_next.
@@ -1131,13 +1189,13 @@ impl Engine {
     // it is back in the inputs.
     let mut x = self.inputs;
     let mut xn = self.x_next;
-    let n = self.layers.len();
+    let n = self.n_layers as i32;
     for l in 0..n {
       if l == 0 {
         let w = self.layers[0].input_norm;
         self.rmsnorm(self.norm, x, w, self.hidden, self.eps)?;
       }
-      self.attention(l, short, self.norm)?;
+      self.attention(l, short, self.norm, false)?;
       if self.tp_ranks > 1i64 {
         let attn = self.attn_out;
         self.tp_sum(attn)?;
@@ -1195,7 +1253,7 @@ impl Engine {
 
   // `_tp_sum` with one-shot sums (gpu/tp.PeerSum.arguments): `x` (this rank's partial, `hidden` f32s)
   // becomes ((p0 + p1) + p2) + .. over the ranks, in place, in one tp_all_reduce launch.
-  fn tp_sum(self : &mut Engine, x : i32) -> Result<i32, Vec<u8>> {
+  pub fn tp_sum(self : &mut Engine, x : i32) -> Result<i32, Vec<u8>> {
     if self.peer_first < 0 {
       return err<i32>(lit("a cross-rank sum before the job's peer buffer (join)" as *const u8, 52));
     }
@@ -1453,14 +1511,14 @@ impl Engine {
       push_text(&mut out, &self.bufs.map_names[m]);
       push_lit(&mut out, " 256\n" as *const u8, 5);
     }
-    // The peer buffer's parts; this rank's is zero when made (`Z name`), as PeerSum uploads it.
+    // The peer buffers' parts; this rank's is zero when made (`Z name`), as PeerSum uploads it.
     for r in 0..self.bufs.peer_names.len() {
       push_lit(&mut out, "B " as *const u8, 2);
       push_text(&mut out, &self.bufs.peer_names[r]);
       out.push(32u8);
-      push_dec(&mut out, self.bufs.peer_bytes);
+      push_dec(&mut out, self.bufs.peer_bytes[r]);
       out.push(10u8);
-      if r as i64 == self.tp_rank {
+      if self.bufs.peer_rank[r] as i64 == self.tp_rank {
         push_lit(&mut out, "Z " as *const u8, 2);
         push_text(&mut out, &self.bufs.peer_names[r]);
         out.push(10u8);
@@ -1758,8 +1816,26 @@ requires initialized(p, n)
 /// The engine over the model folder `model` (read with the reader, in this process) and gpu/build's
 /// PTX in `build`, for up to `cap` tokens. Live: on GPU 0, with every weight uploaded; else a dry run.
 /// `rope` holds decode_inputs' table from elsewhere (its exact bytes), or is empty for the engine's own.
+/// `mtp`: also the checkpoint's MTP layer (model.layers.{num_hidden_layers}, ResidentGLM(mtp=True)), after the
+/// model's layers, with what mtp_step reads; the step's inputs then carry its hidden state.
 pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope : &Vec<u8>, tp_rank : i64,
-                  tp_ranks : i64) -> Result<Engine, Vec<u8>> {
+                  tp_ranks : i64, mtp : bool) -> Result<Engine, Vec<u8>> {
+  return make_engine(live, model, build, cap, 1i64, rope, tp_rank, tp_ranks, mtp);
+}
+
+/// glm_decode --batch (#82, M0): an engine whose caches hold `slots` sequences of `slot_cap` rows each. The limit on
+/// a sequence's rows (new_engine's max_tokens) holds for each slot.
+pub fn new_batch_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, slots : i64, rope : &Vec<u8>,
+                        tp_rank : i64, tp_ranks : i64, mtp : bool) -> Result<Engine, Vec<u8>> {
+  if slots < 1i64 || slots > 64i64 {
+    return err<Engine>(lit("--batch: 1 to 64 slots" as *const u8, 22));
+  }
+  return make_engine(live, model, build, slot_cap, slots, rope, tp_rank, tp_ranks, mtp);
+}
+
+fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, slots : i64, rope : &Vec<u8>, tp_rank : i64,
+               tp_ranks : i64, mtp : bool) -> Result<Engine, Vec<u8>> {
+  let cap = slot_cap * slots;
   if tp_ranks < 1i64 || tp_ranks > 8i64 || tp_rank < 0i64 || tp_rank >= tp_ranks {
     return err<Engine>(lit("a rank outside the job, or a job of more than 8 (tp_all_reduce's)" as *const u8, 65));
   }
@@ -1847,18 +1923,20 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
   // What this engine implements: GLM-5.3's attention shapes (mla_tc_at: rank 512, rope 64, heads a
   // multiple of 16; index_mma: 32 heads of 128), one shared expert folded in, and the step's table.
   if rank != 512i64 || rot != 64i64 || (tp_ranks == 1i64 && heads % 16i64 != 0i64) || index_heads != 32i64 || index_dim != 128i64
-     || index_topk > 2048i64 || shared != 1i64 || hidden > 8192i64 || cap > 65536i64
+     || index_topk > 2048i64 || shared != 1i64 || hidden > 8192i64 || slot_cap > 65536i64
      || indexers.len() as i64 != layer_count || mlps.len() as i64 != layer_count {
     return err<Engine>(lit("a model or size this engine does not implement" as *const u8, 46));
   }
   let width = if moe_inter > dense_inter { moe_inter } else { dense_inter };
+  let nextn = if mtp { table.config_int("num_nextn_predict_layers" as *const u8, 24)? } else { 0i64 };
   let mut e = Engine {
     live : live, gpu : gpu, stream : stream, table : table, bufs : Bufs::new(live), lk : lk, k : k,
     pieces : Vec<Piece>::new(), fills : Vec<Fill>::new(), absorbs : Vec<Absorb>::new(), dequants : Vec<Dequant>::new(),
     layers : Vec<Layer>::new(),
     hidden : hidden, heads : heads, q_rank : q_rank, rank : rank, rot : rot, nope : nope, value : value,
     index_heads : index_heads, index_dim : index_dim, index_topk : index_topk, experts : experts, top_k : top_k,
-    moe_inter : moe_inter, dense_inter : dense_inter, vocab : vocab, cap : cap, splits_max : 64i64,
+    moe_inter : moe_inter, dense_inter : dense_inter, vocab : vocab, cap : cap, slot_cap : slot_cap, slot : 0i64,
+    splits_max : 64i64,
     eps : as_bits(eps), theta : theta, router_scale : as_bits(scaling),
     inputs : -1, x_next : -1, norm : -1, attn_out : -1, ffn_out : -1, qkv_a : -1, q_res : -1, query : -1,
     latent_q : -1, q_t : -1, qr_t : -1, numerator : -1, stats : -1, attended : -1, heads_out : -1, iq : -1,
@@ -1869,6 +1947,8 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
     position : 0i64, device_position : -1i64, tickets : 0i64, slot_positions : Vec<i64>::new(),
     host : Vec<HostMemory>::new(), events : Vec<Event>::new(), graph_keys : Vec<i32>::new(),
     graphs : Vec<Graph>::new(), warmed : Vec<i32>::new(), pf : Vec<Prefill>::new(),
+    n_layers : layer_count, mtp : mtp, enorm : -1, hnorm : -1, eh_proj : no_bf16(), head_norm : -1, mtp_input : -1,
+    mt : Vec<Mtp>::new(),
     tp_rank : tp_rank, tp_ranks : tp_ranks, mla_heads : mla_heads, logits_local : -1, greedy_pairs : -1,
     peer_first : -1, flags_at : 0i64, sum_blocks : 0i64, epochs : -1,
   };
@@ -1876,7 +1956,9 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
     e.slot_positions.push(0i64);
   }
   let hp = mla_heads;
-  e.inputs = e.buf(name_of("_inputs" as *const u8, 7), (hidden + rot + 4i64) * 4i64)?;
+  // With mtp the MTP step's hidden state follows the step's inputs, so mtp_step uploads once too.
+  let mtp_row = if mtp { hidden } else { 0i64 };
+  e.inputs = e.buf(name_of("_inputs" as *const u8, 7), (hidden + rot + 4i64 + mtp_row) * 4i64)?;
   e.x_next = e.buf(name_of("x_next" as *const u8, 6), hidden * 4i64)?;
   e.norm = e.buf(name_of("norm" as *const u8, 4), hidden * 4i64)?;
   e.attn_out = e.buf(name_of("attn_out" as *const u8, 8), hidden * 4i64)?;
@@ -1936,6 +2018,19 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
     }
     let layer = e.layer(l, full, dense)?;
     e.layers.push(layer);
+  }
+  if mtp {
+    // The MTP layer: a full indexer's MoE layer (GlmMoeDsaModel.indexer_type and mlp_type past n_layers).
+    if nextn < 1i64 {
+      return err<Engine>(lit("--mtp needs a config with num_nextn_predict_layers >= 1" as *const u8, 55));
+    }
+    let layer = e.layer(layer_count, true, false)?;
+    e.layers.push(layer);
+    e.enorm = e.f32_weight(&layer_name(layer_count, ".enorm.weight" as *const u8, 13))?;
+    e.hnorm = e.f32_weight(&layer_name(layer_count, ".hnorm.weight" as *const u8, 13))?;
+    e.eh_proj = e.bf16_linear(&layer_name(layer_count, ".eh_proj" as *const u8, 8))?;
+    e.head_norm = e.f32_weight(&layer_name(layer_count, ".shared_head.norm.weight" as *const u8, 24))?;
+    e.mtp_input = e.buf(name_of("mtp_input" as *const u8, 9), 2i64 * hidden * 4i64)?;
   }
   e.final_norm = e.f32_weight(&name_of("model.norm.weight" as *const u8, 17))?;
   e.lm_head = e.bf16_linear(&name_of("lm_head" as *const u8, 7))?;

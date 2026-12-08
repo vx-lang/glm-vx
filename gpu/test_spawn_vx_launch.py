@@ -354,6 +354,51 @@ CASES['fp8_matvec_cols_cvt'] = CASES['fp8_matvec_cols_cvt_ref'] = lambda r: dict
     x=normal(r, 512), groups=2, cols=512, depth=192, period=448, offset=0, x_stride=256)
 
 
+# MTP under tensor parallelism (#63, item 8): lm_head's rows read once for a verify step's vectors, the MTP layer's
+# input rows side by side, and the drafts chosen on the device (rows_inputs, token_next).
+CASES['bf16_matvec4_rows'] = lambda r: dict(out=np.zeros((4, 96), 'f4'), weight=bf16(r, 96 * 6144).view('u4'),
+                                            x=normal(r, 4 * 6144), rows=96, cols=6144, m=3)
+# The verify step's projections and dense MLP over its tokens in one launch (fp8_matvec_cvt_tiles for up to four
+# vectors, each weight word decoded once; fp8_moe_cvt_gate_up's blocks on every token's x).
+CASES['fp8_matvec_cvt_tiles_m4'] = CASES['fp8_matvec_cvt_tiles_m4_ref'] = lambda r: dict(
+    out=np.zeros((3, 300), 'f4'),
+    weight=fp8(r, 300 * 6160).view('u4'), scales=r.uniform(0.001, 0.1, size=3 * 49).astype('f4'),
+    x=normal(r, 3 * 6160), rows=300, cols=6160, m=3)
+CASES['fp8_matvec_cvt_tiles3_m4'] = CASES['fp8_matvec_cvt_tiles3_m4_ref'] = lambda r: dict(
+    out_a=np.zeros((2, 136), 'f4'), out_b=np.zeros((2, 40), 'f4'), out_c=np.zeros((2, 16), 'f4'),
+    weight_a=fp8(r, 136 * 6160).view('u4'), scales_a=r.uniform(0.001, 0.1, size=2 * 49).astype('f4'), rows_a=136,
+    weight_b=fp8(r, 40 * 6160).view('u4'), scales_b=r.uniform(0.001, 0.1, size=49).astype('f4'), rows_b=40,
+    weight_c=fp8(r, 16 * 6160).view('u4'), scales_c=r.uniform(0.001, 0.1, size=49).astype('f4'), rows_c=16,
+    x=normal(r, 2 * 6160), cols=6160, m=2)
+CASES['fp8_moe_cvt_gate_up_rows'] = CASES['fp8_moe_cvt_gate_up_rows_ref'] = lambda r: dict(
+    act=np.zeros(3 * 132, 'f4'), gate=fp8(r, 132 * 1040).view('u4'), gate_scales=r.uniform(0.001, 0.1, size=2 * 9).astype('f4'),
+    up=fp8(r, 132 * 1040).view('u4'), up_scales=r.uniform(0.001, 0.1, size=2 * 9).astype('f4'), x=normal(r, 3 * 1040),
+    inter=132, cols=1040, count=3)
+# The verify step's indexer top-k for its tokens in one launch (topk_select_bitmap_at's block a token): two tokens of
+# 5000 and 3000 keys, bins of their scores' top 12 bits.
+def topk_bitmap_rows(r):
+    from gpu.test_spawn_vx_host import score_bins
+    scores = np.full((2, 5120), np.inf, 'f4')
+    scores[0, :5000], scores[1, :3000] = normal(r, 5000), normal(r, 3000)
+    at = np.zeros((2, 8), 'i4')
+    at[0, 2:6], at[1, 2:6] = [4999, 5000, 2048, 1], [2999, 3000, 2048, 1]
+    return dict(out_ids=np.zeros(2 * 2048, 'i4'), scores=scores.view('i4').ravel(), at=at, step_at=2, rows=2, stride=5120,
+                width=2048, k=2048, hist=np.stack([score_bins(scores[0, :5000]), score_bins(scores[1, :3000])]))
+
+
+CASES['topk_select_bitmap_rows_at'] = topk_bitmap_rows
+CASES['concat_rows'] = lambda r: dict(out=np.zeros((6, 600), 'f4'), a=normal(r, 6 * 300).reshape(6, 300),
+                                      b=normal(r, 6 * 300).reshape(6, 300), rows=5, n=300)
+CASES['rows_inputs'] = lambda r: dict(emb=np.zeros((4, 333), 'f4'), steps=np.zeros((4, 72), 'f4'),
+                                      embed16=bf16(r, 5 * 333), embed32=np.zeros(1, 'i4'),
+                                      table=r.integers(-2 ** 31, 2 ** 31, size=9 * 68).astype('i4'),
+                                      tokens=np.array([2, 4, -1, 9, 3], 'i4'), token=3, first=0, start=4, count=4,
+                                      count_row=2, hidden=333, width=68, vocab=5, positions=9, wide=0)
+CASES['token_next'] = lambda r: dict(tokens=np.zeros(4, 'i4'), ranks=4, slot=2,
+                                     pairs=np.stack([np.array([1.5, 2.5, 2.5, -1], 'f4').view('i4'),
+                                                     np.array([0, 7, 9, 3], 'i4')], 1).ravel())
+
+
 def test_every_kernel_has_a_case():
     built = {p.stem for p in SPAWN.glob('*.ptx')}
     assert built <= set(CASES), built - set(CASES)

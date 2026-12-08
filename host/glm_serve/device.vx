@@ -7,8 +7,19 @@
 //   D <token>   device_step(token)            S   device_step() from the token the device chose
 //   F <token> 1 forward(token, logits=True)   C 0 <tokens>  prefill_chunk(tokens)
 //   W <position> rewind(position)             R   reset()      P   preload()      Q   close
+// and with --mtp K (#16; ResidentSequenceModel with mtp_drafts, which serves greedy requests by MTP
+// speculative decoding and takes no step ahead):
+//   F <token> 2 forward(token, logits='greedy'), the prompt's last token, its hidden state kept
+//   V <token> <budget>  a speculative step (Lockstep.speculative, then the rank's own Speculator.step)
+// Every rank keeps its own sequence's MTP state (glm_decode::mtp's Speculation: PromptRows, then the
+// Speculator), from the same commands, so its launches and collectives are rank 0's.
+// With --batch N (#82: N sequences in N slots of the caches, decoded together):
+//   K <slot> <position>  later prefill chunks (C 0 ..) go to that slot from that position (0: a new sequence)
+//   B <slot> <position> <token> <sampled> ..  one batched step, a row for each (slot, position, token); the rows with
+//                        sampled 1 have their logits gathered over the ranks after it, in row order
 import front::bytes;
 import glm_decode::engine;
+import glm_decode::mtp;
 import glm_decode::prefill;
 import glm_serve::hash;
 import proc_sys::proc;
@@ -16,24 +27,31 @@ import std::fs;
 import std::string;
 import std::vec;
 
-/// This rank's slice of the model on its GPU, and the model folder its weights and prefill
-/// embeddings come from.
+/// This rank's slice of the model on its GPU, the model folder its weights and prefill embeddings
+/// come from, and with --mtp the sequence's MTP state (one, or none).
 struct GpuDevice {
   e : Engine,
   model : Folder,
+  spec : Vec<Speculation>,
 }
 
 enum Device {
   Gpu(GpuDevice),
-  Hash(HashModel),
+  Hash(HashSlots),
 }
 
-pub fn gpu_device(e : Engine, model : Folder) -> Device {
-  return Device::Gpu(GpuDevice { e : e, model : model });
+/// `drafts` > 0: MTP speculative decoding with up to that many drafts a step (enable_mtp done).
+pub fn gpu_device(e : Engine, model : Folder, drafts : i64) -> Device {
+  let mut spec = Vec<Speculation>::new();
+  if drafts > 0i64 {
+    spec.push(new_speculation(&e, drafts));
+  }
+  return Device::Gpu(GpuDevice { e : e, model : model, spec : spec });
 }
 
-pub fn hash_device(vocab : i64, cap : i64) -> Device {
-  return Device::Hash(new_hash_model(vocab, cap));
+/// The CPU test model with `slots` sequences (1 without --batch).
+pub fn hash_device(vocab : i64, cap : i64, drafts : i64, slots : i64) -> Device {
+  return Device::Hash(new_hash_slots(vocab, cap, drafts, slots));
 }
 
 fn ok() -> Result<i32, Vec<u8>> {
@@ -43,10 +61,70 @@ fn ok() -> Result<i32, Vec<u8>> {
 impl Device {
   pub fn reset(self : &mut Device) -> Result<i32, Vec<u8>> {
     match self {
-      Device::Gpu(g) => { g.e.seek(0i64); }
+      Device::Gpu(g) => {
+        g.e.seek(0i64);
+        if g.spec.len() > 0 {
+          spec_reset(&mut g.spec[0]);
+        }
+      }
       Device::Hash(m) => { m.reset(); }
     }
     return ok();
+  }
+
+  /// A live server's launch log, dropped after each command: it would only grow.
+  pub fn tidy(self : &mut Device) -> void {
+    match self {
+      Device::Gpu(g) => { g.e.drop_log(); }
+      Device::Hash(_m) => {}
+    }
+  }
+
+  /// The sequence's position.
+  pub fn position(self : &Device) -> i64 {
+    match self {
+      Device::Gpu(g) => { return g.e.position; }
+      Device::Hash(m) => { return m.position(); }
+    }
+  }
+
+  /// `F token 2`: a greedy step from `token` and its token; with --mtp, until the sequence's first
+  /// speculative step, its final hidden state kept for the MTP layer (PromptRows.token).
+  pub fn greedy(self : &mut Device, token : i32) -> Result<i32, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => {
+        if g.spec.len() > 0 {
+          let mut s = take_spec(&mut g.spec);
+          let r = spec_token(&mut g.e, &mut s, token as i64);
+          g.spec.push(s);
+          let t = r?;
+          return Result<i32, Vec<u8>>::Ok(t as i32);
+        }
+        let ticket = g.e.step(token)?;
+        return g.e.token_of(ticket);
+      }
+      Device::Hash(m) => {
+        let ticket = m.step(token)?;
+        return m.token_of(ticket);
+      }
+    }
+  }
+
+  /// `V token budget`: an MTP speculative step after `token` (the last emitted), at most `budget`
+  /// tokens: the accepted drafts and the model's own next token. The first one starts the speculator.
+  pub fn speculate(self : &mut Device, token : i32, budget : i64) -> Result<Vec<i64>, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => {
+        if g.spec.len() == 0 {
+          return Result<Vec<i64>, Vec<u8>>::Err(lit("a speculative step needs --mtp" as *const u8, 30));
+        }
+        let mut s = take_spec(&mut g.spec);
+        let r = spec_step(&mut g.e, &mut s, token as i64, budget, -1i64);
+        g.spec.push(s);
+        return r;
+      }
+      Device::Hash(m) => { return m.speculate(token, budget); }
+    }
   }
 
   pub fn rewind(self : &mut Device, position : i64) -> Result<i32, Vec<u8>> {
@@ -77,20 +155,14 @@ impl Device {
     match self {
       Device::Gpu(g) => {
         let b = g.e.all_logits()?;
-        let n = b.len() / 4;
-        let mut out = Vec<f32>::with_capacity(n);
-        for i in 0..n {
-          let w = b[4 * i] as u32 | ((b[4 * i + 1] as u32) << 8) | ((b[4 * i + 2] as u32) << 16)
-                  | ((b[4 * i + 3] as u32) << 24);
-          out.push(f32::from_bits(w));
-        }
-        return Result<Vec<f32>, Vec<u8>>::Ok(out);
+        return Result<Vec<f32>, Vec<u8>>::Ok(f32s(&b));
       }
       Device::Hash(m) => { return Result<Vec<f32>, Vec<u8>>::Ok(m.logits()); }
     }
   }
 
-  /// One prefill chunk: `tokens` from the current position, with no logits.
+  /// One prefill chunk: `tokens` from the current position, with no logits; with --mtp, until the
+  /// sequence's first speculative step, the MTP layer's rows for it (PromptRows.chunk).
   pub fn prefill(self : &mut Device, tokens : &Vec<i32>) -> Result<i32, Vec<u8>> {
     match self {
       Device::Gpu(g) => {
@@ -98,9 +170,55 @@ impl Device {
         for i in 0..tokens.len() {
           t.push(tokens[i] as i64);
         }
+        if g.spec.len() > 0 {
+          let mut s = take_spec(&mut g.spec);
+          let r = spec_chunks(&mut g.e, &g.model, &mut s, &t);
+          g.spec.push(s);
+          return r;
+        }
         return prefill(&mut g.e, &g.model, &t);
       }
       Device::Hash(m) => { return m.prefill(tokens); }
+    }
+  }
+
+  /// `K slot position` (--batch): later prefill chunks go to `slot`, from `position` (0: a new sequence).
+  pub fn seek(self : &mut Device, slot : i64, position : i64) -> Result<i32, Vec<u8>> {
+    match self {
+      Device::Gpu(g) => {
+        if g.e.pf.len() == 0 || g.e.pf[0].bt.len() == 0 || slot < 0i64 || slot >= g.e.cap / g.e.slot_cap
+           || position < 0i64 || position > g.e.slot_cap {
+          return Result<i32, Vec<u8>>::Err(lit("K: a slot needs --batch, and a slot and position in range" as *const u8, 57));
+        }
+        g.e.slot = slot;
+        g.e.seek(position);
+        return ok();
+      }
+      Device::Hash(m) => { return m.seek(slot, position); }
+    }
+  }
+
+  /// `B ..` (--batch): one batched step, row i feeding tokens[i] at positions[i] of slot slots[i]; each row's greedy
+  /// token (on a follower, whatever its engine chose), and on rank 0 the logits of the rows with sampled[i] != 0 over
+  /// the whole vocabulary, in row order (every rank gathers them).
+  pub fn batch(self : &mut Device, slots : &Vec<i64>, positions : &Vec<i64>, tokens : &Vec<i64>,
+               sampled : &Vec<i64>) -> Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>> {
+    match self {
+      Device::Gpu(g) => {
+        if g.e.pf.len() == 0 || g.e.pf[0].bt.len() == 0 {
+          return Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>>::Err(lit("B: a batched step needs --batch" as *const u8, 31));
+        }
+        let chosen = batch_step(&mut g.e, &g.model, tokens, slots, positions, 1i64)?;
+        let mut logits = Vec<Vec<f32>>::new();
+        for i in 0..sampled.len() {
+          if sampled[i] != 0i64 {
+            let b = batch_row_logits(&mut g.e, i as i64)?;
+            logits.push(f32s(&b));
+          }
+        }
+        return Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>>::Ok((chosen, logits));
+      }
+      Device::Hash(m) => { return m.batch(slots, positions, tokens, sampled); }
     }
   }
 
@@ -110,6 +228,25 @@ impl Device {
       Device::Gpu(g) => { return g.e.upload(&g.model); }
       Device::Hash(_m) => { return Result<i64, Vec<u8>>::Ok(0i64); }
     }
+  }
+}
+
+// Little-endian float32s from bytes.
+fn f32s(b : &Vec<u8>) -> Vec<f32> {
+  let n = b.len() / 4;
+  let mut out = Vec<f32>::with_capacity(n);
+  for i in 0..n {
+    let w = b[4 * i] as u32 | ((b[4 * i + 1] as u32) << 8) | ((b[4 * i + 2] as u32) << 16) | ((b[4 * i + 3] as u32) << 24);
+    out.push(f32::from_bits(w));
+  }
+  return out;
+}
+
+// The one Speculation out of its holder (the caller puts it back).
+fn take_spec(v : &mut Vec<Speculation>) -> Speculation {
+  match v.pop() {
+    Option<Speculation>::Some(s) => { return s; }
+    Option<Speculation>::None => { panic("no MTP state"); }
   }
 }
 
@@ -173,9 +310,11 @@ impl Resident {
       dec(&mut l, token as i64);
       self.tell(l)?;
     }
-    let ticket = self.dev.step(token)?;
+    let ticket = self.dev.step(token);
+    self.dev.tidy();
+    let t = ticket?;
     self.position = self.position + 1i64;
-    return Result<i64, Vec<u8>>::Ok(ticket);
+    return Result<i64, Vec<u8>>::Ok(t);
   }
 
   pub fn device_token(self : &mut Resident, ticket : i64) -> Result<i32, Vec<u8>> {
@@ -193,10 +332,42 @@ impl Resident {
     l.push(32u8);
     l.push(49u8);
     self.tell(l)?;
-    let ticket = self.dev.step(token)?;
+    let ticket = self.dev.step(token);
+    self.dev.tidy();
+    let number = ticket?;
     self.position = self.position + 1i64;
-    let _t = self.dev.token_of(ticket)?;
-    return self.dev.logits();
+    let _t = self.dev.token_of(number)?;
+    let logits = self.dev.logits();
+    self.dev.tidy();
+    return logits;
+  }
+
+  /// forward(token, logits='greedy') with --mtp (ResidentSequenceModel.forward_greedy with no step
+  /// ahead): `F token 2`, the next token.
+  pub fn forward_greedy(self : &mut Resident, token : i32) -> Result<i32, Vec<u8>> {
+    let mut l = lit("F " as *const u8, 2);
+    dec(&mut l, token as i64);
+    l.push(32u8);
+    l.push(50u8);
+    self.tell(l)?;
+    let t = self.dev.greedy(token);
+    self.dev.tidy();
+    let next = t?;
+    self.position = self.position + 1i64;
+    return Result<i32, Vec<u8>>::Ok(next);
+  }
+
+  /// Lockstep.speculative, then this rank's Speculator.step: `V token budget`, the step's tokens.
+  pub fn speculative(self : &mut Resident, token : i32, budget : i64) -> Result<Vec<i64>, Vec<u8>> {
+    let mut l = lit("V " as *const u8, 2);
+    dec(&mut l, token as i64);
+    l.push(32u8);
+    dec(&mut l, budget);
+    self.tell(l)?;
+    let out = self.dev.speculate(token, budget);
+    self.dev.tidy();
+    self.position = self.dev.position();
+    return out;
   }
 
   /// prefill_chunk(tokens): `tokens` from the current position, with no logits.
@@ -207,9 +378,44 @@ impl Resident {
       dec(&mut l, tokens[i] as i64);
     }
     self.tell(l)?;
-    self.dev.prefill(tokens)?;
+    let r = self.dev.prefill(tokens);
+    self.dev.tidy();
+    r?;
     self.position = self.position + tokens.len() as i64;
     return ok();
+  }
+
+  /// `K slot position` (--batch): later prefill chunks go to `slot`, from `position`.
+  pub fn seek(self : &mut Resident, slot : i64, position : i64) -> Result<i32, Vec<u8>> {
+    let mut l = lit("K " as *const u8, 2);
+    dec(&mut l, slot);
+    l.push(32u8);
+    dec(&mut l, position);
+    self.tell(l)?;
+    self.dev.seek(slot, position)?;
+    self.position = position;
+    return ok();
+  }
+
+  /// `B slot position token sampled ..` (--batch): one batched step; each row's greedy token and the sampled rows'
+  /// logits.
+  pub fn batch(self : &mut Resident, slots : &Vec<i64>, positions : &Vec<i64>, tokens : &Vec<i64>,
+               sampled : &Vec<i64>) -> Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>> {
+    let mut l = lit("B" as *const u8, 1);
+    for i in 0..slots.len() {
+      l.push(32u8);
+      dec(&mut l, slots[i]);
+      l.push(32u8);
+      dec(&mut l, positions[i]);
+      l.push(32u8);
+      dec(&mut l, tokens[i]);
+      l.push(32u8);
+      dec(&mut l, sampled[i]);
+    }
+    self.tell(l)?;
+    let r = self.dev.batch(slots, positions, tokens, sampled);
+    self.dev.tidy();
+    return r;
   }
 
   pub fn preload(self : &mut Resident) -> Result<i64, Vec<u8>> {
@@ -265,6 +471,12 @@ pub fn obey(dev : &mut Device, line : &Vec<u8>) -> Result<bool, Vec<u8>> {
     let ticket = dev.step(words[0] as i32)?;
     let _t = dev.token_of(ticket)?;
     let _l = dev.logits()?;
+  } else if op == 70u8 && n == 2 && words[1] == 2i64 {
+    // F <token> 2 (--mtp): the greedy step, its hidden state kept.
+    let _t = dev.greedy(words[0] as i32)?;
+  } else if op == 86u8 && n == 2 {
+    // V <token> <budget> (--mtp): the speculative step.
+    let _v = dev.speculate(words[0] as i32, words[1])?;
   } else if op == 67u8 && n >= 1 && words[0] == 0i64 {
     // C 0 <tokens>
     let mut t = Vec<i32>::with_capacity(n - 1);
@@ -272,6 +484,24 @@ pub fn obey(dev : &mut Device, line : &Vec<u8>) -> Result<bool, Vec<u8>> {
       t.push(words[k] as i32);
     }
     dev.prefill(&t)?;
+  } else if op == 75u8 && n == 2 {
+    // K <slot> <position> (--batch)
+    dev.seek(words[0], words[1])?;
+  } else if op == 66u8 && n >= 4 && n % 4 == 0 {
+    // B (<slot> <position> <token> <sampled>).. (--batch)
+    let mut slots = Vec<i64>::new();
+    let mut positions = Vec<i64>::new();
+    let mut tokens = Vec<i64>::new();
+    let mut sampled = Vec<i64>::new();
+    let mut k = 0;
+    while k < n {
+      slots.push(words[k]);
+      positions.push(words[k + 1]);
+      tokens.push(words[k + 2]);
+      sampled.push(words[k + 3]);
+      k = k + 4;
+    }
+    let _t = dev.batch(&slots, &positions, &tokens, &sampled)?;
   } else if op == 87u8 && n == 1 {
     dev.rewind(words[0])?;
   } else if op == 82u8 && n == 0 {
