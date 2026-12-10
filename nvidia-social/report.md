@@ -174,7 +174,7 @@ mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32
   per kernel; this week's `lanes::argmax` version was 0.4–0.8% slower. A sixth version, using `lanes::max`, is
   written but not yet timed.
 - The Vx kernel is opt-in (`--moe-mma vx16`). It becomes the default after an 8-GPU GLM-5.3 batch-1 and GSM8K run.
-- The flag lives on the local branch `moe-down-vx16` (not pushed). The kernel itself is on main.
+- The flag and the kernel are both on main.
 
 ### 5.2 Top-k vote: the compiler deletes work the PTX hid (from the November blog post)
 
@@ -252,7 +252,7 @@ and included by [`fp8_gemm_m64.vx`][fp8_gemm_m64.vx], [`fp8_gemm_grouped_m64.vx`
   "=f,=f,=f,=f, ... (131 constraints)" ...
 ```
 
-**After** (branch `moe-down-vx16`, commit `78de6ba`; local, so not on GitHub yet): MLIR's NVVM ops, emitted by
+**After** (on main since [commit `78de6ba`](https://github.com/vx-lang/glm-vx/commit/78de6bab11594eb3aff5140a64798257ce167084)): MLIR's NVVM ops, emitted by
 `gen_fp8_gemm.py`. The accumulator
 is one struct value that flows from op to op, which keeps the order without the constraint wall:
 
@@ -290,14 +290,15 @@ This one shows the compiler matching an expert on the hardest instruction. It do
 
 **History.**
 - **Before November:** 99 pieces of hand-written PTX in 25 kernel files.
-- **On main `f4e9b6d`** (where the 10 Dec numbers ran): 26 places in 17 kernel files, plus 4 probe files.
-- **Kept on purpose:** each place left on the branch is one where the compiler's version measured slower on an H200,
+- **At `f4e9b6d`** (where the 10 Dec numbers ran): 26 places in 17 kernel files, plus 4 probe files.
+- **On main now:** 18 places in 14 kernel files, plus the 4 probe files.
+- **Kept on purpose:** each place left on main is one where the compiler's version measured slower on an H200,
   or used more registers.
 
 No kernel is written entirely in PTX: all 76 kernels `glm-vx-serve` launches are Vx source files (the full list,
-with links, is in §10). Eight of them contain inline PTX on main. By path:
+with links, is in §10). Eight of them contain inline PTX at `f4e9b6d`. By path:
 
-| Path | Kernel | Inline PTX on main | On branch `moe-down-vx16` | Why it stays |
+| Path | Kernel | Inline PTX at `f4e9b6d` (measured) | On main now | Why it stays |
 |---|---|---|---|---|
 | Batch-1 decode | [`fp8_moe_mma16_down_at.vx`][fp8_moe_mma16_down_at.vx] (the default MoE down) | whole warp body + routing helper | same | replaced by the next row once `vx16` is the default |
 | Batch-1 decode | [`fp8_moe_vxmm16_down_at.vx`][fp8_moe_vxmm16_down_at.vx] (`--moe-mma vx16`) | routing helper, ~45 instructions | same | Vx has no ballot or `bfind` yet; the five timed plain-Vx versions were 0.4% to 27% slower |
@@ -307,7 +308,7 @@ with links, is in §10). Eight of them contain inline PTX on main. By path:
 | Batched decode | [`index_scores_mma_hist_slots_at.vx`][index_scores_mma_hist_slots_at.vx] | whole warp body | same | as NVVM ops, 1.6% slower |
 | MTP verify | [`index_scores_mma_hist_rows_at.vx`][index_scores_mma_hist_rows_at.vx] | whole warp body | same | the same warp body as `index_scores_mma_at`, which was 4% slower as ops (same instruction count, another order) |
 
-So with this week's branch and `--moe-mma vx16`, **the batch-1 decode step has two small pieces of hand-written PTX
+So on main now, with `--moe-mma vx16`, **the batch-1 decode step has two small pieces of hand-written PTX
 left**: the routing helper and one `mov.u32 %laneid`. The 8×H200 numbers in §1, though, ran on main with the PTX
 versions.
 
@@ -324,7 +325,7 @@ the Python engine, and four more are hardware probes (listed in §10). They can 
 |---|---|
 | "at or ahead of SGLang's batch-1 decode speed" | **True**: 7–12% less time per output token |
 | "every kernel written in Vx" | Mostly: all 76 kernels the server launches are Vx source files (§10), but prefill and batched decode also call cuBLASLt for linear layers |
-| "zero lines of hand-written PTX" | **Not yet**: 8 of the 76 served kernels have inline PTX on main, where the numbers ran. On this week's branch with `--moe-mma vx16`, 5 places are left, and only 2 small ones in the batch-1 decode step (§6) |
+| "zero lines of hand-written PTX" | **Not yet**: 8 of the 76 served kernels have inline PTX at `f4e9b6d`, where the numbers ran. On main now, with `--moe-mma vx16`, 5 places are left, and only 2 small ones in the batch-1 decode step (§6) |
 | "put the Vx source of a hot kernel next to the PTX the compiler emits" | Ready: §5.1 |
 | "including what didn't work" | Ready: §8 |
 
@@ -374,9 +375,9 @@ Possible titles:
 | SGLang 0.5.22 batch-1 run | [`evidence/h200-20261118-z6`](https://github.com/vx-lang/glm-vx/blob/f4e9b6d632646e7c8002bcb7a926cf478e21de25/evidence/h200-20261118-z6/README.md) |
 | glm-vx 19 Nov same-client run | [`evidence/h200-20261119-z27d`](https://github.com/vx-lang/glm-vx/blob/f4e9b6d632646e7c8002bcb7a926cf478e21de25/evidence/h200-20261119-z27d/README.md), [`evidence/h200-20261119-z35`](https://github.com/vx-lang/glm-vx/blob/f4e9b6d632646e7c8002bcb7a926cf478e21de25/evidence/h200-20261119-z35/README.md) |
 | MoE down kernel benchmark | [`docs/benchmarks/2026-11-20-h200-moe-down`](https://github.com/vx-lang/glm-vx/blob/f4e9b6d632646e7c8002bcb7a926cf478e21de25/docs/benchmarks/2026-11-20-h200-moe-down/README.md) |
-| Where glm-vx's batch-1 lead comes from (per-kernel profile, November) | [`sglang-comparison.md`](sglang-comparison.md), a copy of the local, uncommitted `docs/sglang-comparison.md` |
+| Where glm-vx's batch-1 lead comes from (per-kernel profile, November) | [`sglang-comparison.md`](sglang-comparison.md) |
 | Blog post on moving PTX to MLIR ops | <https://vxlang.org/blog/handing-the-ptx-back-to-the-compiler.html> |
-| This week's branch (local, not pushed) | `moe-down-vx16`: `78de6ba` wgmma ops, `dfc1d2f` `--moe-mma vx16`, `6522a05` lane-id op, `b19985a` hist ops, `ee11438` batched gate/up groups |
+| This week's changes, on main after `f4e9b6d` | `78de6ba` wgmma ops, `dfc1d2f` `--moe-mma vx16`, `6522a05` lane-id op, `b19985a` hist ops, `ee11438` batched gate/up groups |
 
 Every kernel source file is linked in §10.
 
@@ -386,7 +387,7 @@ All 76 kernels `glm-vx-serve` launches, each listed under the first path that us
 
 **Prefill** (27 kernels)
 
-| Kernel source | Inline PTX on main | Inline PTX on branch `moe-down-vx16` |
+| Kernel source | Inline PTX at `f4e9b6d` (measured) | Inline PTX on main now |
 |---|---|---|
 | [`bf16_rows.vx`][bf16_rows.vx] | none | none |
 | [`fp8_gemm_grouped_m64.vx`][fp8_gemm_grouped_m64.vx] | wgmma asm (6 blocks, via [`wgmma_m64n128k32.vx`][wgmma_m64n128k32.vx]) + `mbarrier.init` (1 line, via [`sm90.vx`][sm90.vx]) | `mbarrier.init` (1 line) |
@@ -418,7 +419,7 @@ All 76 kernels `glm-vx-serve` launches, each listed under the first path that us
 
 **Batch-1 decode step** (24 kernels)
 
-| Kernel source | Inline PTX on main | Inline PTX on branch `moe-down-vx16` |
+| Kernel source | Inline PTX at `f4e9b6d` (measured) | Inline PTX on main now |
 |---|---|---|
 | [`argmax_pair.vx`][argmax_pair.vx] | none | none |
 | [`bf16_matvec4.vx`][bf16_matvec4.vx] | none | none |
@@ -447,7 +448,7 @@ All 76 kernels `glm-vx-serve` launches, each listed under the first path that us
 
 **Batched decode and MTP (in addition to the prefill and decode kernels they reuse)** (25 kernels)
 
-| Kernel source | Inline PTX on main | Inline PTX on branch `moe-down-vx16` |
+| Kernel source | Inline PTX at `f4e9b6d` (measured) | Inline PTX on main now |
 |---|---|---|
 | [`argmax_pair_rows.vx`][argmax_pair_rows.vx] | none | none |
 | [`argmax_rows.vx`][argmax_rows.vx] | none | none |

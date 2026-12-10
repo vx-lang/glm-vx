@@ -937,7 +937,7 @@
               <span class="kpi-val">76 / 76</span>
               <span class="kpi-tag">Served kernels in Vx</span>
             </div>
-            <div class="kpi-desc">Inline PTX inside them: <strong>99</strong> blocks (Nov) → <strong>26</strong> on <code>main</code>. The batch-1 step keeps <strong>2 small ones</strong> on the in-progress branch.</div>
+            <div class="kpi-desc">Inline PTX inside them: <strong>99</strong> blocks (Nov) → <strong>26</strong> (measured build) → <strong>18</strong> on <code>main</code>. Batch-1 step: <strong>2 small ones</strong> with <code>--moe-mma vx16</code>.</div>
           </div>
         </div>
       </div>
@@ -1198,7 +1198,7 @@ mov.b32 {lo,hi}, a0;
           <div class="mini-list">
             <div class="proof-item">
               <div class="proof-head">
-                <span class="proof-title">Hopper wgmma FP8 GEMMs (branch moe-down-vx16)</span>
+                <span class="proof-title">Hopper wgmma FP8 GEMMs (on main)</span>
                 <span class="proof-stat">Byte-identical SASS</span>
               </div>
               Replaced 6 inline-asm blocks &amp; <strong>131-constraint walls</strong> (64 acc regs named by hand) with typed <code>nvvm.wgmma.*</code> ops (618 → 363 lines). Identical SASS across all 3 GEMMs (<strong>1528 / 624 / 896</strong> instrs, same registers).<br />
@@ -1224,7 +1224,7 @@ mov.b32 {lo,hi}, a0;
           </div>
 
           <ul class="bullet-list">
-            <li><strong>2 small PTX pieces left in batch-1 decode</strong> (on <code>moe-down-vx16 --moe-mma vx16</code>): ~45-instr MoE routing helper (Vx lacks <code>ballot</code>/<code>bfind</code>; 5 plain-Vx versions ran <strong>0.4–27% slower</strong>) + 1 line <code>%laneid</code>.</li>
+            <li><strong>2 small PTX pieces left in batch-1 decode</strong> (main with <code>--moe-mma vx16</code>): ~45-instr MoE routing helper (Vx lacks <code>ballot</code>/<code>bfind</code>; 5 plain-Vx versions ran <strong>0.4–27% slower</strong>) + 1 line <code>%laneid</code>.</li>
             <li><strong>Pure ops hoist &amp; cost registers:</strong> <code>%laneid</code> as an op hoists out of loops (<strong>+2 regs</strong>); <code>nvvm.mbarrier.init</code> keeps 8 barrier addrs live (<strong>+3 regs</strong> in GEMMs).</li>
             <li><strong>Instruction order &amp; load splitting:</strong> Identical 472 SASS / 132 regs in another order ran <strong>4% slower</strong> (<code>index_scores_mma_at</code>); split <code>v4</code> load lost <code>.nc</code> hint (fixed via <code>freeze</code>, caught by PTX pin tests).</li>
           </ul>

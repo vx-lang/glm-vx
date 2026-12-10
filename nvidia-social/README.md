@@ -17,7 +17,7 @@ didn't work.
 | Hopper's wgmma from MLIR ops: byte-identical SASS in all three FP8 GEMMs | report.md §5.3 |
 
 **Don't claim:**
-- "zero" PTX. 8 of the 76 served kernels contain inline PTX on main, where the numbers ran. On this week's branch
+- "zero" PTX. 8 of the 76 served kernels contain inline PTX at `f4e9b6d`, the build the numbers ran on. On main now,
   with `--moe-mma vx16`, the batch-1 decode step has only 2 small pieces left, a routing helper and one
   `%laneid` line (report.md §6);
 - time to first token, which is behind SGLang;
@@ -56,13 +56,13 @@ didn't work.
 | File | What |
 |---|---|
 | `report.md` | The full report; §10 links every kernel source file on GitHub (main at `f4e9b6d`) |
-| `sglang-comparison.md` | Why glm-vx is faster at batch 1: SGLang's and glm-vx's decode step, part by part, from November's kernel profiles. A copy of the local, uncommitted `docs/sglang-comparison.md` |
+| `sglang-comparison.md` | Why glm-vx is faster at batch 1: SGLang's and glm-vx's decode step, part by part, from November's kernel profiles |
 | `data/2026-12-02-glm-vx-batch1-8xh200.log` | Summary log of the 2 Dec batch-1 run: InferenceX 1k/1k and 8k/1k, and token identity with the Python engine |
 | `data/2026-12-10-glm-vx-batched-8xh200.log` | Summary log of the 10 Dec run: batched InferenceX 8k/1k at 1/4/8/16 concurrent requests, GSM8K, and MTP. Its "0 of 10 requests the same as the Python engine" line is expected: batched decode quantizes activations per batch, as SGLang does, so its low bits depend on the batch. GSM8K is the accuracy check for this run |
 | `kernels/moe-down/vx-matmul.compiler.ptx` | The PTX vxc emits for `fp8_moe_vxmm16_down_at`, the plain-Vx matmul kernel |
 | `kernels/moe-down/hand-ptx.compiled.ptx` | The PTX of `fp8_moe_mma16_down_at`, with its hand-written asm string inlined |
 | `kernels/wgmma/fp8_gemm_m64.hand-asm.ptx` | The FP8 GEMM's PTX with hand-written wgmma asm (main) |
-| `kernels/wgmma/fp8_gemm_m64.nvvm-ops.ptx` | The same GEMM with wgmma as NVVM ops (branch `moe-down-vx16`); its SASS is byte-identical |
+| `kernels/wgmma/fp8_gemm_m64.nvvm-ops.ptx` | The same GEMM with wgmma as NVVM ops (on main since `78de6ba`); its SASS is byte-identical |
 
 To reproduce the register and SASS numbers, assemble the PTX for sm_90a with ptxas 13.1:
 ```
