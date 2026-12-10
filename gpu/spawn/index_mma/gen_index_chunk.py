@@ -114,7 +114,7 @@ def query_mlir():
             acc[i] = v
     # Lane l takes row l: acc[l / 8] of lane 4 (l % 8). nvvm.read.ptx.sreg.laneid would move out of the
     # kernel's loop over blocks, and its values there cost registers, so %laneid stays inline asm.
-    p += ['%lane = llvm.inline_asm has_side_effects "mov.u32 $0, %laneid;", "=r" : () -> i32',
+    p += ['%lane = nvvm.read.ptx.sreg.laneid : i32',
           '%seven = llvm.mlir.constant(7 : i32) : i32',
           '%two = llvm.mlir.constant(2 : i32) : i32', '%low = llvm.and %lane, %seven : i32',
           '%src = llvm.shl %low, %two : i32']
