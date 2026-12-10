@@ -503,6 +503,9 @@ def main():
                    help="prefill_attention: 'mla_tc' runs the attention past index_topk in the absorbed form")
     p.add_argument('--prefill-wk', choices=('fp8', 'bf16'), default=PREFILL_OPTIONS.get('prefill_wk', 'fp8'),
                    help="prefill_wk: 'bf16' runs the indexer's wk as SGLang does, on its bfloat16 dequant (#90)")
+    p.add_argument('--moe-mma', choices=('f16', 'vx16'), default='f16',
+                   help="moe_mma: 'vx16' runs the decode step's MoE down projection as a plain Vx matmul "
+                        "(fp8_moe_vxmm16_down_at), as glm_decode --moe-mma vx16")
     p.add_argument('--mtp', type=int, default=0,
                    help='with --prompt: MTP speculative greedy decoding with this many drafts a round (record_mtp)')
     p.add_argument('--rounds', type=int, default=3, help='with --mtp: the rounds after the prompt')
@@ -523,6 +526,8 @@ def main():
     # --mtp: the checkpoint's own config (validation/write_proxy --mtp keeps its MTP layer; proxy_config drops it)
     model = load_model(args.checkpoint, None if args.mtp else args.layers)
     options = {**OPTIONS, **DECODE_OPTIONS}
+    if args.moe_mma == 'vx16':
+        options['moe_mma'] = 'vx16'
     if args.mtp and not args.prompt:
         raise SystemExit('--mtp needs --prompt')
     if args.mtp:

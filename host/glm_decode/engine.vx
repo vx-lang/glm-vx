@@ -252,6 +252,9 @@ struct Engine {
   warmed : Vec<i32>,
   // Prefill (glm_decode/prefill.vx's enable_prefill), when on.
   pf : Vec<Prefill>,
+  // --moe-mma vx16 (prefill.vx's enable_moe_vx16, ResidentGLM(moe_mma='vx16')): k.moe_down is
+  // moe_mma/fp8_moe_vxmm16_down_at, its codes a [tiles, 16, 256] view.
+  moe_vx16 : bool,
   // The model's decoder layers (`layers` holds the MTP layer after them when `mtp`), and MTP
   // speculative decoding (#16, glm_decode/mtp.vx): the MTP layer's norms and eh_proj, the shared
   // head's norm, eh_proj's input row, and forward_many's state (enable_mtp).
@@ -1158,7 +1161,11 @@ impl Engine {
     let la17 = self.layers[l];
     let mut a17 = Args::new();
     a17.t1(out, out_at, self.hidden);
-    a17.t1(la17.down.codes, 0i64, count * la17.down.rows * la17.down.cols / 4i64);
+    if self.moe_vx16 {  // the codes as [tiles, 16, 256]: tile e * hidden / 16 + b is expert e's rows 16 b .. 16 b + 15
+      a17.t3(la17.down.codes, 0i64, count * la17.down.rows / 16i64, 16i64, 256i64);
+    } else {
+      a17.t1(la17.down.codes, 0i64, count * la17.down.rows * la17.down.cols / 4i64);
+    }
     a17.t1(la17.down.scales, 0i64, count * ceil_div(la17.down.rows, 128i64) * ceil_div(la17.down.cols, 128i64));
     a17.t1(self.moe_act, 0i64, slots * la17.down.cols);
     a17.t1(self.route_weights, 0i64, slots);
@@ -1946,7 +1953,7 @@ fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, sl
     embed : no_bf16(), embed32 : -1, table_rows : -1, state : -1, final_norm : -1, lm_head : no_bf16(),
     position : 0i64, device_position : -1i64, tickets : 0i64, slot_positions : Vec<i64>::new(),
     host : Vec<HostMemory>::new(), events : Vec<Event>::new(), graph_keys : Vec<i32>::new(),
-    graphs : Vec<Graph>::new(), warmed : Vec<i32>::new(), pf : Vec<Prefill>::new(),
+    graphs : Vec<Graph>::new(), warmed : Vec<i32>::new(), pf : Vec<Prefill>::new(), moe_vx16 : false,
     n_layers : layer_count, mtp : mtp, enorm : -1, hnorm : -1, eh_proj : no_bf16(), head_norm : -1, mtp_input : -1,
     mt : Vec<Mtp>::new(),
     tp_rank : tp_rank, tp_ranks : tp_ranks, mla_heads : mla_heads, logits_local : -1, greedy_pairs : -1,

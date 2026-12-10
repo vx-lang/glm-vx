@@ -1361,6 +1361,23 @@ pub fn enable_device_embed(e : &mut Engine, build : &Folder) -> Result<i32, Vec<
   return Result<i32, Vec<u8>>::Ok(0);
 }
 
+/// --moe-mma vx16 (ResidentGLM(moe_mma='vx16')): the routed experts' down projection of the decode step as a plain Vx
+/// matmul, moe_mma/fp8_moe_vxmm16_down_at ('f16''s arithmetic: the FP8 codes unpacked to f16, the inputs in f16 with a
+/// power-of-two scale a group of 128, f32 sums), in place of fp8_moe_mma16_down_at's inline PTX. Python takes it for an
+/// expert width of 256 (one rank of 8 on GLM-5.3) with at most 9 rows (k) and a hidden size a multiple of 16, as here.
+pub fn enable_moe_vx16(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
+  if e.moe_inter != 256i64 || e.top_k + 1i64 > 9i64 || e.hidden % 16i64 != 0i64 {
+    return err<i32>(lit("--moe-mma vx16: an expert width of 256, k at most 9" as *const u8, 51));
+  }
+  let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn" as *const u8, 5)).unwrap_or(String::new())) {
+    Result<Folder, FileError>::Ok(f) => { f }
+    Result<Folder, FileError>::Err(_e) => { return err<i32>(lit("no spawn folder in the build folder" as *const u8, 35)); }
+  };
+  e.k.moe_down = spawn_k(e, &spawn_dir, lit("moe_mma/fp8_moe_vxmm16_down_at" as *const u8, 30))?;
+  e.moe_vx16 = true;
+  return Result<i32, Vec<u8>>::Ok(0);
+}
+
 /// The embedding rows of `tokens` into the first rows of `x` ([buffer rows, hidden] float32): made on the host and
 /// uploaded (embeddings), or with prefill_embed='device' the tokens uploaded and embed_rows run.
 pub fn embed_into(e : &mut Engine, model : &Folder, x : i32, tokens : &Vec<i64>) -> Result<i32, Vec<u8>> {

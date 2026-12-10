@@ -445,7 +445,7 @@ fn run_mtp(files : &Files, e : &mut Engine, model : &Folder, prompt : &Vec<i64>,
 
 pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   if args.len() < 4 {
-    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device] [--rope-table FILE] [--logits-from K] [--batch S,.. --prompts FILE [--batch-graphs on|off] [--batch-moe grid|loop [--batch-moe-groups G]]]");
+    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device] [--moe-mma f16|vx16] [--rope-table FILE] [--logits-from K] [--batch S,.. --prompts FILE [--batch-graphs on|off] [--batch-moe grid|loop [--batch-moe-groups G]]]");
     return 2;
   }
   let mut dry = false;
@@ -463,6 +463,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut mla_tc = false;
   let mut wk_bf16 = false;
   let mut embed_device = false;
+  let mut moe_vx16 = false;
   let mut tp_rank = 0i64;
   let mut tp_ranks = 1i64;
   let mut batch = 0i64;
@@ -522,6 +523,14 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         wk_bf16 = true;
       } else if !is_flag(&args[i + 1], "fp8" as *const u8, 3) {
         println!("--prefill-wk takes fp8 or bf16");
+        return 2;
+      }
+      i = i + 2;
+    } else if i + 1 < args.len() && is_flag(&args[i], "--moe-mma" as *const u8, 9) {
+      if is_flag(&args[i + 1], "vx16" as *const u8, 4) {
+        moe_vx16 = true;
+      } else if !is_flag(&args[i + 1], "f16" as *const u8, 3) {
+        println!("--moe-mma takes f16 or vx16");
         return 2;
       }
       i = i + 2;
@@ -646,6 +655,12 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   match e.join(files, network) {
     Result<i32, Vec<u8>>::Ok(_z) => {}
     Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
+  }
+  if moe_vx16 {
+    match enable_moe_vx16(&mut e, &build) {
+      Result<i32, Vec<u8>>::Ok(_z) => {}
+      Result<i32, Vec<u8>>::Err(m) => { say(&m); return 1; }
+    }
   }
   if prefill_rows > 0i64 {
     match enable_prefill(&mut e, &build, prefill_rows, mla_tc, wk_bf16) {

@@ -55,6 +55,8 @@ struct Options {
   wk_bf16 : bool,
   // --prefill-embed device (else host): glm_decode's enable_device_embed, a chunk's embedding rows gathered on the GPU.
   embed_device : bool,
+  // --moe-mma vx16 (else f16): glm_decode's enable_moe_vx16, the decode step's MoE down projection as a plain Vx matmul.
+  moe_vx16 : bool,
   test_vocab : i64,
   test_eos : Vec<i64>,
   command_log : String,
@@ -140,6 +142,7 @@ fn usage() -> void {
   eprintln!("         [--host 127.0.0.1] [--port 8000] [--tp N] [--max-context 8192] [--token-budget 8192]");
   eprintln!("         [--max-waiting 32] [--max-pending-events 64] [--prefill-chunk 16] [--prefill-rows 2048]");
   eprintln!("         [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device]");
+  eprintln!("         [--moe-mma f16|vx16] (the decode step's MoE down projection: inline PTX or a plain Vx matmul)");
   eprintln!("         [--mtp K] (greedy requests by MTP speculative decoding, up to K drafts a step, 1..7)");
   eprintln!("         [--batch N] (up to N requests at once, decoded together; needs mla_tc, not --mtp)");
   eprintln!("         [--batch-graphs on|off] (each batched step a CUDA graph for its rows; default on)");
@@ -153,7 +156,7 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
     follower : false, rank : 0i64, ranks : 1i64, checkpoint : String::new(), build : String::new(),
     front : String::new(), tokenizer : String::new(), host : text(&lit("127.0.0.1" as *const u8, 9)),
     port : 8000i64, heartbeat_ms : -1i64, max_context : 8192i64, token_budget : 8192i64, max_waiting : 32i64,
-    max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false, embed_device : false,
+    max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : false, embed_device : false, moe_vx16 : false,
     test_vocab : 0i64,
     test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
     mtp : 0i64, batch : 0i64, batch_graphs : true, batch_moe_loop : true, batch_moe_groups : 3i64,
@@ -197,6 +200,11 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
       if flag_is(v, "bf16" as *const u8, 4) { o.wk_bf16 = true; }
       else if flag_is(v, "fp8" as *const u8, 3) { o.wk_bf16 = false; }
       else { return Result<Options, Vec<u8>>::Err(lit("--prefill-wk takes fp8 or bf16" as *const u8, 30)); }
+    }
+    else if flag_is(a, "--moe-mma" as *const u8, 9) {
+      if flag_is(v, "vx16" as *const u8, 4) { o.moe_vx16 = true; }
+      else if flag_is(v, "f16" as *const u8, 3) { o.moe_vx16 = false; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--moe-mma takes f16 or vx16" as *const u8, 27)); }
     }
     else if flag_is(a, "--prefill-embed" as *const u8, 15) {
       if flag_is(v, "device" as *const u8, 6) { o.embed_device = true; }
@@ -282,6 +290,9 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
     new_engine(true, &model, &build, o.max_context, &Vec<u8>::new(), o.rank, o.ranks, o.mtp > 0i64)?
   };
   e.join(files, network)?;
+  if o.moe_vx16 {
+    enable_moe_vx16(&mut e, &build)?;
+  }
   enable_prefill(&mut e, &build, o.prefill_rows, o.mla_tc, o.wk_bf16)?;
   if o.batch > 0i64 {
     enable_batch(&mut e, &build, o.batch, o.batch, o.batch_graphs, if o.batch_moe_loop { o.batch_moe_groups } else { 0i64 })?;
