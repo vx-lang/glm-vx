@@ -958,7 +958,7 @@
             <!-- Row 1 -->
             <div class="chart-row">
               <div class="chart-row-head">
-                <div><span class="chart-label">1k in / 1k out</span><span class="chart-sub">glm-vx: InferenceX client, 2 Dec · SGLang: its own</span></div>
+                <div><span class="chart-label">1k in / 1k out</span><span class="chart-sub">glm-vx: InferenceX client · SGLang: its own</span></div>
                 <span class="delta-pill">−12% latency</span>
               </div>
               <div class="bars">
@@ -978,7 +978,7 @@
             <!-- Row 2 -->
             <div class="chart-row">
               <div class="chart-row-head">
-                <div><span class="chart-label">1000 in / 1000 out</span><span class="chart-sub">SGLang client (like-for-like), 19 Nov</span></div>
+                <div><span class="chart-label">1000 in / 1000 out</span><span class="chart-sub">SGLang client (like-for-like)</span></div>
                 <span class="delta-pill">−7% latency</span>
               </div>
               <div class="bars">
@@ -998,7 +998,7 @@
             <!-- Row 3 -->
             <div class="chart-row">
               <div class="chart-row-head">
-                <div><span class="chart-label">ShareGPT (50 convs)</span><span class="chart-sub">SGLang client, 19 Nov</span></div>
+                <div><span class="chart-label">ShareGPT (50 convs)</span><span class="chart-sub">SGLang client</span></div>
                 <span class="delta-pill">−7% latency</span>
               </div>
               <div class="bars">
@@ -1018,7 +1018,7 @@
             <!-- Row 4 -->
             <div class="chart-row">
               <div class="chart-row-head">
-                <div><span class="chart-label">8k in / 1k out</span><span class="chart-sub">InferenceX, 2 Dec</span></div>
+                <div><span class="chart-label">8k in / 1k out</span><span class="chart-sub">InferenceX</span></div>
                 <span class="delta-pill">below SGLang's 1k &amp; 32k</span>
               </div>
               <div class="bars">
@@ -1045,7 +1045,7 @@
         <div class="panel">
           <div class="panel-hdr">
             <span class="panel-title">Where the Batch-1 Lead Comes From (1k-ctx Kernel Profile)</span>
-            <span class="panel-badge">nsys, 18 Nov</span>
+            <span class="panel-badge">nsys</span>
           </div>
 
           <table class="cmp-table">
@@ -1081,13 +1081,13 @@
           </table>
 
           <div class="takeaway-strip">
-            <strong>Core insight:</strong> Kernels shaped for one token per step are the obvious idea; what Vx changes is their cost. Most glm-vx kernels above are <strong>25–130 lines of Vx</strong>, so we could measure and iterate: with SGLang's own client, <strong>10.45 ms</strong>/token on 18 Nov (14% behind SGLang) → <strong>8.55 ms</strong> on 19 Nov (7% ahead), a handful of kernel changes later.
+            <strong>Core insight:</strong> Kernels shaped for one token per step are the obvious idea; what Vx changes is their cost. Most glm-vx kernels above are <strong>25–130 lines of Vx</strong>, so we could measure and iterate: with SGLang's own client, <strong>10.45 ms</strong>/token (14% behind SGLang) → <strong>8.55 ms</strong> (7% ahead), a handful of kernel changes later.
           </div>
         </div>
       </div>
 
       <footer class="slide-footer">
-        <span>SGLang 0.5.22, no speculative decoding (18 Nov). Same 8×H200, TP8 &amp; FP8 weights. Batch-1 step launches Vx kernels only (prefill/batched also use cuBLASLt).</span>
+        <span>SGLang 0.5.22, no speculative decoding. Same 8×H200, TP8 &amp; FP8 weights. Batch-1 step launches Vx kernels only (prefill/batched also use cuBLASLt).</span>
         <span class="mono">report.md §1, §3 · sglang-comparison.md</span>
       </footer>
     </section>
