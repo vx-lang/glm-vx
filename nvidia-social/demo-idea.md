@@ -1,8 +1,8 @@
 # Live demo: 1 minute of slides, 3–4 minutes of demo
 
 The plan: show slide 1, stream GLM-5.3 from glm-vx on 8×H200 (live or recorded), then show live, in a terminal, why
-the compiler's MoE down kernel beats the hand-written one. The kernel part runs on a laptop in under a second a
-command and needs no GPU, so it is the part that can't fail. Keep every claim to what `README.md` lists.
+the plain-Vx MoE down kernel beats the one with a hand-written PTX core. The kernel part runs on a laptop in under a
+second a command and needs no GPU, so it is the part that can't fail. Keep every claim to what `README.md` lists.
 
 ## Running order (5 minutes)
 
@@ -61,13 +61,13 @@ about 1500 tokens: at 8 ms a token that streams for about 12 seconds, long enoug
 in under 3 seconds.
 
 What to say:
-- "One request, on 8 H200s. No PyTorch, no vLLM, no SGLang: the server and every kernel it runs are Vx. The
-  all-reduce between the GPUs is NCCL."
+- "One request, on 8 H200s. No PyTorch, no vLLM, no SGLang: the server and every kernel it runs are Vx, including
+  the all-reduces between the GPUs (a one-shot sum over NVLink, `tp_all_reduce.vx`)."
 - Read the ms/token it prints. Expect about 8 ms (8.06 ms was InferenceX's median at 1k in and 1k out), but say
   "about", since a live run is one sample.
 
 Don't:
-- Say "no CUDA C": NCCL is a CUDA library.
+- Say "no CUDA C" or "no NCCL": once a step, NCCL gathers each GPU's best next token (8 pairs of numbers).
 - Race SGLang side by side. It needs a second 8×H200 box, and 8.06 against 9.18 ms is under half a second over 350
   tokens, too little to see.
 - Start with a long prompt. The time to first token is behind SGLang's.
@@ -109,8 +109,8 @@ ptxas info    : Used 52 registers, used 1 barriers, 42176 bytes smem
 
 Say:
 - "Both do the same 16 tensor-core instructions."
-- "The hand-written one is capped at 72 registers and spills to the stack. The compiler's uses 52 and doesn't spill:
-  it converts the activations once a block, in shared memory, where the hand-written one did it in every lane."
+- "The PTX one is capped at 72 registers and spills to the stack. The plain-Vx one uses 52 and doesn't spill: it
+  converts the activations once a block, in shared memory, where the PTX one did it in every lane."
 - "On an H200: 11.90 µs against 13.61, and the 12-layer decode step 3.4% faster." Those are the measured numbers from
   report.md §5.1; Act 2 doesn't rerun them.
 
@@ -130,9 +130,9 @@ MLIR still prints `wgmma.mma_async` as inline asm text in the PTX. The compiler 
 
 ## If asked
 
-- **Does the server you just showed run the Vx kernel?** Not yet. The published numbers use the hand-written MoE
-  down kernel. The Vx one is on main behind `--moe-mma vx16`: 3.4% faster on a 12-layer decode step, not yet
-  measured end to end on 8 GPUs.
+- **Does the server you just showed run the plain-Vx kernel?** Not yet. Both MoE down kernels are Vx files; the
+  published numbers use the one whose warp body is the 408-instruction PTX string. The plain-Vx one is on main behind
+  `--moe-mma vx16`: 3.4% faster on a 12-layer decode step on one H200, not yet measured end to end on 8 GPUs.
 - **Is it zero PTX?** No. On main, 18 places in 14 kernel files still have inline PTX. With `--moe-mma vx16`, the
   batch-1 decode step has 2 small ones: a routing helper of about 45 instructions (Vx has no ballot or `bfind` yet;
   five plain-Vx versions ran 0.4–27% slower) and one `%laneid` line (report.md §6).
@@ -153,8 +153,8 @@ MLIR still prints `wgmma.mma_async` as inline asm text in the PTX. The compiler 
 - Cut to fit 1 + 3–4 minutes: the microbenchmark is a Q&A answer now, since its numbers are already said, and the
   PTX-pin and CPU demos too.
 - "412 instructions" was 412 statements: 4 of them are `.reg` declarations, so 408 instructions.
-- No "no CUDA C" claim (NCCL), no SGLang race, 1500 tokens instead of 350, and the server runs without
-  `--moe-mma vx16`.
+- No "no CUDA C" or "no NCCL" claim (NCCL gathers the next token once a step), no SGLang race, 1500 tokens instead
+  of 350, and the server runs without `--moe-mma vx16`.
 - `stream.py` is the client that prints ms/token; there was none.
 - The kernel line numbers are main's (line 45, lines 52–99), and `ptxas`/`nvdisasm` have their full paths.
 - `slides.pptx` is an older draft; present from `slides.pdf` or `slides.html`.
