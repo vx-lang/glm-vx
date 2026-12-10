@@ -1,90 +1,160 @@
-# Live Demo Ideas: "Handing the PTX Back to the Compiler"
+# Live demo: 1 minute of slides, 3–4 minutes of demo
 
-Designed to follow the 2-page slide deck (`slides.pdf` / `slides.html` / `slides.pptx`) for a tight **4–6 minute live demo** aimed at NVIDIA / GPU / systems / compiler engineers.
+The plan: show slide 1, stream GLM-5.3 from glm-vx on 8×H200 (live or recorded), then show live, in a terminal, why
+the compiler's MoE down kernel beats the hand-written one. The kernel part runs on a laptop in under a second a
+command and needs no GPU, so it is the part that can't fail. Keep every claim to what `README.md` lists.
 
----
+## Running order (5 minutes)
 
-## Recommended 3-Act Live Demo (4–6 min)
+| Time | What | Needs |
+|---|---|---|
+| 0:00–1:00 | Slide 1: the batch-1 numbers | `slides.pdf` |
+| 1:00–2:00 | Act 1: one request streaming from glm-vx-serve, then its ms/token | an 8×H200 box running glm-vx-serve, or a recording |
+| 2:00–4:30 | Act 2: the two kernels' source, `ptxas`, `nvdisasm` | a terminal in this repo on main, `ptxas` and `nvdisasm` |
+| 4:30–5:00 | Slack, or slide 2 as the summary | |
 
-### Act 1 — Live Batch-1 Streaming on 8×H200 (~60 s, backs up Slide 1)
+Slide 2 is what Act 2 shows live, so it is a backup: show it only if the terminal fails, or for ten seconds at the end.
 
-- **Pre-warm before going on stage:** Start `glm-vx-serve --tp 8` on the 8×H200 pod ahead of time (weight preload is ~42 s and full startup ~180 s, per `data/2026-12-02-glm-vx-batch1-8xh200.log`).
-- **What to show:** Send a live `/v1/completions` request (`"stream": true`, ~50–200 token prompt, ~300–500 output tokens) with a lightweight terminal HUD displaying live `tok/s` and `ms/tok` ticking at **~124 tok/s (~8 ms/tok)**.
+## Before the talk
+
+- **The repo on main.** The kernel files and `kernels/` below are main's; an older branch has different versions of
+  both `.vx` files.
+- **The tools.** Set these once in the terminal you will use. The numbers below are from ptxas 13.1; another ptxas
+  that knows sm_90a should give the same picture, but check the numbers before the talk.
   ```bash
-  curl -N http://127.0.0.1:8000/v1/completions \
-    -H 'Content-Type: application/json' \
-    -d '{"prompt": "Explain why register spills hurt tensor-core kernels on Hopper.", "max_tokens": 350, "stream": true}'
+  cd ~/go/glm-vx
+  PTXAS=/usr/local/cuda-13.1/bin/ptxas
+  NVDISASM=/mnt/scratch/nvhpc/sdk/Linux_x86_64/26.9/cuda/13.3/bin/nvdisasm
+  K=nvidia-social/kernels
   ```
-- **Optional punch-up:** Split-screen the same prompt against SGLang 0.5.22 (batch 1, no MTP) so the audience visually sees `glm-vx` finish ~7–12% faster — while emphasizing there is **no PyTorch, vLLM, SGLang, or CUDA C** on the decode path.
-- **Note:** Keep the prompt short (~50–200 tokens) so the live visual highlights decode speed rather than prefill/TTFT (which is still slower than SGLang).
+- **Three panes**, so nothing long is typed live: an editor with the two `.vx` files side by side (Act 2, step 1), a
+  terminal with the `ptxas` commands ready (steps 2–3), and the Act 1 stream (a terminal on the GPU box, or the
+  recording).
+- **The GPU box for Act 1, if live.** An 8×H200 box costs about $12 an hour, and getting it ready takes about 45
+  minutes: on 2 Dec the weights took 35 minutes to download and glm-vx-serve 3 minutes to start. Start it about an
+  hour before the talk. A spot box can be taken back mid-talk, so record Act 1 on the same box first and keep the
+  recording as the fallback. Run the server as the published numbers were run: batch 1, no `--batch`, no `--mtp` and
+  no `--moe-mma vx16`. The vx16 kernel from Act 2 has not run end to end on 8 GPUs yet, so it is not for the stage.
+  ```bash
+  GLM_VX_TP_SPIN=0.05 host/build/glm-vx-serve --checkpoint $M --build gpu/build --front front/build/glm-vx-front \
+    --tokenizer $M/tokenizer.json --tp 8 --max-context 34816 --token-budget 34816 --max-waiting 64 \
+    --prefill-chunk 2048 --prefill-rows 2048 --prefill-attention mla_tc --prefill-wk bf16 --prefill-embed device \
+    --port 8104
+  ```
 
----
+## Slide 1 (0:00–1:00)
 
-### Act 2 — Live Compiler Proof: 1 Line of Vx → PTX → `ptxas` & `nvdisasm` (~2 min, backs up Slide 2)
+Say three things:
+- One request at a time, 8×H200, TP8, block FP8, the same as SGLang 0.5.22 without MTP.
+- 8.06 ms per token against SGLang's 9.18, and the same GSM8K score with the same script.
+- Every one of the 76 kernels the server runs is a Vx source file. Then: "Let me show you one of them."
 
-Everything in this act runs in seconds and is completely verifiable on screen:
-
-1. **Side-by-side source reveal:**
-   - Open `gpu/spawn/moe_mma/fp8_moe_mma16_down_at.vx` (the 11.6 KB, 412-instruction single-line `llvm.inline_asm` wall) next to `gpu/spawn/moe_mma/fp8_moe_vxmm16_down_at.vx` line 96:
-     ```rust
-     acc[w] = (down[tile[w]] as f32) @ (xs[w] as f32);
-     ```
-2. **Live `ptxas` register & spill showdown** (using the PTX already in `nvidia-social/kernels/moe-down/`, or recompiled live with `vxc`):
-   ```bash
-   ptxas -arch=sm_90a -v nvidia-social/kernels/moe-down/hand-ptx.compiled.ptx -o /tmp/hand.cubin
-   ptxas -arch=sm_90a -v nvidia-social/kernels/moe-down/vx-matmul.compiler.ptx -o /tmp/vx.cubin
-   nvdisasm -c /tmp/hand.cubin | grep -c HMMA
-   nvdisasm -c /tmp/vx.cubin | grep -c HMMA
-   ```
-   - Audience sees `ptxas` report live:
-     - **Hand-written PTX:** 72 registers (`.maxnreg 72` cap), **136 B spill stores, 124 B spill loads**, 16 `HMMA`
-     - **Vx `@`:** **52 registers**, **0 B spills**, 16 `HMMA`
-3. **10-second Hopper `wgmma` mic-drop:**
-   ```bash
-   ptxas -arch=sm_90a -v nvidia-social/kernels/wgmma/fp8_gemm_m64.hand-asm.ptx -o /tmp/w_hand.cubin
-   ptxas -arch=sm_90a -v nvidia-social/kernels/wgmma/fp8_gemm_m64.nvvm-ops.ptx -o /tmp/w_ops.cubin
-   diff <(nvdisasm /tmp/w_hand.cubin) <(nvdisasm /tmp/w_ops.cubin) && echo "BYTE-IDENTICAL SASS"
-   ```
-   - Shows the 131-constraint inline-asm wall replaced by typed `nvvm.wgmma.*` ops producing an **empty `nvdisasm` diff** (1528 instructions, 227 registers).
-   - *Disclose honestly:* MLIR's NVVM lowering still prints `wgmma.mma_async` as inline asm text in PTX (written by the compiler, not by hand); this matches an expert, it doesn't beat one.
-
----
-
-### Act 3 — Live H200 A/B Microbenchmark (~60 s)
-
-Run the L2-flushed TP8-rank MoE down benchmark (`6144 × 256 × 257`, `k = 9`) on a single H200:
+## Act 1: GLM-5.3 streaming (1:00–2:00)
 
 ```bash
-.venv/bin/python docs/benchmarks/2026-11-20-h200-moe-down/moe_down_bench.py \
-  --ptx gpu/build/spawn/moe_mma --rounds 3 --repeats 50
+python3 nvidia-social/stream.py --url http://127.0.0.1:8104 --max-tokens 1500 \
+  "Explain why register spills hurt tensor-core kernels on Hopper."
 ```
 
-- Prints live JSON in a few seconds showing:
-  - Numerical parity: `vxmm16_vs_mma16` `< 2e-5`
-  - Kernel time: `vxmm16` **~11.9 µs** vs `mma16` **~13.6 µs** (0.874×)
-  - Effective HBM bandwidth (`tb_per_s`)
-- Optional alternative: `pytest gpu/test_moe_mma_hardware.py` to demonstrate numerical accuracy parity directly on the GPU.
+`stream.py` prints the text as it arrives, then the time to first token and the decode speed in ms/token. Ask for
+about 1500 tokens: at 8 ms a token that streams for about 12 seconds, long enough to watch; 350 tokens would be over
+in under 3 seconds.
 
----
+What to say:
+- "One request, on 8 H200s. No PyTorch, no vLLM, no SGLang: the server and every kernel it runs are Vx. The
+  all-reduce between the GPUs is NCCL."
+- Read the ms/token it prints. Expect about 8 ms (8.06 ms was InferenceX's median at 1k in and 1k out), but say
+  "about", since a live run is one sample.
 
-## Bonus / Fallback Demos (Zero-GPU or Q&A)
+Don't:
+- Say "no CUDA C": NCCL is a CUDA library.
+- Race SGLang side by side. It needs a second 8×H200 box, and 8.06 against 9.18 ms is under half a second over 350
+  tokens, too little to see.
+- Start with a long prompt. The time to first token is behind SGLang's.
 
-### 1. PTX Pin Tests — Keeping LLVM Honest (`gpu/spawn/ptx_pins.py`)
-- Ties directly to the *"split `ld.global.nc.v4` lost its `.nc` cache hint"* war story on Slide 2.
-- Run `pytest gpu/spawn/test_ptx_pins.py` and show `gpu/spawn/ptx_pins.py`: CI pins every critical PTX instruction form (`mma`, `wgmma`, `ld.global.nc`, `shfl`, `cvt`), register count, and spill count per kernel so compiler changes can't silently regress performance.
+## Act 2: the compiler against hand-written PTX (2:00–4:30)
 
-### 2. Testing GPU Kernels on a Laptop CPU, Bit-for-Bit (`docs/blog/2026-11-16-testing-gpu-kernels-on-a-cpu.md`)
-- Run `pytest gpu` (non-hardware tests) or the tiny CPU server (`python -m glm_vx.server --tiny --backend vx`) with no GPU attached.
-- Explain how the exact same Vx GPU kernels run on a CPU via `gpu/testing/simt.cpp` (109 lines of C++, 1 OS thread per GPU lane) and `gpu/spawn/host.py`, including full CUDA-graph decode steps — a strong hook for engineers used to debugging CUDA only on rented GPU nodes.
+### Step 1: the two sources (about 40 s)
 
----
+Open them side by side:
+- `gpu/spawn/moe_mma/fp8_moe_mma16_down_at.vx`, **line 45**, with word wrap on: the hand-written warp body is one
+  `llvm.inline_asm` string, 11.6 KB on one line, 408 PTX instructions. Scroll it once; that is the point.
+- `gpu/spawn/moe_mma/fp8_moe_vxmm16_down_at.vx`, **lines 52–99**: the same warp body in 48 lines of Vx. The
+  tensor-core work is line 96:
+  ```rust
+  acc[w] = (down[tile[w]] as f32) @ (xs[w] as f32);
+  ```
 
-## Demo-Day Checklist & Risk Mitigation
+Say: "Same job, the MoE down projection for one token. On the left, an expert wrote the PTX. On the right, a matmul
+between a tile of FP8 weights in HBM and the activations in shared memory, and the compiler writes the PTX."
 
-- [ ] **Pre-warm `glm-vx-serve --tp 8`** on the 8×H200 pod before the session starts (~3 min cold start).
-- [ ] **Verify `nvidia-social/kernels/` + `ptxas`/`nvdisasm` locally** (or in a separate warm machine) so Act 2 and the PTX pin / CPU-emulator fallbacks work even if SSH to the 8×H200 pod drops.
-- [ ] **Pre-stage 3 tmux panes** to avoid live typing long paths:
-  1. Pane 1: Live `glm-vx-serve` streaming client (Act 1)
-  2. Pane 2: Side-by-side `fp8_moe_mma16_down_at.vx` vs `fp8_moe_vxmm16_down_at.vx` (Act 2)
-  3. Pane 3: `ptxas` / `nvdisasm` / `diff` + `moe_down_bench.py` (Acts 2 & 3)
-- [ ] **Keep claims aligned with `nvidia-social/README.md`:** don't claim "zero" PTX, TTFT, batched throughput, or MTP.
+### Step 2: ptxas, registers and spills (about 60 s)
+
+```bash
+$PTXAS -arch=sm_90a -v $K/moe-down/hand-ptx.compiled.ptx -o /tmp/hand.cubin 2>&1 | grep -E 'registers|spill'
+$PTXAS -arch=sm_90a -v $K/moe-down/vx-matmul.compiler.ptx -o /tmp/vx.cubin 2>&1 | grep -E 'registers|spill'
+$NVDISASM -c /tmp/hand.cubin | grep -c HMMA
+$NVDISASM -c /tmp/vx.cubin | grep -c HMMA
+```
+
+What it prints (ptxas 13.1):
+```
+    120 bytes stack frame, 136 bytes spill stores, 124 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 120 bytes cumulative stack size, 576 bytes smem
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 42176 bytes smem
+16
+16
+```
+
+Say:
+- "Both do the same 16 tensor-core instructions."
+- "The hand-written one is capped at 72 registers and spills to the stack. The compiler's uses 52 and doesn't spill:
+  it converts the activations once a block, in shared memory, where the hand-written one did it in every lane."
+- "On an H200: 11.90 µs against 13.61, and the 12-layer decode step 3.4% faster." Those are the measured numbers from
+  report.md §5.1; Act 2 doesn't rerun them.
+
+### Step 3: Hopper's wgmma, without the asm (about 30 s)
+
+```bash
+$PTXAS -arch=sm_90a -v $K/wgmma/fp8_gemm_m64.hand-asm.ptx -o /tmp/w_hand.cubin 2>&1 | grep registers
+$PTXAS -arch=sm_90a -v $K/wgmma/fp8_gemm_m64.nvvm-ops.ptx -o /tmp/w_ops.cubin 2>&1 | grep registers
+diff <($NVDISASM /tmp/w_hand.cubin) <($NVDISASM /tmp/w_ops.cubin) && echo "BYTE-IDENTICAL SASS"
+```
+
+It prints `Used 227 registers` twice, then `BYTE-IDENTICAL SASS`.
+
+Say: "The FP8 GEMM's wgmma was six asm blocks with 131 operand constraints. Now it is typed MLIR NVVM ops, and the
+machine code is byte for byte the same." Then say it straight: this one matches the expert, it doesn't beat them, and
+MLIR still prints `wgmma.mma_async` as inline asm text in the PTX. The compiler writes that text, not a person.
+
+## If asked
+
+- **Does the server you just showed run the Vx kernel?** Not yet. The published numbers use the hand-written MoE
+  down kernel. The Vx one is on main behind `--moe-mma vx16`: 3.4% faster on a 12-layer decode step, not yet
+  measured end to end on 8 GPUs.
+- **Is it zero PTX?** No. On main, 18 places in 14 kernel files still have inline PTX. With `--moe-mma vx16`, the
+  batch-1 decode step has 2 small ones: a routing helper of about 45 instructions (Vx has no ballot or `bfind` yet;
+  five plain-Vx versions ran 0.4–27% slower) and one `%laneid` line (report.md §6).
+- **"Hand-written"?** `gen_moe_mma.py` writes the string out, unrolling PTX that a person wrote: a person chose
+  every one of the 408 instructions, and LLVM can't see inside the string.
+- **Time to first token, many users at once, MTP?** Behind SGLang, or not measured like for like. Not claimed
+  (report.md §2 and §4).
+- **The kernel times, live?** `docs/benchmarks/2026-11-20-h200-moe-down/moe_down_bench.py --ptx DIR` on one H200,
+  with the `moe_mma` kernels built. It prints both kernels' µs and that their outputs agree.
+- **How do you keep LLVM from undoing this?** `gpu/spawn/ptx_pins.py` and `test_ptx_pins.py` pin the instruction
+  forms, registers and spills of 20 kernels (the FP8 GEMMs and the indexer, not the MoE down kernels). They caught a
+  16-byte load that LLVM split and that lost its `.nc` hint.
+- **How do you debug kernels without a GPU?** The same Vx kernels run on a CPU, one thread a lane
+  (`docs/blog/2026-11-16-testing-gpu-kernels-on-a-cpu.md`).
+
+## What changed from the first draft
+
+- Cut to fit 1 + 3–4 minutes: the microbenchmark is a Q&A answer now, since its numbers are already said, and the
+  PTX-pin and CPU demos too.
+- "412 instructions" was 412 statements: 4 of them are `.reg` declarations, so 408 instructions.
+- No "no CUDA C" claim (NCCL), no SGLang race, 1500 tokens instead of 350, and the server runs without
+  `--moe-mma vx16`.
+- `stream.py` is the client that prints ms/token; there was none.
+- The kernel line numbers are main's (line 45, lines 52–99), and `ptxas`/`nvdisasm` have their full paths.
+- `slides.pptx` is an older draft; present from `slides.pdf` or `slides.html`.
