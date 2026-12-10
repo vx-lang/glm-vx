@@ -1243,8 +1243,9 @@ pub fn moe_rows(e : &mut Engine, l : i32, norm : i32, x_rows : i64, count : i64,
   // --batch-moe loop (a batched pass's): gate and up in one launch, down's column tiles in moe_groups groups.
   let loop_groups = if tight && e.pf[0].bt.len() > 0 { e.pf[0].bt[0].moe_groups } else { 0i64 };
   if loop_groups > 0i64 {
+    let gu_groups = e.pf[0].bt[0].gu_groups;
     grouped_loop(e, a_codes, a_scales, la.gate, la.up, 2i64, g, u, false, meta[2], inter, hidden, total, capacity, pairs,
-                 1i64, true)?;
+                 gu_groups, true)?;
   } else {
     grouped_gemm(e, a_codes, a_scales, la.gate, g, false, meta[2], inter, hidden, total, capacity, pairs, true)?;
     grouped_gemm(e, a_codes, a_scales, la.up, u, false, meta[2], inter, hidden, total, capacity, pairs, !tight)?;
@@ -1584,6 +1585,9 @@ pub fn enable_batch(e : &mut Engine, build : &Folder, slots : i64, rows : i64, g
     argmax : spawn_k(e, &spawn_dir, lit("argmax_pair_rows" as *const u8, 16))?,
     combine : spawn_k(e, &spawn_dir, lit("moe_combine_cols_bf16" as *const u8, 21))?,
     moe_groups : moe_groups,
+    // 2: gate's and up's two column tiles (an expert width of 256) a CTA each, twice the active CTAs at small batches:
+    // the batched step 4.761 -> 4.648 ms at 16 sequences (one H200, 12-layer proxy), the same tokens.
+    gu_groups : 2i64,
     tile_plan : spawn_k(e, &spawn_dir, lit("moe_tile_plan" as *const u8, 13))?,
     grouped_loop : spawn_k(e, &spawn_dir, lit("fp8_gemm/fp8_gemm_grouped_loop_m64" as *const u8, 34))?,
   };

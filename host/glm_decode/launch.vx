@@ -890,6 +890,8 @@ struct Batch {
   // tile (grid); G > 0, fp8_gemm_grouped_loop_m64, gate and up in one launch with a CTA running all of a matrix's
   // column tiles, down's in G groups a CTA each (loop, the default with G 3), on moe_tile_plan's table.
   moe_groups : i64,
+  // glm_decode --batch-moe-gu-groups G: gate's and up's column tiles in G groups (default 2; 1 when G does not divide them).
+  gu_groups : i64,
   tile_plan : i32,
   grouped_loop : i32,
 }
