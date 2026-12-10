@@ -1,0 +1,13 @@
+start 03:36:26 gpus=8
+ready 04:11:47: hf rc=0 2128s 755663755813 bytes DL-OK 04:11:42 
+== A: the Python engine, 04:11:58
+  up after 75s 04:13:13, model id glm-5.3-vx-experimental: {"preloaded_weight_bytes": 96350674752, "preload_seconds": 60.413}
+A-py-replies rc=0 21s :: 10 of 10 requests the same
+  stopped, GPUs idle 04:13:46
+== B: glm-vx-serve, 04:13:56
+  up after 180s 04:16:56, model id glm-5.3-vx-experimental: {"preloaded_weight_bytes": 96494577024, "preload_seconds": 41.988522827}
+B-vx-replies rc=0 20s :: 10 of 10 requests the same
+B-same-as-python rc=0 0s :: 10 of 10 requests the same as the Python engine (10 from glm-vx-serve)
+B-1k1k-c1 rc=0 95s :: completed 10/10 in 77s; tput/GPU 29.91 (output 15.01); intvty median 124.1 p90 123.7 tok/s/user; TTFT median 0.248 p90 0.2645 s; E2EL median 7.548 s; in 9149 out 9214 tokens
+B-8k1k-c1 rc=0 216s :: completed 10/10 in 178s; tput/GPU 58.5 (output 6.535); intvty median 112.5 p90 112.4 tok/s/user; TTFT median 9.448 p90 10.17 s; E2EL median 17.77 s; in 73973 out 9303 tokens
+B-8k1k-c4 rc=0 852s :: completed 40/40 in 703s; tput/GPU 58.86 (output 6.548); intvty median 112.6 p90 112.4 tok/s/user; TTFT median 61.66 p90 64.36 s; E2EL median 69.81 s; in 294050 out 36805 tokens

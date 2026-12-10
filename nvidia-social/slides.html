@@ -1,0 +1,1319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Handing the PTX Back to the Compiler — glm-vx on 8×H200</title>
+<style>
+  :root {
+    --bg-outer: #05070a;
+    --bg-slide: #0b0f14;
+    --bg-card: #121821;
+    --bg-card-alt: #151d28;
+    --bg-code: #090d12;
+    --border: #233042;
+    --border-strong: #32445d;
+    --green: #76b900;
+    --green-bright: #9be01f;
+    --green-dim: rgba(118, 185, 0, 0.14);
+    --green-border: rgba(118, 185, 0, 0.42);
+    --cyan: #38bdf8;
+    --cyan-dim: rgba(56, 189, 248, 0.12);
+    --cyan-border: rgba(56, 189, 248, 0.35);
+    --amber: #f59e0b;
+    --amber-dim: rgba(245, 158, 11, 0.12);
+    --amber-border: rgba(245, 158, 11, 0.38);
+    --slate: #64748b;
+    --text: #f8fafc;
+    --text-sec: #cbd5e1;
+    --text-muted: #8b9bb4;
+    --font-sans: "Lato", "Liberation Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "DejaVu Sans Mono", "Liberation Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: var(--bg-outer);
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  /* Toolbar (hidden when printing) */
+  .toolbar {
+    position: fixed;
+    bottom: 14px;
+    right: 18px;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    background: rgba(18, 24, 33, 0.9);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    backdrop-filter: blur(8px);
+    font-size: 12px;
+    color: var(--text-sec);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+
+  .toolbar button {
+    background: #1b2432;
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .toolbar button:hover {
+    background: #243144;
+    border-color: var(--green);
+  }
+
+  .toolbar button.active {
+    background: var(--green-dim);
+    border-color: var(--green);
+    color: var(--green-bright);
+  }
+
+  .toolbar .page-indicator {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 0 6px;
+    color: var(--text-muted);
+  }
+
+  /* Viewport wrapper for presentation mode */
+  .deck {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+
+  .slide-stage {
+    width: 1280px;
+    height: 720px;
+    position: relative;
+    transform-origin: center center;
+  }
+
+  .slide {
+    width: 1280px;
+    height: 720px;
+    background:
+      radial-gradient(900px 420px at 92% -10%, rgba(118, 185, 0, 0.10), transparent 62%),
+      radial-gradient(700px 360px at 4% 108%, rgba(56, 189, 248, 0.07), transparent 60%),
+      var(--bg-slide);
+    border: 1px solid #1d2736;
+    padding: 20px 32px 46px 32px;
+    display: none;
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  }
+
+  .slide.active {
+    display: block;
+  }
+
+  /* Overview mode (both slides stacked & scrollable) */
+  body.overview {
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  body.overview .deck {
+    height: auto;
+    padding: 28px 20px 84px 20px;
+  }
+
+  body.overview .slide-stage {
+    width: auto;
+    height: auto;
+    transform: none !important;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 28px;
+  }
+
+  body.overview .slide {
+    display: block;
+    border-radius: 6px;
+  }
+
+  /* Print mode: exact 2-page 16:9 PDF */
+  @page {
+    size: 1280px 720px;
+    margin: 0;
+  }
+
+  @media print {
+    html, body {
+      width: 1280px;
+      height: auto;
+      background: var(--bg-slide);
+      overflow: visible !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar { display: none !important; }
+    .deck {
+      display: block !important;
+      padding: 0 !important;
+      width: 1280px !important;
+      height: auto !important;
+    }
+    .slide-stage {
+      width: 1280px !important;
+      height: auto !important;
+      transform: none !important;
+      display: block !important;
+    }
+    .slide {
+      display: block !important;
+      width: 1280px !important;
+      height: 720px !important;
+      border: none !important;
+      box-shadow: none !important;
+      page-break-after: always;
+      break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .slide:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+  }
+
+  /* Top accent bar */
+  .slide::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: linear-gradient(90deg, var(--green) 0%, #9be01f 42%, var(--cyan) 100%);
+  }
+
+  /* Header */
+  .slide-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+  }
+
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--green-bright);
+    text-transform: uppercase;
+    margin-bottom: 5px;
+  }
+
+  .eyebrow .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+    display: inline-block;
+  }
+
+  .slide-title {
+    font-size: 27px;
+    font-weight: 900;
+    letter-spacing: -0.02em;
+    line-height: 1.12;
+    color: var(--text);
+  }
+
+  .slide-subtitle {
+    margin-top: 4px;
+    font-size: 13.5px;
+    color: var(--text-sec);
+    line-height: 1.3;
+  }
+
+  .slide-subtitle strong {
+    color: var(--green-bright);
+    font-weight: 700;
+  }
+
+  .slide-num {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-muted);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    padding: 5px 10px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+
+  /* KPI Strip (Slide 1) */
+  .kpi-row {
+    display: flex;
+    gap: 13px;
+    margin-top: 12px;
+    align-items: stretch;
+  }
+
+  .kpi-card {
+    flex: 1 1 0;
+    display: block;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-left: 3.5px solid var(--green);
+    border-radius: 8px;
+    padding: 10px 13px 11px 13px;
+  }
+
+  .kpi-card.cyan { border-left-color: var(--cyan); }
+
+  .kpi-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  .kpi-val {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 900;
+    color: var(--green-bright);
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+
+  .kpi-card.cyan .kpi-val { color: var(--cyan); }
+
+  .kpi-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .kpi-desc {
+    font-size: 11.4px;
+    color: var(--text-sec);
+    line-height: 1.35;
+  }
+
+  .kpi-desc strong { color: var(--text); }
+
+  /* Two-column layout */
+  .grid-2 {
+    display: flex;
+    gap: 14px;
+    margin-top: 13px;
+    align-items: stretch;
+  }
+
+  .grid-s1 > .panel:first-child { flex: 1.04 1 0; }
+  .grid-s1 > .panel:last-child { flex: 0.96 1 0; }
+
+  .panel {
+    display: block;
+    min-width: 0;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 13px 15px 14px 15px;
+  }
+
+  .panel-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #1d2838;
+  }
+
+  .panel-title {
+    font-size: 12.6px;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .panel-badge {
+    font-family: var(--font-mono);
+    font-size: 9.8px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--green-dim);
+    color: var(--green-bright);
+    border: 1px solid var(--green-border);
+    white-space: nowrap;
+  }
+
+  .panel-badge.cyan {
+    background: var(--cyan-dim);
+    color: var(--cyan);
+    border-color: var(--cyan-border);
+  }
+
+  .panel-badge.amber {
+    background: var(--amber-dim);
+    color: #fbbf24;
+    border-color: var(--amber-border);
+  }
+
+  /* Chart legend */
+  .legend {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 10.2px;
+    color: var(--text-sec);
+    white-space: nowrap;
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .swatch {
+    width: 10px;
+    height: 10px;
+    flex-shrink: 0;
+    border-radius: 2px;
+    display: inline-block;
+  }
+
+  .swatch.vx { background: var(--green); }
+  .swatch.sg { background: var(--slate); }
+
+  /* Bar chart rows */
+  .chart-rows {
+    display: block;
+    margin-top: 4px;
+  }
+
+  .chart-row {
+    display: block;
+  }
+
+  .chart-row + .chart-row {
+    margin-top: 13px;
+  }
+
+  .chart-row-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 11.8px;
+    margin-bottom: 5px;
+  }
+
+  .chart-label {
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .chart-sub {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    font-weight: 400;
+    margin-left: 5px;
+  }
+
+  .delta-pill {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 800;
+    color: var(--green-bright);
+    background: var(--green-dim);
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .bars {
+    display: block;
+  }
+
+  .bar-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .bar-line + .bar-line {
+    margin-top: 5px;
+  }
+
+  .bar-name {
+    width: 56px;
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 10.2px;
+    color: var(--text-muted);
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .bar-name.vx { color: var(--green-bright); font-weight: 700; }
+
+  .bar-track {
+    flex: 1;
+    height: 12px;
+    background: #0c1118;
+    border-radius: 3px;
+    overflow: hidden;
+    border: 1px solid #1c2635;
+  }
+
+  .bar-fill {
+    height: 100%;
+    border-radius: 2px;
+  }
+
+  .bar-fill.vx {
+    background: linear-gradient(90deg, #5d9400 0%, var(--green) 60%, var(--green-bright) 100%);
+  }
+
+  .bar-fill.sg {
+    background: linear-gradient(90deg, #475569 0%, #64748b 100%);
+  }
+
+  .bar-val {
+    width: 128px;
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-sec);
+    white-space: nowrap;
+  }
+
+  .bar-val.vx { color: var(--text); font-weight: 700; }
+
+  /* Vx callout box */
+  .callout-vx {
+    margin-top: 18px;
+    padding: 10px 12px;
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px solid var(--cyan-border);
+    border-radius: 7px;
+    font-size: 11.4px;
+    line-height: 1.4;
+    color: var(--text-sec);
+  }
+
+  .callout-vx strong { color: var(--cyan); }
+  .callout-vx code {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text);
+    background: rgba(15, 23, 42, 0.85);
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+
+  /* Profile comparison table (Slide 1 right) */
+  .cmp-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.1px;
+    line-height: 1.3;
+  }
+
+  .cmp-table th {
+    text-align: left;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    padding: 4px 7px 5px 7px;
+    border-bottom: 1px solid var(--border-strong);
+  }
+
+  .cmp-table th.vx-col { color: var(--green-bright); }
+
+  .cmp-table td {
+    padding: 8.5px 7px;
+    vertical-align: top;
+    border-bottom: 1px solid #1b2534;
+    color: var(--text-sec);
+  }
+
+  .cmp-table tr:last-child td { border-bottom: none; }
+
+  .cmp-table td.part {
+    font-weight: 800;
+    color: var(--text);
+    white-space: nowrap;
+    width: 92px;
+  }
+
+  .cmp-table td.part span {
+    display: block;
+    font-size: 9.8px;
+    font-weight: 400;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+
+  .cmp-table td.vx-cell {
+    color: #e2f5c4;
+    background: rgba(118, 185, 0, 0.05);
+  }
+
+  .cmp-table td.vx-cell strong { color: var(--green-bright); }
+
+  .takeaway-strip {
+    margin-top: 14px;
+    padding: 10px 12px;
+    background: rgba(118, 185, 0, 0.09);
+    border: 1px solid var(--green-border);
+    border-radius: 7px;
+    font-size: 11.4px;
+    line-height: 1.38;
+    color: var(--text-sec);
+  }
+
+  .takeaway-strip strong { color: var(--green-bright); }
+
+  /* SLIDE 2 SPECIFIC */
+  .showcase-panel {
+    display: block;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 14px 11px 14px;
+    margin-top: 10px;
+  }
+
+  .code-3 {
+    display: flex;
+    gap: 10px;
+    align-items: stretch;
+    margin-top: 8px;
+  }
+
+  .code-card {
+    flex: 1.15 1 0;
+    min-width: 0;
+    display: block;
+    background: var(--bg-code);
+    border: 1px solid #1e2a3b;
+    border-top: 2.5px solid var(--slate);
+    border-radius: 7px;
+    padding: 8px 10px 9px 10px;
+  }
+
+  .code-card.vx {
+    flex: 0.78 1 0;
+    border-top-color: var(--green);
+    background: linear-gradient(180deg, rgba(118, 185, 0, 0.08) 0%, #090d12 52%);
+  }
+
+  .code-card.compiler {
+    flex: 1.15 1 0;
+    border-top-color: var(--cyan);
+  }
+
+  .code-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .code-label {
+    font-size: 11.2px;
+    font-weight: 800;
+    color: var(--text);
+  }
+
+  .code-card.vx .code-label { color: var(--green-bright); }
+  .code-card.compiler .code-label { color: var(--cyan); }
+
+  .code-meta {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+  }
+
+  pre.code {
+    font-family: var(--font-mono);
+    font-size: 9.6px;
+    line-height: 1.38;
+    color: #dbeafe;
+    white-space: pre;
+    overflow: hidden;
+  }
+
+  pre.code.vx-big {
+    font-size: 10.8px;
+    line-height: 1.4;
+    color: var(--green-bright);
+    padding: 7px 8px;
+    background: rgba(118, 185, 0, 0.08);
+    border: 1px solid rgba(118, 185, 0, 0.25);
+    border-radius: 5px;
+    white-space: pre-wrap;
+    margin: 2px 0;
+  }
+
+  .tok-op { color: #7dd3fc; font-weight: 700; }
+  .tok-mma { color: #a3e635; font-weight: 700; }
+  .tok-cmt { color: #64748b; }
+  .tok-reg { color: #fcd34d; }
+
+  .vx-note {
+    margin-top: 7px;
+    font-size: 10.6px;
+    line-height: 1.35;
+    color: var(--text-sec);
+  }
+
+  .vx-note strong { color: var(--text); }
+
+  /* Measurements strip (Slide 2) */
+  .metrics-5 {
+    display: flex;
+    gap: 9px;
+    margin-top: 9px;
+  }
+
+  .metric-box {
+    flex: 1 1 0;
+    min-width: 0;
+    display: block;
+    background: var(--bg-card-alt);
+    border: 1px solid #223044;
+    border-radius: 7px;
+    padding: 7px 10px;
+  }
+
+  .metric-k {
+    display: block;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    margin-bottom: 3px;
+  }
+
+  .metric-v {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 900;
+    color: var(--green-bright);
+    white-space: nowrap;
+    margin-bottom: 2px;
+  }
+
+  .metric-sub {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 9.6px;
+    color: var(--text-sec);
+    white-space: nowrap;
+  }
+
+  /* Bottom row Slide 2 */
+  .grid-s2-bottom {
+    display: flex;
+    gap: 13px;
+    margin-top: 11px;
+    align-items: stretch;
+  }
+
+  .grid-s2-bottom > .panel:first-child { flex: 0.96 1 0; }
+  .grid-s2-bottom > .panel:last-child { flex: 1.04 1 0; }
+
+  .mini-list {
+    display: block;
+  }
+
+  .proof-item {
+    display: block;
+    background: #0e141d;
+    border: 1px solid #202d40;
+    border-left: 3px solid var(--cyan);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 10.8px;
+    line-height: 1.35;
+    color: var(--text-sec);
+  }
+
+  .proof-item + .proof-item {
+    margin-top: 9px;
+  }
+
+  .proof-item.amber { border-left-color: var(--amber); }
+
+  .proof-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 3px;
+  }
+
+  .proof-title {
+    font-weight: 800;
+    color: var(--text);
+    font-size: 11.4px;
+  }
+
+  .proof-stat {
+    font-family: var(--font-mono);
+    font-size: 10.4px;
+    font-weight: 700;
+    color: var(--cyan);
+    white-space: nowrap;
+  }
+
+  .proof-item.amber .proof-stat { color: #fbbf24; }
+
+  .proof-item code {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: #e2e8f0;
+    background: #172130;
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+
+  .proof-item em {
+    color: var(--text-muted);
+    font-style: normal;
+  }
+
+  .bullet-list {
+    list-style: none;
+    display: block;
+    font-size: 10.8px;
+    line-height: 1.34;
+    color: var(--text-sec);
+  }
+
+  .bullet-list li {
+    padding-left: 13px;
+    position: relative;
+  }
+
+  .bullet-list li + li {
+    margin-top: 6px;
+  }
+
+  .bullet-list li::before {
+    content: "▸";
+    position: absolute;
+    left: 0;
+    color: var(--amber);
+    font-weight: 900;
+  }
+
+  .bullet-list li strong { color: var(--text); }
+  .bullet-list li code {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.12);
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+
+  .roadmap-box {
+    margin-top: 9px;
+    padding: 8px 10px;
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid var(--amber-border);
+    border-radius: 6px;
+    font-size: 10.4px;
+    line-height: 1.35;
+    color: var(--text-sec);
+  }
+
+  .roadmap-box strong { color: #fbbf24; }
+
+  /* Footer */
+  .slide-footer {
+    position: absolute;
+    bottom: 13px;
+    left: 32px;
+    right: 32px;
+    padding-top: 7px;
+    border-top: 1px solid #1c2635;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    font-size: 10.2px;
+    color: var(--text-muted);
+  }
+
+  .slide-footer .mono {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: #94a3b8;
+  }
+</style>
+</head>
+<body>
+
+<div class="deck">
+  <div class="slide-stage" id="stage">
+
+    <!-- ==================== SLIDE 1 ==================== -->
+    <section class="slide active" data-slide="1">
+      <div>
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow"><span class="dot"></span>GLM-5.3 Block FP8 &nbsp;·&nbsp; 8×H200 SXM (NVLink) &nbsp;·&nbsp; TP8 &nbsp;·&nbsp; Dec 2026</div>
+            <h1 class="slide-title">Handing the PTX Back to the Compiler</h1>
+            <p class="slide-subtitle">Serving GLM-5.3 <strong>7–12% faster than SGLang at batch-1 decode</strong> with all 76 server kernels written in Vx</p>
+          </div>
+          <div class="slide-num">01 / 02</div>
+        </div>
+
+        <!-- KPI Strip -->
+        <div class="kpi-row">
+          <div class="kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-val">8.06 ms/tok</span>
+              <span class="kpi-tag">124.1 tok/s/user</span>
+            </div>
+            <div class="kpi-desc"><strong>12% less time per token</strong> than SGLang's 9.18 ms at 1k/1k; <strong>7% less</strong> with SGLang's own client on both sides (8.55 vs 9.18 ms).</div>
+          </div>
+
+          <div class="kpi-card cyan">
+            <div class="kpi-top">
+              <span class="kpi-val">0.915–0.920</span>
+              <span class="kpi-tag">GSM8K 5-shot</span>
+            </div>
+            <div class="kpi-desc">Matches SGLang (<strong>0.915</strong>, same 200-question script). Same FP8 weights, no FP4; activations stay <strong>wider</strong> than SGLang's FP8.</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-val">76 / 76</span>
+              <span class="kpi-tag">Served kernels in Vx</span>
+            </div>
+            <div class="kpi-desc">Inline PTX inside them: <strong>99</strong> blocks (Nov) → <strong>26</strong> on <code>main</code>. The batch-1 step keeps <strong>2 small ones</strong> on the in-progress branch.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main 2-column content -->
+      <div class="grid-2 grid-s1">
+        <!-- Left: Benchmark Chart -->
+        <div class="panel">
+          <div class="panel-hdr">
+            <span class="panel-title">Batch-1 Decode Latency (ms/tok, lower is better)</span>
+            <div class="legend" style="margin-right: 14px;">
+              <span class="legend-item"><span class="swatch vx"></span>glm-vx</span>
+              <span class="legend-item"><span class="swatch sg"></span>SGLang</span>
+            </div>
+          </div>
+
+          <div class="chart-rows">
+            <!-- Row 1 -->
+            <div class="chart-row">
+              <div class="chart-row-head">
+                <div><span class="chart-label">1k in / 1k out</span><span class="chart-sub">glm-vx: InferenceX client, 2 Dec · SGLang: its own</span></div>
+                <span class="delta-pill">−12% latency</span>
+              </div>
+              <div class="bars">
+                <div class="bar-line">
+                  <span class="bar-name vx">glm-vx</span>
+                  <div class="bar-track"><div class="bar-fill vx" style="width: 80.6%;"></div></div>
+                  <span class="bar-val vx">8.06 ms · 124.1 t/s</span>
+                </div>
+                <div class="bar-line">
+                  <span class="bar-name">SGLang</span>
+                  <div class="bar-track"><div class="bar-fill sg" style="width: 91.8%;"></div></div>
+                  <span class="bar-val">9.18 ms · 108.9 t/s</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Row 2 -->
+            <div class="chart-row">
+              <div class="chart-row-head">
+                <div><span class="chart-label">1000 in / 1000 out</span><span class="chart-sub">SGLang client (like-for-like), 19 Nov</span></div>
+                <span class="delta-pill">−7% latency</span>
+              </div>
+              <div class="bars">
+                <div class="bar-line">
+                  <span class="bar-name vx">glm-vx</span>
+                  <div class="bar-track"><div class="bar-fill vx" style="width: 85.5%;"></div></div>
+                  <span class="bar-val vx">8.55 ms</span>
+                </div>
+                <div class="bar-line">
+                  <span class="bar-name">SGLang</span>
+                  <div class="bar-track"><div class="bar-fill sg" style="width: 91.8%;"></div></div>
+                  <span class="bar-val">9.18 ms</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Row 3 -->
+            <div class="chart-row">
+              <div class="chart-row-head">
+                <div><span class="chart-label">ShareGPT (50 convs)</span><span class="chart-sub">SGLang client, 19 Nov</span></div>
+                <span class="delta-pill">−7% latency</span>
+              </div>
+              <div class="bars">
+                <div class="bar-line">
+                  <span class="bar-name vx">glm-vx</span>
+                  <div class="bar-track"><div class="bar-fill vx" style="width: 83.4%;"></div></div>
+                  <span class="bar-val vx">8.34 ms</span>
+                </div>
+                <div class="bar-line">
+                  <span class="bar-name">SGLang</span>
+                  <div class="bar-track"><div class="bar-fill sg" style="width: 90.0%;"></div></div>
+                  <span class="bar-val">9.00 ms</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Row 4 -->
+            <div class="chart-row">
+              <div class="chart-row-head">
+                <div><span class="chart-label">8k in / 1k out</span><span class="chart-sub">InferenceX, 2 Dec</span></div>
+                <span class="delta-pill">below SGLang's 1k &amp; 32k</span>
+              </div>
+              <div class="bars">
+                <div class="bar-line">
+                  <span class="bar-name vx">glm-vx</span>
+                  <div class="bar-track"><div class="bar-fill vx" style="width: 88.9%;"></div></div>
+                  <span class="bar-val vx">8.89 ms · 112.5 t/s</span>
+                </div>
+                <div class="bar-line">
+                  <span class="bar-name">SGLang</span>
+                  <div class="bar-track"></div>
+                  <span class="bar-val">not run at 8k</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="callout-vx">
+            <strong>Vx in one sentence:</strong> A systems language where GPU memory spaces and device topology live in the type system — <code>spawn</code> maps work to blocks, subgroups &amp; lanes, and <code>@</code> is a tile matmul the compiler lowers to tensor-core PTX.
+          </div>
+        </div>
+
+        <!-- Right: Why Faster at Batch 1 -->
+        <div class="panel">
+          <div class="panel-hdr">
+            <span class="panel-title">Where the Batch-1 Lead Comes From (1k-ctx Kernel Profile)</span>
+            <span class="panel-badge">nsys, 18 Nov</span>
+          </div>
+
+          <table class="cmp-table">
+            <thead>
+              <tr>
+                <th>Step Part</th>
+                <th>SGLang 0.5.22</th>
+                <th class="vx-col">glm-vx (Vx kernels)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="part">MoE Experts<span>biggest cost</span></td>
+                <td><strong>~4 ms</strong>: generic Triton GEMM (2/layer), separate SwiGLU, sum-reduce &amp; FP8 act-quant before each GEMM</td>
+                <td class="vx-cell"><strong>2 fused kernels/layer</strong>: SwiGLU fused in gate/up, weighted sum fused in down; FP8 weights → f16 in registers (<strong>no FP8 act-quant</strong>); tensor-core down</td>
+              </tr>
+              <tr>
+                <td class="part">Dense FP8<span>linear layers</span></td>
+                <td>DeepGEMM 64+ row tiles (mostly wasted at M=1) + <strong>~0.9 ms</strong> activation quantization</td>
+                <td class="vx-cell"><strong>Matrix-vector kernels</strong> that read each weight once; activations stay in <strong>f32</strong> (no quant pass, higher precision)</td>
+              </tr>
+              <tr>
+                <td class="part">Attention<span>MLA decode</span></td>
+                <td>FlashAttention-3 + combine &amp; prepare kernels (<strong>~1.5 ms</strong>)</td>
+                <td class="vx-cell">Single-query MLA tensor-core kernel (<code>mla_tc_at</code>), <strong>~0.65 ms</strong></td>
+              </tr>
+              <tr>
+                <td class="part">Launches &amp; Comm<span>per step</span></td>
+                <td><strong>2,280</strong> kernels/step; fused all-reduce+norm ~8.6 µs; async host</td>
+                <td class="vx-cell"><strong>1,521</strong> kernels in <strong>1 CUDA graph</strong>; fused norm/router/top-k; NVLink 5.1 µs + norm 2.9 µs; GPU decode loop</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="takeaway-strip">
+            <strong>Core insight:</strong> Kernels shaped for one token per step are the obvious idea; what Vx changes is their cost. Most glm-vx kernels above are <strong>25–130 lines of Vx</strong>, so we could measure and iterate: with SGLang's own client, <strong>10.45 ms</strong>/token on 18 Nov (14% behind SGLang) → <strong>8.55 ms</strong> on 19 Nov (7% ahead), a handful of kernel changes later.
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-footer">
+        <span>SGLang 0.5.22, no speculative decoding (18 Nov). Same 8×H200, TP8 &amp; FP8 weights. Batch-1 step launches Vx kernels only (prefill/batched also use cuBLASLt).</span>
+        <span class="mono">report.md §1, §3 · sglang-comparison.md</span>
+      </footer>
+    </section>
+
+    <!-- ==================== SLIDE 2 ==================== -->
+    <section class="slide" data-slide="2">
+      <div>
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow"><span class="dot"></span>Compiler Evidence &nbsp;·&nbsp; sm_90a (ptxas 13.1) &nbsp;·&nbsp; MoE Down + wgmma + Honest Limits</div>
+            <h1 class="slide-title">48 Lines of Vx Beat 412 Hand-Written PTX Instructions</h1>
+            <p class="slide-subtitle">Compiler-emitted PTX wins the hot MoE down kernel, matches Hopper <strong>wgmma</strong> byte-for-byte, and shows exactly where PTX still stays</p>
+          </div>
+          <div class="slide-num">02 / 02</div>
+        </div>
+
+        <!-- Top Showcase: MoE Down Projection -->
+        <div class="showcase-panel">
+          <div class="panel-hdr" style="margin-bottom: 0; padding-bottom: 6px;">
+            <span class="panel-title">Hot Kernel: MoE Down Projection — 75 layers/step · 6144 rows × 256 width · 9 experts (8 routed + 1 shared)</span>
+            <span class="panel-badge">fp8_moe_vxmm16_down_at vs fp8_moe_mma16_down_at</span>
+          </div>
+
+          <div class="code-3">
+            <!-- Hand PTX -->
+            <div class="code-card">
+              <div class="code-head">
+                <span class="code-label">Hand-Written PTX</span>
+                <span class="code-meta">412 instrs · 11.6 KB inline_asm</span>
+              </div>
+<pre class="code"><span class="tok-op">ld.global.nc.L1::no_allocate.v4.u32</span> {a0..a3},[$1+0];
+<span class="tok-cmt">// each lane: max |x| over its own 32 values</span>
+abs.f32 m,x0; abs.f32 t,x1; max.f32 m,m,t; ...
+mov.b32 {lo,hi}, a0;
+<span class="tok-op">cvt.rn.f16x2.e4m3x2</span> u0, lo; <span class="tok-op">cvt.rn.f16x2.e4m3x2</span> u1, hi;
+<span class="tok-mma">mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32</span>
+    {c0..c3}, {u0,u2,u1,u3}, {b0,b1}, {c0..c3};</pre>
+            </div>
+
+            <!-- Vx Source -->
+            <div class="code-card vx">
+              <div class="code-head">
+                <span class="code-label">Vx Source (line 96)</span>
+                <span class="code-meta">1 matmul line</span>
+              </div>
+<pre class="code vx-big">acc[w] = (down[tile[w]] as f32)
+       @ (xs[w] as f32);</pre>
+              <div class="vx-note">
+                <strong>Why it wins:</strong> activations convert to f16 <strong>once per block</strong> into smem, not in every lane (SASS: <strong>6 FMNMX / 22 FMUL</strong> vs 69 / 67), and <strong>no spills</strong>. A few lines of Vx; a rewrite in PTX.
+              </div>
+            </div>
+
+            <!-- Compiler PTX -->
+            <div class="code-card compiler">
+              <div class="code-head">
+                <span class="code-label">Compiler-Emitted PTX</span>
+                <span class="code-meta">vx-matmul.compiler.ptx:382</span>
+              </div>
+<pre class="code"><span class="tok-op">ld.global.nc.v4.b32</span> {<span class="tok-reg">%r95..%r98</span>}, [<span class="tok-reg">%rd81</span>];
+<span class="tok-op">ld.global.nc.v4.b32</span> {<span class="tok-reg">%r99..%r102</span>}, [<span class="tok-reg">%rd81</span>+2048];
+<span class="tok-op">cvt.rn.f16x2.e4m3x2</span> <span class="tok-reg">%r103</span>, <span class="tok-reg">%rs10</span>; <span class="tok-cmt">// ×4 unpacks</span>
+<span class="tok-op">ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16</span> ...
+<span class="tok-mma">mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32</span>
+    {<span class="tok-reg">%r110..%r113</span>}, {<span class="tok-reg">%r103..%r106</span>}, {<span class="tok-reg">%r107,%r108</span>}, ...;</pre>
+            </div>
+          </div>
+
+          <!-- 5 Metrics -->
+          <div class="metrics-5">
+            <div class="metric-box">
+              <span class="metric-k">Kernel Time (1×H200)</span>
+              <span class="metric-v">11.90 µs (−12.6%)</span>
+              <span class="metric-sub">vs 13.61 µs · 0.874× median</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-k">Decode Step (12 layers, 8k ctx)</span>
+              <span class="metric-v">1.6786 ms (−3.4%)</span>
+              <span class="metric-sub">vs 1.7376 ms · 500 replays</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-k">Registers (sm_90a)</span>
+              <span class="metric-v">52 regs (−20)</span>
+              <span class="metric-sub">vs 72 (.maxnreg 72 cap)</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-k">Local Memory Spills</span>
+              <span class="metric-v">0 bytes</span>
+              <span class="metric-sub">vs 136 B store / 124 B load</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-k">Executed Instrs (ncu)</span>
+              <span class="metric-v">−37% fewer</span>
+              <span class="metric-sub">16 HMMA both · smem 42 KB</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom 2-column section -->
+      <div class="grid-s2-bottom">
+        <!-- Bottom Left: Additional compiler proofs -->
+        <div class="panel">
+          <div class="panel-hdr">
+            <span class="panel-title">Two More: Matching wgmma &amp; Deleting Hidden Work</span>
+            <span class="panel-badge cyan">MLIR / NVVM Ops</span>
+          </div>
+
+          <div class="mini-list">
+            <div class="proof-item">
+              <div class="proof-head">
+                <span class="proof-title">Hopper wgmma FP8 GEMMs (branch moe-down-vx16)</span>
+                <span class="proof-stat">Byte-identical SASS</span>
+              </div>
+              Replaced 6 inline-asm blocks &amp; <strong>131-constraint walls</strong> (64 acc regs named by hand) with typed <code>nvvm.wgmma.*</code> ops (618 → 363 lines). Identical SASS across all 3 GEMMs (<strong>1528 / 624 / 896</strong> instrs, same registers).<br />
+              <em>Disclosure: MLIR's NVVM lowering still prints wgmma as inline PTX (compiler-written, not hand-written); matches expert, doesn't beat.</em>
+            </div>
+
+            <div class="proof-item">
+              <div class="proof-head">
+                <span class="proof-title">Top-k Vote: Compiler Sees Through What Asm Hid</span>
+                <span class="proof-stat">SASS 8 → 4 instrs</span>
+              </div>
+              Moving <code>vote.sync.ballot</code> + <code>popc</code> to <code>nvvm.vote.sync</code> + <code>ctpop</code> let LLVM fold <code>count &gt; 0</code> into <code>ballot != 0</code>: <strong>−16 POPC</strong> across top-k kernels (<code>topk_mb_write_at</code> 834 → 796 SASS).<br />
+              <em>Disclosure: Python engine's top-k kernels; <code>glm-vx-serve</code>'s top-k (<code>topk_select_bitmap_at.vx</code>) has no inline PTX.</em>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Right: What didn't work & what's next -->
+        <div class="panel">
+          <div class="panel-hdr">
+            <span class="panel-title">What Didn't Work &amp; Honest Limits</span>
+            <span class="panel-badge amber">Don't Claim "Zero PTX" Yet</span>
+          </div>
+
+          <ul class="bullet-list">
+            <li><strong>2 small PTX pieces left in batch-1 decode</strong> (on <code>moe-down-vx16 --moe-mma vx16</code>): ~45-instr MoE routing helper (Vx lacks <code>ballot</code>/<code>bfind</code>; 5 plain-Vx versions ran <strong>0.4–27% slower</strong>) + 1 line <code>%laneid</code>.</li>
+            <li><strong>Pure ops hoist &amp; cost registers:</strong> <code>%laneid</code> as an op hoists out of loops (<strong>+2 regs</strong>); <code>nvvm.mbarrier.init</code> keeps 8 barrier addrs live (<strong>+3 regs</strong> in GEMMs).</li>
+            <li><strong>Instruction order &amp; load splitting:</strong> Identical 472 SASS / 132 regs in another order ran <strong>4% slower</strong> (<code>index_scores_mma_at</code>); split <code>v4</code> load lost <code>.nc</code> hint (fixed via <code>freeze</code>, caught by PTX pin tests).</li>
+          </ul>
+
+          <div class="roadmap-box">
+            <strong>Not claimed yet (Roadmap):</strong>
+            <strong>Prefill / TTFT</strong> still behind SGLang (1k: 0.25s vs 0.089s; 8k improved 6× to 1.55s) ·
+            <strong>Batched throughput</strong> ~3× behind SGLang's published InferenceX figure ·
+            <strong>MTP</strong> 100.5 vs 112.5 t/s plain batch-1 ·
+            Next: add <code>ballot</code>/<code>bfind</code> to Vx &amp; ship <code>--moe-mma vx16</code> as default after 8-GPU GSM8K check.
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-footer">
+        <span class="mono">Reproduce: ptxas -arch=sm_90a -v kernels/moe-down/{vx-matmul.compiler,hand-ptx.compiled}.ptx</span>
+        <span class="mono">report.md §2, §4–§8 · kernels/moe-down/ &amp; kernels/wgmma/</span>
+      </footer>
+    </section>
+
+  </div>
+</div>
+
+<!-- Navigation / Print Toolbar -->
+<div class="toolbar" role="toolbar" aria-label="Slide controls">
+  <button id="btn-prev" title="Previous slide (←)">← Prev</button>
+  <span class="page-indicator" id="page-ind">1 / 2</span>
+  <button id="btn-next" title="Next slide (→)">Next →</button>
+  <button id="btn-overview" title="Toggle 2-page overview (G)">Overview</button>
+  <button id="btn-print" title="Print / Save as 2-page PDF (P)">Print PDF</button>
+</div>
+
+<script>
+  (function () {
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    const stage = document.getElementById('stage');
+    const ind = document.getElementById('page-ind');
+    const btnOverview = document.getElementById('btn-overview');
+    let current = 0;
+
+    function fitStage() {
+      if (document.body.classList.contains('overview')) {
+        stage.style.transform = 'none';
+        return;
+      }
+      const pad = 24;
+      const sx = (window.innerWidth - pad) / 1280;
+      const sy = (window.innerHeight - pad) / 720;
+      const scale = Math.min(sx, sy, 1.35);
+      stage.style.transform = 'scale(' + scale.toFixed(4) + ')';
+    }
+
+    function show(idx) {
+      current = Math.max(0, Math.min(slides.length - 1, idx));
+      slides.forEach((s, i) => s.classList.toggle('active', i === current));
+      ind.textContent = (current + 1) + ' / ' + slides.length;
+    }
+
+    function toggleOverview() {
+      document.body.classList.toggle('overview');
+      btnOverview.classList.toggle('active', document.body.classList.contains('overview'));
+      fitStage();
+    }
+
+    document.getElementById('btn-prev').addEventListener('click', () => show(current - 1));
+    document.getElementById('btn-next').addEventListener('click', () => show(current + 1));
+    btnOverview.addEventListener('click', toggleOverview);
+    document.getElementById('btn-print').addEventListener('click', () => window.print());
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
+        if (!document.body.classList.contains('overview')) { e.preventDefault(); show(current + 1); }
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        if (!document.body.classList.contains('overview')) { e.preventDefault(); show(current - 1); }
+      } else if (e.key === '1') {
+        show(0);
+      } else if (e.key === '2') {
+        show(1);
+      } else if (e.key === 'g' || e.key === 'G') {
+        toggleOverview();
+      } else if (e.key === 'p' || e.key === 'P') {
+        window.print();
+      }
+    });
+
+    window.addEventListener('resize', fitStage);
+    fitStage();
+    show(0);
+  })();
+</script>
+</body>
+</html>

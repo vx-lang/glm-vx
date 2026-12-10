@@ -1,0 +1,19 @@
+start 07:49:01 gpus=8
+ready 08:25:37: 07:48:32 /dev/shm:       780   780 GiB (size, free); model in /dev/shm/GLM-5.3 hf rc=0 2208s 755663755844 bytes DL-OK 08:25:25 
+== glm-vx-serve --batch 16 --batch-graphs on, 08:25:43
+  up after 180s 08:28:43, model id glm-5.3-vx-experimental: {"preloaded_weight_bytes": 96813864384, "preload_seconds": 44.206555405}
+  memory: 0, 108793 MiB, 143771 MiB;1, 108793 MiB, 143771 MiB;2, 108793 MiB, 143771 MiB;3, 108793 MiB, 143771 MiB;4, 108793 MiB, 143771 MiB;5, 108793 MiB, 143771 MiB;6, 108793 MiB, 143771 MiB;7, 108793 MiB, 143771 MiB;
+replies rc=0 25s graphs=on :: 0 of 10 requests the same as the Python engine (10 from glm-vx-serve)
+gsm8k-c16 rc=0 70s graphs=on :: {"base_url": "http://127.0.0.1:8102", "model": "glm-5.3-vx-experimental", "concurrency": 16, "num_questions": 200, "num_shots": 5, "max_tokens": 512, "accuracy": 0.915, "invalid": 0.0, "errors": 0, "seconds": 69.8, "median_ttft_s": 0.21031828700006372, "output_chunks": 19103}
+8k1k-c16 rc=0 628s graphs=on :: completed 160/160 in 524s; tput/GPU 315.3 (output 34.94); intvty median 18.61 p90 17.51 tok/s/user; TTFT median 1.623 p90 5.371 s; E2EL median 51.46 s; in 1175032 out 146426 tokens
+8k1k-c1 rc=0 250s graphs=on :: completed 10/10 in 206s; tput/GPU 50.44 (output 5.635); intvty median 48.69 p90 48.63 tok/s/user; TTFT median 1.547 p90 1.637 s; E2EL median 20.18 s; in 73973 out 9303 tokens
+8k1k-c4 rc=0 323s graphs=on :: completed 40/40 in 263s; tput/GPU 157 (output 17.47); intvty median 38.03 p90 37.09 tok/s/user; TTFT median 1.552 p90 2.124 s; E2EL median 25.16 s; in 294050 out 36805 tokens
+8k1k-c8 rc=0 420s graphs=on :: completed 80/80 in 349s; tput/GPU 236.1 (output 26.54); intvty median 28.72 p90 26.8 tok/s/user; TTFT median 1.611 p90 3.95 s; E2EL median 34.15 s; in 584809 out 74069 tokens
+  stopped, GPUs idle 08:57:26
+== glm-vx-serve --mtp 3, 08:57:31
+  up after 175s 09:00:26, model id glm-5.3-vx-experimental: {"preloaded_weight_bytes": 98232516544, "preload_seconds": 36.51353357}
+  memory: 0, 96505 MiB, 143771 MiB;1, 96505 MiB, 143771 MiB;2, 96505 MiB, 143771 MiB;3, 96505 MiB, 143771 MiB;4, 96505 MiB, 143771 MiB;5, 96505 MiB, 143771 MiB;6, 96505 MiB, 143771 MiB;7, 96505 MiB, 143771 MiB;
+mtp-8k1k-c1 rc=0 146s graphs=mtp :: completed 10/10 in 118s; tput/GPU 87.95 (output 9.825); intvty median 100.5 p90 87.47 tok/s/user; TTFT median 2.129 p90 2.265 s; E2EL median 11.42 s; in 73973 out 9303 tokens
+mtp-gsm8k-c1 rc=0 131s graphs=mtp :: {"base_url": "http://127.0.0.1:8103", "model": "glm-5.3-vx-experimental", "concurrency": 1, "num_questions": 100, "num_shots": 5, "max_tokens": 512, "accuracy": 0.92, "invalid": 0.0, "errors": 0, "seconds": 131.5, "median_ttft_s": 0.25130350700055715, "output_chunks": 9279}
+  stopped, GPUs idle 09:05:10
+JOB-DONE 09:05:10: 8 of 8 steps done
