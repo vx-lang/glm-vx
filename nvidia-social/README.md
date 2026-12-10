@@ -11,7 +11,7 @@ didn't work.
 | Batch-1 decode **7–12% faster per token than SGLang 0.5.22**: 8.06 vs 9.18 ms at 1k/1k; 8.55 vs 9.18 and 8.34 vs 9.00 ms with SGLang's own client | report.md §1 |
 | Same hardware and parallelism: 8×H200, TP8, GLM-5.3 block FP8 | report.md §1 |
 | Same accuracy: GSM8K 0.915–0.920 for glm-vx, 0.915 for SGLang with the same script | report.md §3 |
-| A hot kernel, the MoE down projection: 48 lines of Vx, whose tensor-core work is one `@` line, beat 412 hand-written PTX instructions (11.90 vs 13.61 µs, no spills, −3.4% decode step) | report.md §5.1 |
+| A hot kernel, the MoE down projection: 48 lines of Vx, whose tensor-core work is one `@` line, beat 408 hand-written PTX instructions (11.90 vs 13.61 µs, no spills, −3.4% decode step) | report.md §5.1 |
 | The compiler sees through what asm hid: top-k vote, SASS 8 → 4 instructions (in the Python engine's top-k kernels, not the server's) | report.md §5.2 |
 | Every kernel the server runs, 76 of them, is a Vx source file, all linked | report.md §10 |
 | Hopper's wgmma from MLIR ops: byte-identical SASS in all three FP8 GEMMs | report.md §5.3 |

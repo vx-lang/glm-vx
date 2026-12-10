@@ -1098,7 +1098,7 @@
         <div class="slide-header">
           <div>
             <div class="eyebrow"><span class="dot"></span>Compiler Evidence &nbsp;·&nbsp; sm_90a (ptxas 13.1) &nbsp;·&nbsp; MoE Down + wgmma + Honest Limits</div>
-            <h1 class="slide-title">48 Lines of Vx Beat 412 Hand-Written PTX Instructions</h1>
+            <h1 class="slide-title">48 Lines of Vx Beat 408 Hand-Written PTX Instructions</h1>
             <p class="slide-subtitle">Compiler-emitted PTX wins the hot MoE down kernel, matches Hopper <strong>wgmma</strong> byte-for-byte, and shows exactly where PTX still stays</p>
           </div>
           <div class="slide-num">02 / 02</div>
@@ -1116,7 +1116,7 @@
             <div class="code-card">
               <div class="code-head">
                 <span class="code-label">Hand-Written PTX</span>
-                <span class="code-meta">412 instrs · 11.6 KB inline_asm</span>
+                <span class="code-meta">408 instrs · 11.6 KB inline_asm</span>
               </div>
 <pre class="code"><span class="tok-op">ld.global.nc.L1::no_allocate.v4.u32</span> {a0..a3},[$1+0];
 <span class="tok-cmt">// each lane: max |x| over its own 32 values</span>
