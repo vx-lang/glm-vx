@@ -13,26 +13,6 @@
 // out is zeros (ResidentGLM(moe_mma='vx16') keeps fp8_moe_mma16_down_at there).
 // spawn-include: ../device.vx
 
-fn address1i(t: &Tensor<i32, [?], Memory::HBM>) on Topology::Device -> i64
-ensures reads_only(t)
-{
-  return unsafe { mlir!( inputs : (%t = t : memref<?xi32>), returns : i64, dialects : ["memref", "arith"], ensures : [reads_only(t)]) {
-    %p = memref.extract_aligned_pointer_as_index %t : memref<?xi32> -> index
-    %r = arith.index_cast %p : index to i64
-    macro.yield %r : i64
-  } };
-}
-
-fn slot_of_rank_warp(ids: i64, k: i32, rank: i32) on Topology::Device -> i32
-ensures writes_only()
-{
-  return unsafe { mlir!( inputs : (%i = ids : i64, %k = k : i32, %r = rank : i32), returns : i32, dialects : ["llvm"],
-                ensures : [writes_only()]) {
-    %s = llvm.inline_asm has_side_effects "{ .reg .b32 l, id, other, r, ball; .reg .b64 addr; .reg .pred inr, lt, hit; mov.u32 l, %laneid; mov.u32 id, 2147483647; setp.lt.s32 inr, l, $2; mul.wide.u32 addr, l, 4; add.s64 addr, addr, $1; @inr ld.global.nc.u32 id, [addr]; mov.u32 r, 0; shfl.sync.idx.b32 other, id, 0, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; shfl.sync.idx.b32 other, id, 1, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; shfl.sync.idx.b32 other, id, 2, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; shfl.sync.idx.b32 other, id, 3, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; shfl.sync.idx.b32 other, id, 4, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; shfl.sync.idx.b32 other, id, 5, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; shfl.sync.idx.b32 other, id, 6, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; shfl.sync.idx.b32 other, id, 7, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; shfl.sync.idx.b32 other, id, 8, 31, -1; setp.lt.s32 lt, other, id; @lt add.u32 r, r, 1; setp.eq.u32 hit, r, $3; and.pred hit, hit, inr; vote.sync.ballot.b32 ball, hit, -1; bfind.u32 $0, ball; }", "=r,l,r,r" %i, %k, %r : (i64, i32, i32) -> i32
-    macro.yield %s : i32
-  } };
-}
-
 pub fn glm_vx_spawn_fp8_moe_vxmm16_down_at(out: &mut Tensor<f32, [?], Memory::HBM>, down: &Tensor<f8e4m3, [?, 16, 256], Memory::HBM>,
                                            scales: &Tensor<f32, [?], Memory::HBM>, act: &Tensor<f32, [?], Memory::HBM>,
                                            weights: &Tensor<f32, [?], Memory::HBM>, ids: &Tensor<i32, [?], Memory::HBM>,
@@ -46,11 +26,27 @@ pub fn glm_vx_spawn_fp8_moe_vxmm16_down_at(out: &mut Tensor<f32, [?], Memory::HB
       let mut f = unsafe { Tensor<f32, [9, 2], Memory::SMEM>::uninit() };
       let mut pm0 = unsafe { Tensor<f32, [9, 32], Memory::SMEM>::uninit() };
       let mut pm1 = unsafe { Tensor<f32, [9, 32], Memory::SMEM>::uninit() };
+      let mut hv = unsafe { Tensor<f32, [9, 32], Memory::SMEM>::uninit() };
+      let mut hi = unsafe { Tensor<i32, [9, 32], Memory::SMEM>::uninit() };
       for w in 0..9 across subgroups {
+        // Warp w takes the expert of rank w among the k ids (ascending): lane j < k counts the ids below its own, and
+        // the lane whose count is w is the slot. lanes::argmax over (lane, lane if it matches else empty) gives the
+        // highest such lane, as fp8_moe_mma16_down_at's ballot and bfind do, or -1 when none does.
         for lane in 0..32 across lanes {
-          // Whole warps take these branches together (the shuffles of slot_of_rank_warp need all 32 lanes).
           let ok: bool = w < k && k <= 9 && rows % 16 == 0 && cols == 256;
-          let slot: i32 = if ok { slot_of_rank_warp(address1i(ids), k, w) } else { -1 };
+          let mine: i32 = if ok && lane < k { ids[lane] } else { 2147483647 };
+          let mut below: i32 = 0;
+          for i in 0..9 {
+            if i < k {
+              if ids[i] < mine { below = below + 1; }
+            }
+          }
+          hv[w][lane] = lane as f32;
+          hi[w][lane] = if ok && lane < k && below == w { lane } else { -1 };
+        }
+        let slot: i32 = lanes::argmax(&hv[w], &hi[w], 32);
+        for lane in 0..32 across lanes {
+          let ok: bool = w < k && k <= 9 && rows % 16 == 0 && cols == 256;
           let expert: i32 = if slot >= 0 && slot < k { ids[slot] } else { -1 };
           let valid: bool = ok && expert >= 0 && expert < experts;
           // Each group's max |act|: lane l holds columns l, l + 32, .. (neighbouring lanes, neighbouring act).
