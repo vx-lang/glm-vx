@@ -1,0 +1,20 @@
+
+moe glm-vx mma16 M=1: replay span 21.58 us (events: 24.51 us)
+   0 glm_vx_spawn_fp8_moe_cvt_gate_up                           start    0.00  duration   11.89 us  (n=10)
+   1 glm_vx_spawn_fp8_moe_mma16_down_at                         start   12.14  duration    9.41 us  (n=10)
+
+moe glm-vx vx16 M=1: replay span 19.22 us (events: 22.06 us)
+   0 glm_vx_spawn_fp8_moe_cvt_gate_up                           start    0.00  duration   11.78 us  (n=10)
+   1 glm_vx_spawn_fp8_moe_vxmm16_down_at                        start   12.05  duration    7.17 us  (n=10)
+
+qkv_a glm-vx tiles3 M=1: replay span 9.71 us (events: 12.34 us)
+   0 glm_vx_spawn_fp8_matvec_cvt_tiles3                         start    0.00  duration    9.71 us  (n=10)
+
+q_b glm-vx tiles M=1: replay span 4.21 us (events: 6.88 us)
+   0 glm_vx_spawn_fp8_matvec_cvt_tiles                          start    0.00  duration    4.21 us  (n=10)
+
+wq_b glm-vx tiles M=1: replay span 4.78 us (events: 7.36 us)
+   0 glm_vx_spawn_fp8_matvec_cvt_tiles                          start    0.00  duration    4.78 us  (n=10)
+
+o_proj glm-vx tiles M=1: replay span 5.44 us (events: 8.05 us)
+   0 glm_vx_spawn_fp8_matvec_cvt_tiles                          start    0.00  duration    5.44 us  (n=10)

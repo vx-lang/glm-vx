@@ -1,0 +1,13 @@
+flashinfer-python==0.7.1
+nvidia-cuda-runtime==13.0.96
+sgl-deep-ep==0.1.2.post1
+sgl-deep-gemm==0.2.2
+sglang==0.5.22
+sglang-kernel==0.4.9
+torch==2.14.1
+torch-c-dlpack-ext==0.1.5
+torch-memory-saver==0.0.10
+torchaudio==2.11.0
+torchcodec==0.17.0
+torchvision==0.29.2
+triton==3.8.0

@@ -1,0 +1,41 @@
+
+moe sglang triton M=1: replay span 30.11 us (events: 34.00 us)
+   0 _moe_align_small_numel_kernel                              start    0.00  duration    1.60 us  (n=10)
+   1 per_token_group_quant_flat_kernel                          start    1.63  duration    1.52 us  (n=10)
+   2 fused_moe_kernel                                           start    2.88  duration   16.77 us  (n=10)
+   3 act_and_mul_kernel                                         start    3.65  duration   16.85 us  (n=10)
+   4 per_token_group_quant_flat_kernel                          start   20.42  duration    1.73 us  (n=10)
+   5 fused_moe_kernel                                           start   22.05  duration    6.27 us  (n=10)
+   6 _moe_sum_reduce_kernel                                     start   22.86  duration    7.26 us  (n=10)
+
+qkv_a sglang deepgemm M=1: replay span 11.98 us (events: 14.80 us)
+   0 per_token_group_quant_flat_kernel                          start    0.00  duration    1.39 us  (n=10)
+   1 sm90_fp8_gemm_1d2d_impl                                    start    1.65  duration   10.34 us  (n=10)
+
+qkv_a sglang triton M=1: replay span 33.09 us (events: 36.03 us)
+   0 per_token_group_quant_flat_kernel                          start    0.00  duration    1.33 us  (n=10)
+   1 _w8a8_block_fp8_matmul                                     start    1.58  duration   31.41 us  (n=10)
+
+q_b sglang deepgemm M=1: replay span 8.38 us (events: 11.33 us)
+   0 per_token_group_quant_flat_kernel                          start    0.00  duration    1.28 us  (n=10)
+   1 sm90_fp8_gemm_1d2d_impl                                    start    1.55  duration    6.80 us  (n=10)
+
+q_b sglang triton M=1: replay span 13.30 us (events: 16.30 us)
+   0 per_token_group_quant_flat_kernel                          start    0.00  duration    1.20 us  (n=10)
+   1 _w8a8_block_fp8_matmul                                     start    1.47  duration   11.79 us  (n=10)
+
+wq_b sglang deepgemm M=1: replay span 8.62 us (events: 11.71 us)
+   0 per_token_group_quant_flat_kernel                          start    0.00  duration    1.20 us  (n=10)
+   1 sm90_fp8_gemm_1d2d_impl                                    start    1.47  duration    7.17 us  (n=10)
+
+wq_b sglang triton M=1: replay span 16.80 us (events: 19.82 us)
+   0 per_token_group_quant_flat_kernel                          start    0.00  duration    1.34 us  (n=10)
+   1 _w8a8_block_fp8_matmul                                     start    1.62  duration   15.18 us  (n=10)
+
+o_proj sglang deepgemm M=1: replay span 9.79 us (events: 12.75 us)
+   0 per_token_group_quant_flat_kernel                          start    0.00  duration    1.34 us  (n=10)
+   1 sm90_fp8_gemm_1d2d_impl                                    start    1.63  duration    8.16 us  (n=10)
+
+o_proj sglang triton M=1: replay span 19.63 us (events: 22.59 us)
+   0 per_token_group_quant_flat_kernel                          start    0.00  duration    1.31 us  (n=10)
+   1 _w8a8_block_fp8_matmul                                     start    1.58  duration   18.06 us  (n=10)
