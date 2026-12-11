@@ -1,0 +1,7 @@
+glm_decode: uploaded 15665466944 weight bytes
+glm_decode: 8064 steps, 1874 launches
+Collecting data...
+Generating '/tmp/nsys-report-e320.qdstrm'
+[1/1] [0%                          ] trace.nsys-rep[1/1] [0%                          ] trace.nsys-rep[1/1] [8%                          ] trace.nsys-rep[1/1] [6%                          ] trace.nsys-rep[1/1] [===24%                      ] trace.nsys-rep[1/1] [========40%                 ] trace.nsys-rep[1/1] [==============61%           ] trace.nsys-rep[1/1] [=================73%        ] trace.nsys-rep[1/1] [==================77%       ] trace.nsys-rep[1/1] [==================78%       ] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep
+Generated:
+	/home/ubuntu/kab/out/d8f16-main-a/trace.nsys-rep

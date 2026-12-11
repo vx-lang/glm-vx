@@ -1,0 +1,7 @@
+glm_decode: uploaded 15665466944 weight bytes
+glm_decode: 8064 steps, 1874 launches
+Collecting data...
+Generating '/tmp/nsys-report-858f.qdstrm'
+[1/1] [0%                          ] trace.nsys-rep[1/1] [0%                          ] trace.nsys-rep[1/1] [9%                          ] trace.nsys-rep[1/1] [10%                         ] trace.nsys-rep[1/1] [11%                         ] trace.nsys-rep[1/1] [8%                          ] trace.nsys-rep[1/1] [====25%                     ] trace.nsys-rep[1/1] [=======39%                  ] trace.nsys-rep[1/1] [=============60%            ] trace.nsys-rep[1/1] [=================72%        ] trace.nsys-rep[1/1] [==================76%       ] trace.nsys-rep[1/1] [===================79%      ] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep
+Generated:
+	/home/ubuntu/kab/out/d8f16-allptx-a/trace.nsys-rep

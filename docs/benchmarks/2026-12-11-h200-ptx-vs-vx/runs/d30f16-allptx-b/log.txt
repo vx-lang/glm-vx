@@ -1,0 +1,7 @@
+glm_decode: uploaded 15665466944 weight bytes
+glm_decode: 30064 steps, 5878 launches
+Collecting data...
+Generating '/tmp/nsys-report-36db.qdstrm'
+[1/1] [0%                          ] trace.nsys-rep[1/1] [0%                          ] trace.nsys-rep[1/1] [9%                          ] trace.nsys-rep[1/1] [=====31%                    ] trace.nsys-rep[1/1] [===24%                      ] trace.nsys-rep[1/1] [==19%                       ] trace.nsys-rep[1/1] [=====32%                    ] trace.nsys-rep[1/1] [====27%                     ] trace.nsys-rep[1/1] [====26%                     ] trace.nsys-rep[1/1] [========40%                 ] trace.nsys-rep[1/1] [============54%             ] trace.nsys-rep[1/1] [================68%         ] trace.nsys-rep[1/1] [==================77%       ] trace.nsys-rep[1/1] [===================79%      ] trace.nsys-rep[1/1] [===================82%      ] trace.nsys-rep[1/1] [====================83%     ] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep
+Generated:
+	/home/ubuntu/kab/out/d30f16-allptx-b/trace.nsys-rep

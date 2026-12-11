@@ -1,0 +1,7 @@
+glm_decode: uploaded 17108245888 weight bytes
+glm_decode: MTP 64 tokens in 63 steps of up to 3 drafts (62 that drafted): 0 of 183 drafts accepted, 1 tokens a step; steps 519.73553 ms in all (8.24977 ms a token after the first); steps that drafted: median drafts 2.052992 ms, verify 5.852352 ms
+Collecting data...
+Generating '/tmp/nsys-report-3c48.qdstrm'
+[1/1] [0%                          ] trace.nsys-rep[1/1] [0%                          ] trace.nsys-rep[1/1] [9%                          ] trace.nsys-rep[1/1] [=====32%                    ] trace.nsys-rep[1/1] [===24%                      ] trace.nsys-rep[1/1] [==20%                       ] trace.nsys-rep[1/1] [=====31%                    ] trace.nsys-rep[1/1] [====26%                     ] trace.nsys-rep[1/1] [====25%                     ] trace.nsys-rep[1/1] [====26%                     ] trace.nsys-rep[1/1] [=======39%                  ] trace.nsys-rep[1/1] [===========51%              ] trace.nsys-rep[1/1] [=============60%            ] trace.nsys-rep[1/1] [================71%         ] trace.nsys-rep[1/1] [=================74%        ] trace.nsys-rep[1/1] [==================76%       ] trace.nsys-rep[1/1] [==================78%       ] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep
+Generated:
+	/home/ubuntu/kab/out/mtp3-main-b/trace.nsys-rep
