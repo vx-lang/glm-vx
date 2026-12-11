@@ -3,7 +3,7 @@
 The plan: show slide 1, then, in a terminal, the MoE down projection two ways: with a hand-written PTX core and in
 plain Vx. Show their source, what `ptxas` makes of them, the wgmma result, and last both kernels timed live on one
 H200. Steps 1–3 run on the laptop in under a second a command and need no GPU. Step 4 needs a 1×H200 box over ssh,
-and has a saved result as its fallback. No 8×H200 on stage. Keep every claim to what `README.md` lists.
+and has a recorded video as its fallback. No 8×H200 on stage. Keep every claim to what `README.md` lists.
 
 ## Running order (5 minutes)
 
@@ -31,22 +31,28 @@ If time is short, cut step 3, not step 4.
   NVDISASM=/mnt/scratch/nvhpc/sdk/Linux_x86_64/26.9/cuda/13.3/bin/nvdisasm
   K=nvidia-social/kernels
   ```
-- **The H200 box.** One H200, about $3 an hour. It needs no model weights, so it is ready in minutes: an NVIDIA
+- **The H200 box.** One H200, about $2.50 an hour. It needs no model weights, so it is ready in minutes: an NVIDIA
   driver, Python 3 with numpy, the repo at main, and the built kernels in `gpu/build/spawn` (`copy.ptx` for the L2
-  flush and `moe_mma/`). Build them on the laptop and copy the folder over:
+  flush and `moe_mma/`). The rehearsal on 11 Dec took 2 minutes from create to ssh on Nebius (eu-north1, $2.41 an
+  hour, Ubuntu 24.04 with CUDA 13.0), then 26 seconds for a venv with numpy. Build the kernels on the laptop and copy
+  the folder over:
   ```bash
   PTXAS=/usr/local/cuda-13.1/bin/ptxas gpu/spawn/moe_mma/build.sh
   python3 gpu/spawn/build.py --source gpu/spawn/copy.vx --output gpu/build/spawn/copy.ptx
   ```
   The plain-Vx kernel's PTX that this builds is byte for byte `kernels/moe-down/vx-matmul.compiler.ptx`, the file
   step 2 shows, so step 4 times the code on screen.
-- **Rehearse step 4 on the box** twice before the talk: the first run also JIT-compiles the PTX for the GPU, and
-  `--save` keeps a result as the fallback:
-  ```bash
-  python3 nvidia-social/moe_down_live.py --save moe-down-before-talk.json
-  ```
-  If the box is gone on stage, `python3 nvidia-social/moe_down_live.py --json moe-down-before-talk.json` prints the
-  same table on the laptop. Say that it is the run from before the talk.
+- **Rehearse step 4 on the box** once before the talk; the first run also JIT-compiles the PTX for the GPU.
+- **The fallback is a video** in `video/`, recorded on 11 Dec on a real H200 (the commands typed out, the output and
+  its timing as they ran):
+  - `video/step4-h200.mp4` (22 s): step 4 alone;
+  - `video/demo-steps-2-4.mp4` (53 s): steps 2, 3 and 4 in one terminal.
+
+  If the box is gone on stage, play `step4-h200.mp4` and say it was recorded the day before. Without a video player,
+  `python3 nvidia-social/moe_down_live.py --json docs/benchmarks/2026-11-20-h200-moe-down/logs/inline-slot-1.json`
+  prints the 20 Nov run's table on the laptop.
+- **A laptop without CUDA tools** (a Mac has no `ptxas`): run steps 2–3 on the box too. Its image has `ptxas` and
+  `nvdisasm` in `/usr/local/cuda/bin`, but it is CUDA 13.0, not 13.1, so check its numbers in the rehearsal.
 - **Three panes**, so nothing long is typed live: an editor with the two `.vx` files side by side, a laptop terminal
   with the `ptxas` commands ready, and an ssh terminal on the H200 box in the repo.
 
@@ -122,22 +128,25 @@ python3 nvidia-social/moe_down_live.py
 ```
 
 It runs `docs/benchmarks/2026-11-20-h200-moe-down/moe_down_bench.py`: both kernels on the same random inputs, each
-timed with CUDA events, the L2 cache flushed before every launch, three rounds of 50 launches. While it runs (about
-10 seconds; time it in the rehearsal), say: "This is one decode step's MoE down projection on one of the eight GPUs:
+timed with CUDA events, the L2 cache flushed before every launch, three rounds of 50 launches. It takes about 5
+seconds, so say this before pressing Enter: "This is one decode step's MoE down projection on one of the eight GPUs:
 9 experts, a 6144 by 256 FP8 weight block each. The cache is flushed before every launch, so the weights come from HBM
 as they do in a real step."
 
-What it printed on 20 Nov (5 rounds; a live run differs a little):
+What it printed in the 11 Dec rehearsal, the run in `video/step4-h200.mp4`:
 ```
 MoE down projection, one decode step on one TP8 rank: 6144 rows x 256, 9 experts, FP8 weights
-GPU time on one H200, L2 flushed before each launch; median of 5 rounds [fastest-slowest]
+GPU time on one H200, L2 flushed before each launch; median of 3 rounds [fastest-slowest]
 
-  inline-PTX core  fp8_moe_mma16_down_at    13.52 us  [13.47-13.60]
-  plain Vx         fp8_moe_vxmm16_down_at   11.87 us  [11.66-11.90]
+  inline-PTX core  fp8_moe_mma16_down_at    13.60 us  [13.58-13.63]
+  plain Vx         fp8_moe_vxmm16_down_at   11.74 us  [11.74-11.78]
 
-  plain Vx / inline PTX = 0.878  (12.2% less time)
+  plain Vx / inline PTX = 0.864  (13.6% less time)
   outputs: all finite; the two kernels differ by 6.9e-08 of max |out|; each within 1.9e-07 of the f16 reference
 ```
+
+Five runs that day: the PTX kernel 13.54–13.76 µs, the plain-Vx one 11.74–12.18 µs, 11.4% to 13.6% less time.
+So expect "about 12%" live, give or take 1.5 points.
 
 Say:
 - Read the two times and the ratio: "About 12% less time, from taking the PTX out, and the outputs agree."
@@ -171,8 +180,9 @@ bound by latency, not bandwidth.
 
 - The live GPU part is the microbenchmark on one H200, not GLM-5.3 streaming on 8×H200: an 8×H200 box costs about
   $12 an hour and takes about 45 minutes to get ready (the weights alone took 35 minutes to download), and a spot box
-  can be taken back mid-talk. One H200 needs no weights and costs about $3 an hour. `stream.py` stays, for a
+  can be taken back mid-talk. One H200 needs no weights and costs about $2.50 an hour. `stream.py` stays, for a
   recording of the stream if you want one.
+- Rehearsed on a real H200 on 11 Dec: five runs, recorded as the fallback videos in `video/`.
 - Cut to fit 1 + 3–4 minutes: the PTX-pin and CPU demos are Q&A answers.
 - "412 instructions" was 412 statements: 4 of them are `.reg` declarations, so 408 instructions.
 - No "no CUDA C" or "no NCCL" claim, and no SGLang race.

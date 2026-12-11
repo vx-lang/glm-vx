@@ -59,6 +59,9 @@ didn't work.
 | `demo-idea.md` | The live demo: 1 minute of slides and 3–4 minutes in a terminal, ending with both MoE down kernels timed on one H200 |
 | `moe_down_live.py` | The demo's step 4: runs the MoE down microbenchmark on one H200 and prints both kernels' times in a few lines |
 | `stream.py` | Streams one completion from glm-vx-serve and prints its ms/token (for a recording; not in the live demo) |
+| `video/step4-h200.mp4` | Backup video (22 s), 11 Dec on a real H200: `moe_down_live.py` timing both MoE down kernels |
+| `video/demo-steps-2-4.mp4` | Backup video (53 s): the demo's steps 2–4 in one terminal (`ptxas`, wgmma diff, the H200 timing) |
+| `video/*.cast` | The same two recordings as asciinema files, to replay in a terminal or re-render |
 | `sglang-comparison.md` | Why glm-vx is faster at batch 1: SGLang's and glm-vx's decode step, part by part, from November's kernel profiles |
 | `data/2026-12-02-glm-vx-batch1-8xh200.log` | Summary log of the 2 Dec batch-1 run: InferenceX 1k/1k and 8k/1k, and token identity with the Python engine |
 | `data/2026-12-10-glm-vx-batched-8xh200.log` | Summary log of the 10 Dec run: batched InferenceX 8k/1k at 1/4/8/16 concurrent requests, GSM8K, and MTP. Its "0 of 10 requests the same as the Python engine" line is expected: batched decode quantizes activations per batch, as SGLang does, so its low bits depend on the batch. GSM8K is the accuracy check for this run |
