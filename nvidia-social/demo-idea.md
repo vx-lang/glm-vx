@@ -17,6 +17,7 @@ and has a recorded video as its fallback. No 8×H200 on stage. Keep every claim 
 | 4:00–5:00 | Slack, or slide 2 as the summary | |
 
 Slide 2 is what steps 1–4 show live, so it is a backup: show it if the terminal fails, or for ten seconds at the end.
+Slide 3 (every PTX → Vx swap, measured) is for questions.
 If time is short, cut step 3, not step 4.
 
 ## Before the talk
@@ -173,6 +174,7 @@ bound by latency, not bandwidth.
 - **Is it zero PTX?** No. On main, 18 places in 14 kernel files still have inline PTX. With `--moe-mma vx16`, the
   batch-1 decode step has 2 small ones: a routing helper of about 45 instructions (Vx has no ballot or `bfind` yet;
   five plain-Vx versions ran 0.4–27% slower) and one `%laneid` line (report.md §6).
+- **Is every Vx kernel as fast as the PTX it replaced?** Wherever the server runs the Vx version, yes: slide 3, every swap timed in one H200 run (MoE down 0.772×, prefill indexer 0.862×, the rest 0.970–1.002×). The 4 PTX pieces left each measured 0.7–5.6% slower as Vx, and that is why they stay (report.md §6).
 - **"Hand-written"?** `gen_moe_mma.py` writes the string out, unrolling PTX that a person wrote: a person chose
   every one of the 408 instructions, and LLVM can't see inside the string.
 - **Is it all Vx between the GPUs?** The all-reduces are a Vx kernel, `tp_all_reduce.vx`, a one-shot sum over

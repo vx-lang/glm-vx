@@ -292,8 +292,8 @@ This one shows the compiler matching an expert on the hardest instruction. It do
 - **Before November:** 99 pieces of hand-written PTX in 25 kernel files.
 - **At `f4e9b6d`** (where the 10 Dec numbers ran): 26 places in 17 kernel files, plus 4 probe files.
 - **On main now:** 18 places in 14 kernel files, plus the 4 probe files.
-- **Kept on purpose:** each place left on main is one where the compiler's version measured slower on an H200,
-  or used more registers.
+- **Kept on purpose:** each place left on main is one where the compiler's version measured slower on an H200.
+  All of them, and every kernel already swapped, were timed in one run on 11 Dec (the table after this one).
 
 No kernel is written entirely in PTX: all 76 kernels `glm-vx-serve` launches are Vx source files (the full list,
 with links, is in §10). Eight of them contain inline PTX at `f4e9b6d`. By path:
@@ -301,16 +301,53 @@ with links, is in §10). Eight of them contain inline PTX at `f4e9b6d`. By path:
 | Path | Kernel | Inline PTX at `f4e9b6d` (measured) | On main now | Why it stays |
 |---|---|---|---|---|
 | Batch-1 decode | [`fp8_moe_mma16_down_at.vx`][fp8_moe_mma16_down_at.vx] (the default MoE down) | whole warp body + routing helper | same | replaced by the next row once `vx16` is the default |
-| Batch-1 decode | [`fp8_moe_vxmm16_down_at.vx`][fp8_moe_vxmm16_down_at.vx] (`--moe-mma vx16`) | routing helper, ~45 instructions | same | Vx has no ballot or `bfind` yet; the five timed plain-Vx versions were 0.4% to 27% slower |
-| Batch-1 decode | [`index_scores_mma_hist_at.vx`][index_scores_mma_hist_at.vx] | whole warp body | 1 line, `mov.u32 %laneid` | as an op, LLVM hoists the lane id out of the loop: +2 registers |
+| Batch-1 decode | [`fp8_moe_vxmm16_down_at.vx`][fp8_moe_vxmm16_down_at.vx] (`--moe-mma vx16`) | routing helper, ~45 instructions | same | Vx has no ballot or `bfind` yet; the five timed plain-Vx versions were 0.4% to 27% slower (the best, 0.7% on 11 Dec) |
+| Batch-1 decode | [`index_scores_mma_hist_at.vx`][index_scores_mma_hist_at.vx] | whole warp body | 1 line, `mov.u32 %laneid` | as an op, LLVM moves the lane id out of the loop: 1.9% slower at 30k context, the same at 8k (11 Dec) |
 | Prefill | [`index_scores_chunk_at.vx`][index_scores_chunk_at.vx] | 1 line, `%laneid` | none | |
-| Prefill, batched decode | [`fp8_gemm_grouped_m64.vx`][fp8_gemm_grouped_m64.vx], [`fp8_gemm_grouped_loop_m64.vx`][fp8_gemm_grouped_loop_m64.vx] | 6 wgmma blocks ([`wgmma_m64n128k32.vx`][wgmma_m64n128k32.vx]) + `mbarrier.init` ([`sm90.vx`][sm90.vx]) | `mbarrier.init` only, 1 line | as an op: +3 registers, batched step +0.2% |
-| Batched decode | [`index_scores_mma_hist_slots_at.vx`][index_scores_mma_hist_slots_at.vx] | whole warp body | same | as NVVM ops, 1.6% slower |
-| MTP verify | [`index_scores_mma_hist_rows_at.vx`][index_scores_mma_hist_rows_at.vx] | whole warp body | same | the same warp body as `index_scores_mma_at`, which was 4% slower as ops (same instruction count, another order) |
+| Prefill, batched decode | [`fp8_gemm_grouped_m64.vx`][fp8_gemm_grouped_m64.vx], [`fp8_gemm_grouped_loop_m64.vx`][fp8_gemm_grouped_loop_m64.vx] | 6 wgmma blocks ([`wgmma_m64n128k32.vx`][wgmma_m64n128k32.vx]) + `mbarrier.init` ([`sm90.vx`][sm90.vx]) | `mbarrier.init` only, 1 line | as an op: +2 to 3 registers; the batched GEMM 5.6% slower, the prefill GEMM 0.2% (11 Dec) |
+| Batched decode | [`index_scores_mma_hist_slots_at.vx`][index_scores_mma_hist_slots_at.vx] | whole warp body | same | as NVVM ops, `%laneid` too: 3.7% slower (11 Dec) |
+| MTP verify | [`index_scores_mma_hist_rows_at.vx`][index_scores_mma_hist_rows_at.vx] | whole warp body | same | as NVVM ops, `%laneid` too: 3.0% slower (11 Dec); the same warp body as `index_scores_mma_at`, which was 4% slower as ops (same instruction count, another order) |
 
 So on main now, with `--moe-mma vx16`, **the batch-1 decode step has two small pieces of hand-written PTX
 left**: the routing helper and one `mov.u32 %laneid`. The 8×H200 numbers in §1, though, ran on main with the PTX
 versions.
+
+**Every swap, measured (one H200, 11 Dec).** Is every kernel written in Vx as fast as its hand-written PTX? Yes
+wherever the server runs the Vx version. No for the four pieces main keeps as PTX, which is why they stay.
+
+Method: three builds of the same sources by the same compiler, which differ only in these kernels:
+- **all-PTX:** each converted kernel's hand-written PTX put back from git;
+- **main;**
+- **all-Vx:** the four pieces main keeps as PTX, written as Vx.
+
+Each kernel was timed in the pass that runs it, in a 12-layer proxy of one TP8 rank: 8k and 30k decode, prefill,
+batch 16 and MTP 3. nsys gave every launch's time, and each build ran twice. All three builds wrote the same tokens
+and logits in every pass. Kernels that are the same in all three builds differ by a median of 0.2–0.3%.
+Data, scripts and caveats: [`docs/benchmarks/2026-12-11-h200-ptx-vs-vx`](../docs/benchmarks/2026-12-11-h200-ptx-vs-vx/README.md).
+
+| Kernel (pass) | Hand-written PTX, µs | Vx, µs | Vx / PTX | Main runs |
+|---|---|---|---|---|
+| `fp8_moe_vxmm16_down_at` vs the 408-instruction `fp8_moe_mma16_down_at` (decode) | 9.32 | 7.20 | **0.772** | Vx, `--moe-mma vx16` |
+| `index_scores_chunk_at` (prefill, 8k; 0.957 at 30k) | 370.7 | 319.3 | **0.862** | Vx |
+| `fp8_gemm_grouped_loop_m64`: barrier, TMA and bf16 helpers (batched decode) | 56.20 | 54.52 | **0.970** | Vx, `mbarrier.init` PTX |
+| `fp8_gemm_grouped_m64`: the same helpers and wgmma (prefill) | 157.13 | 157.10 | **1.000** | Vx, `mbarrier.init` PTX |
+| `index_q_bf16_at` (prefill) | 10.73 | 10.73 | **1.000** | Vx |
+| `index_scores_mma_hist_at` warp body (decode, 30k) | 9.54 | 9.55 | **1.002** | Vx, `%laneid` PTX |
+| the MoE routing helper in `fp8_moe_vxmm16_down_at` (decode) | 7.20 | 7.25 | 1.007 | PTX |
+| `%laneid` in `index_scores_mma_hist_at` (decode, 30k; 1.000 at 8k) | 9.55 | 9.73 | 1.019 | PTX |
+| `index_scores_mma_hist_rows_at` warp body (MTP verify) | 7.36 | 7.58 | 1.030 | PTX |
+| `index_scores_mma_hist_slots_at` warp body (batched decode) | 28.51 | 29.57 | 1.037 | PTX |
+| `mbarrier.init` in the MoE GEMMs (batched; prefill 1.002) | 54.52 | 57.56 | 1.056 | PTX |
+
+How to read the table:
+- Each value is the median µs a launch.
+- In the first six rows, "PTX" is the all-PTX build and "Vx" is main.
+- In the last five rows, "PTX" is main and "Vx" is the all-Vx build.
+
+Notes on single rows:
+- `index_scores_chunk_at` was converted on 20 Nov without a GPU run, so its 14% gain is new.
+- The batched GEMM is the noisiest kernel here: its two runs differ by 2%, but they rank the builds the same.
+- The MoE down kernel alone, with L2 flushed (`moe_down_bench.py`), is 0.867–0.883 of the PTX kernel's time.
 
 **Libraries.**
 - The batch-1 decode step launches only kernels written in Vx.
@@ -335,8 +372,8 @@ A wording that is true today:
 > systems programming language where memory spaces and device topology are part of the type system. Its MLIR-based
 > compiler generates the PTX that kernel experts normally write by hand. In this demo, I'll show glm-vx serving
 > GLM-5.3 on 8×H200 with its kernels written in Vx, decoding 7–12% faster than SGLang at batch 1. We handed 99 pieces
-> of hand-written PTX back to the compiler; the few left are places where the compiler's code measured slower, and
-> I'll show why. I'll put the Vx source of a hot kernel next to the hand-written PTX it replaced and the PTX the
+> of hand-written PTX back to the compiler, and each kernel we swapped runs as fast or faster, with up to 23% less time. The
+> few pieces left are places where the compiler's code measured slower, and I'll show why. I'll put the Vx source of a hot kernel next to the hand-written PTX it replaced and the PTX the
 > compiler emits, and share what it took to get there, including what didn't work.
 
 Possible titles:

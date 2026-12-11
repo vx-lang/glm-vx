@@ -15,6 +15,7 @@ didn't work.
 | The compiler sees through what asm hid: top-k vote, SASS 8 → 4 instructions (in the Python engine's top-k kernels, not the server's) | report.md §5.2 |
 | Every kernel the server runs, 76 of them, is a Vx source file, all linked | report.md §10 |
 | Hopper's wgmma from MLIR ops: byte-identical SASS in all three FP8 GEMMs | report.md §5.3 |
+| Every kernel swapped from hand-written PTX to Vx runs as fast or faster, up to 23% less time (MoE down 0.772×, prefill indexer 0.862×); the 4 PTX pieces left each measured 0.7–5.6% slower as Vx | report.md §6, `docs/benchmarks/2026-12-11-h200-ptx-vs-vx` |
 
 **Don't claim:**
 - "zero" PTX. 8 of the 76 served kernels contain inline PTX at `f4e9b6d`, the build the numbers ran on. On main now,
