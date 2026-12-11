@@ -34,6 +34,10 @@ glm-vx's best time over SGLang's best time, by token count (below 1: glm-vx fast
 
 `runs/read-flush/table.md` has every implementation at every M, and the errors.
 
+Above M = 1, the glm-vx side is its decode kernels run M times (MoE) or in slabs of 4 tokens (dense). That is what
+glm-vx serves for the dense Linears of a 4-token MTP verify step, but not for its MoE (grouped by expert) or for
+batched decode (cuBLASLt and a grouped GEMM). Those served paths were not measured here; issue #101 tracks them.
+
 **The precision difference is by design.** SGLang quantizes each token to e4m3 (3 mantissa bits) in groups of 128
 before each block-FP8 GEMM: once on the dense layers, twice in the MoE (before gate/up and before down). That gives
 2.6% RMS error on the dense layers and about 4.5% on the MoE. glm-vx keeps the activations in f32 (dense) or f16 (MoE
@@ -114,11 +118,13 @@ decoding). This is an estimate from kernels timed alone with a cold L2, not a me
 
 ### What it says about glm-vx
 
-This confirms why glm-vx's MTP does not pay off yet (100.5 against 112.5 tok/s/user, `nvidia-social/report.md`). Its
-4-token verify step runs the routed experts a token at a time (`many_moe='rows'`, measured here), which costs
-1.41–1.67× SGLang's kernel at M = 4 tokens in this harness (77.4 with the plain-Vx down kernel and 91.9 with the served
-one, against 54.9 µs). glm-vx's dense `_m4` kernels are also behind DeepGEMM for q_a + kv_a
-and o_proj at M = 4. glm-vx's expert-grouped path for verify steps (e4m3 inputs, as SGLang's) was not measured here.
+It does not yet explain why glm-vx's MTP does not pay off (100.5 against 112.5 tok/s/user, `nvidia-social/report.md`).
+The served 4-token verify step runs the experts grouped by expert (`many_moe='grouped'`: `fp8_gemm_grouped_m64` on e4m3
+inputs, as SGLang's), which was not measured here. The per-token path measured here (`many_moe='rows'`, opt-in with
+`--mtp-moe rows`) costs 1.41–1.67× SGLang's kernel at M = 4 (77.4 with the plain-Vx down kernel and 91.9 with the
+default one, against 54.9 µs). The verify step does use the dense `_m4` kernels measured here, and they are behind
+DeepGEMM for q_a + kv_a (1.23×) and o_proj (1.18×) at M = 4. Issue #101 tracks timing the served paths and closing
+these gaps.
 
 ## Setup
 
@@ -188,8 +194,10 @@ warmup.
   or overlap more, for example with its two-stream overlap), not tensor parallelism on 8 GPUs.
 - **Random weights and tokens, one seed.** Neither side has data-dependent paths, but the errors depend on the
   distributions.
-- **glm-vx's MoE above M = 1 is the per-token path only.** Its grouped GEMM path for batched decode
-  (`fp8_gemm_grouped_loop_m64`) was not measured.
+- **glm-vx's MoE above M = 1 is the per-token path only.** The MoE it serves above one token was not measured: the MTP
+  verify step's `fp8_gemm_grouped_m64` path and batched decode's `fp8_gemm_grouped_loop_m64`. Nor were batched decode's
+  dense Linears (cuBLASLt block FP8), so the M = 8 and 16 dense rows compare SGLang with kernels glm-vx does not serve
+  there.
 - **Router and top-k are not included on either side.** glm-vx fuses them into one kernel (`router_bf16`); SGLang runs
   a gate GEMM and a top-k kernel.
 - **One machine, one day.** SGLang releases after 0.5.22 may change any of this.
