@@ -57,6 +57,8 @@ didn't work.
 |---|---|
 | `report.md` | The full report; §10 links every kernel source file on GitHub (main at `f4e9b6d`) |
 | `demo-idea.md` | The live demo: 1 minute of slides and 3–4 minutes in a terminal, ending with both MoE down kernels timed on one H200 |
+| `moe_down_ptxas.sh` | The demo's step 2 as a script that prints each command (`set -x`): `ptxas` registers and spills, and the HMMA count, of the two MoE down kernels |
+| `wgmma_identical.sh` | The demo's step 3, the same way: the FP8 GEMM with hand-written wgmma asm and with NVVM ops, 4 QGMMA each and the two cubins the same bytes |
 | `moe_down_live.py` | The demo's step 4: runs the MoE down microbenchmark on one H200 and prints both kernels' times in a few lines |
 | `stream.py` | Streams one completion from glm-vx-serve and prints its ms/token (for a recording; not in the live demo) |
 | `video/step4-h200.mp4` | Backup video (22 s), 11 Dec on a real H200: `moe_down_live.py` timing both MoE down kernels |

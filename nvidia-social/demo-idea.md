@@ -83,6 +83,11 @@ and the compiler writes the PTX."
 
 ## Step 2: ptxas, registers and spills (1:40–2:30)
 
+`nvidia-social/moe_down_ptxas.sh` runs these commands and prints each before it runs it (`set -x`), with ptxas's full `-v`
+output and the HMMA count as `+ grep -c HMMA` over `++ nvdisasm -c /tmp/hand.cubin` (bash traces the disassembly
+second). It finds `ptxas` and `nvdisasm` on PATH or in `/usr/local/cuda/bin`, or takes exported `PTXAS` and
+`NVDISASM`. The commands by hand:
+
 ```bash
 $PTXAS -arch=sm_90a -v $K/moe-down/hand-ptx.compiled.ptx -o /tmp/hand.cubin 2>&1 | grep -E 'registers|spill'
 $PTXAS -arch=sm_90a -v $K/moe-down/vx-matmul.compiler.ptx -o /tmp/vx.cubin 2>&1 | grep -E 'registers|spill'
@@ -115,6 +120,10 @@ diff <($NVDISASM /tmp/w_hand.cubin) <($NVDISASM /tmp/w_ops.cubin) && echo "BYTE-
 ```
 
 It prints `Used 227 registers` twice, then `BYTE-IDENTICAL SASS`.
+
+`nvidia-social/wgmma_identical.sh` does the same with `set -x`, and checks more: 4 wgmma instructions (`QGMMA`) in each, then
+`cmp` of the two whole cubins, which ends with `BYTE-IDENTICAL: the two cubins are the same bytes`. Checked with
+ptxas 13.1 on the laptop and 13.0 on the H200 box on 11 Dec.
 
 Say: "The FP8 GEMM's wgmma was six asm blocks with 131 operand constraints. Now it is typed MLIR NVVM ops, and the
 machine code is byte for byte the same." Then say it straight: this one matches the expert, it doesn't beat them, and
