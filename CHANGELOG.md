@@ -1,0 +1,74 @@
+# Changelog
+
+## 0.6.0 (2026-12-14)
+
+The first tagged release. glm-vx serves GLM-5.3 (block FP8) on 8x H200 with tensor parallelism 8. Its GPU kernels, the
+host program that launches them, its HTTP front end and its model reader are written in Vx; no Python runs when
+`glm-vx-serve` serves. Website: <https://vx-lang.github.io/glm-vx/>.
+
+### What it has
+
+- **`glm-vx-serve`, the server in Vx** (#71, PRs #75-#79). It reads the checkpoint (`reader/`), drives the GPUs
+  through the CUDA driver API (`host/gpu_sys`) and runs one process per GPU. The decode step is one CUDA graph a GPU,
+  and the next token is chosen on the GPU. Its sums between GPUs are Vx collectives.
+- **The front end in Vx** (`front/`, #68, PRs #70 and #74). It serves HTTP, tokenizes the prompt and decodes the
+  reply. It is built with `--no-trusted-code`, so its connection handlers cannot open a file or a socket, and it passes
+  only token ids to the engine, as fixed binary frames on pipes. Its API is a completion subset of OpenAI's:
+  `/v1/completions`, `/v1/models` and `/health`.
+- **Batched decode**, `--batch N` (#82, PR #99): one launch a kernel for all sequences of a step.
+- **MTP speculative decoding**, `--mtp K` at batch 1 (#16, PR #96).
+- **Prefill on the tensor cores:** MLA attention past `index_topk` (`--prefill-attention mla_tc`, #81, PR #91);
+  embedding rows gathered on the GPU (`--prefill-embed device`, PR #97); the indexer's `wk` in BF16, as SGLang runs
+  it (`--prefill-wk bf16`, #90, PR #94).
+- **Kernels:** all 76 kernels `glm-vx-serve` launches are Vx source files. Inline PTX is left in 18 places in 14
+  kernel files (99 places in 25 files before November), each one where the compiler's version measured slower on an
+  H200. Hopper's `wgmma` is now MLIR's NVVM ops, with byte-identical SASS. `--moe-mma vx16` (opt-in) runs the decode
+  step's MoE down projection as a plain Vx matmul, in place of 408 hand-written PTX instructions.
+- **Security:** each class of SGLang's 45 published advisories (NVD, 2026-11-27) is ruled out by a compiler check or
+  a test ([docs/SECURITY.md](docs/SECURITY.md)).
+
+### Numbers
+
+8x H200 SXM, GLM-5.3 in block FP8, `--tp 8`. The full tables and caveats are in the [README](README.md#numbers).
+
+- **Batch 1, no speculative decoding:** 8.06 ms a token at 1k in / 1k out (glm-vx-serve, InferenceX client, 2 Dec),
+  against SGLang 0.5.22's 9.18 ms. With the same client for both engines (19 Nov): 8.55 ms against 9.18 ms.
+- **Batched decode** (10 Dec): 315.3 tok/s/GPU at 18.6 tok/s/user with 16 requests in flight, InferenceX 8k / 1k.
+  InferenceX's published SGLang figure for GLM-5 is 788 tok/s/GPU at 30 tok/s/user.
+- **MTP** (`--mtp 3`, 10 Dec): 100.5 tok/s/user, against 112.5 for plain batch-1 decoding.
+- **GSM8K** (5-shot, 200 questions): 0.915 batched and 0.920 at batch 1. SGLang scored 0.915 and 0.935.
+
+### Where it is behind
+
+- Under load: about 3x behind SGLang's published throughput.
+- MTP does not pay off yet. On one H200, the routed experts of the 4-token verify step take about 220 µs a layer
+  against SGLang's 55 µs (#101).
+- Time to first token: 0.25 s at 1k tokens against SGLang's 0.089 s.
+- Context is capped at 65,536 tokens (#86). There is no chat API, no tool calls (#87), and no TLS or authentication.
+- The default `--prefill-wk fp8` quantizes the prefill indexer's input, which SGLang does not. Pass
+  `--prefill-wk bf16` to match SGLang's precision (#90).
+
+### What was checked for this release
+
+The 8x H200 numbers above ran on main `f4e9b6d` (10 Dec) and `cabed44` (2 Dec), built with Vx `8b955de6e`.
+v0.6.0 has not run on 8 GPUs as tagged. Each change since `f4e9b6d` to what the server runs was checked on one
+H200, in a 12-layer proxy of one rank, and wrote the same tokens
+([docs/benchmarks/2026-12-11-h200-ptx-vs-vx](docs/benchmarks/2026-12-11-h200-ptx-vs-vx/README.md)).
+
+On a CPU machine, a clean copy of the sources was built with Vx `8b955de6e` and ptxas 13.1:
+- **Kernels:** every kernel built, 183 PTX files. Their code is the same as the build timed on one H200 on 11 Dec;
+  one file differs only in a temporary folder's name inside an assert message.
+- **Programs:** `glm-vx-front`, the reader, `glm_decode` and `glm-vx-serve` built.
+- **Static check passed** (`host/decode/check_decode.py --static`). The input was a 4-layer slice of GLM-5.3 at rank 3
+  of 8, with a 2999-token prompt and 2 decode steps. Against the Python engine's run, glm_decode matched on:
+  - its 392 launches;
+  - its uploads and buffers;
+  - the weights it reads;
+  - its rope table.
+- **CPU tests** (`pytest tests kernels/test_backend.py`): 1063 passed and 308 skipped. The skipped tests need:
+  - the GGML reference build, for the CPU GGUF path;
+  - torch;
+  - GLM's `tokenizer.json`.
+- **Tokenizer and security tests:** run again with `tokenizer.json` given, the tokenizer, confinement and serving-path
+  tests gave 29 passed and 1 skipped (it needs GSM8K's file).
+- **Not run:** `pytest gpu`, the kernels on the CPU emulator.
