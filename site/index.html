@@ -1,0 +1,2015 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>glm-vx — GLM-5.3 Inference on 8×H200 in Vx</title>
+  <meta name="description" content="Open-source GLM-5.3 block-FP8 inference server on 8×H200 whose GPU kernels, CUDA host, HTTP front end and model reader are written in Vx. No CUDA C++, and no Python in glm-vx-serve.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('glm-vx-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <img class="brand-mark" src="favicon.svg" alt="" width="26" height="26">
+        <span>glm-vx</span>
+        <span class="brand-tag">GLM-5.3 · FP8 · 8×H200 · TP8</span>
+      </a>
+
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#served">8×H200 Speed</a>
+        <a href="#design">Design</a>
+        <a href="#kernels">Kernels</a>
+        <a href="#security">Security</a>
+        <a href="#gaps">Gaps</a>
+        <a href="#run">Run &amp; Sources</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch color theme" title="Switch light / dark theme">
+          <svg id="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <a class="btn btn--sm" href="https://github.com/vx-lang/glm-vx" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button class="icon-btn menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 6h18M3 12h18M3 18h18"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ===================================================================
+         HERO & ARCHITECTURE BLUEPRINT
+         =================================================================== -->
+    <section class="hero" id="top">
+      <div class="container">
+        <div class="hero-eyebrow">
+          <span>Open-source GLM-5.3 inference server</span>
+          <span>·</span>
+          <span>Written in <a href="https://vxlang.org" target="_blank" rel="noopener noreferrer">Vx</a></span>
+          <span>·</span>
+          <span>Updated Dec 2026</span>
+        </div>
+
+        <h1>GLM-5.3 served in Vx.<br>No CUDA C++. No Python at serve time.</h1>
+
+        <p class="hero-lead">
+          <strong>glm-vx</strong> serves <code>zai-org/GLM-5.3</code> (block FP8) on 8× NVIDIA H200 GPUs with tensor
+          parallelism 8. Its 76 GPU kernels, its CUDA host (<code>glm-vx-serve</code>), its HTTP front end
+          (<code>glm-vx-front</code>), and its checkpoint reader are all written in
+          <a href="https://vxlang.org" target="_blank" rel="noopener noreferrer">Vx</a>, whose MLIR-based compiler
+          generates PTX directly. A few kernels still embed inline PTX, and prefill and batched decode also call cuBLASLt. This page reports where it leads, where its kernels beat hand-written PTX and SGLang,
+          how compiler-enforced confinement rules out entire CVE classes—and where glm-vx is still behind.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn--primary" href="#served">Inspect 8×H200 Numbers</a>
+          <a class="btn" href="#kernels">Compare Vx vs PTX &amp; SGLang Kernels</a>
+          <a class="btn" href="#gaps">Read the Gaps First</a>
+          <a class="btn" href="https://github.com/vx-lang/glm-vx" target="_blank" rel="noopener noreferrer">Repository ↗</a>
+        </div>
+
+        <!-- 4-Card Factual Telemetry Strip -->
+        <div class="kpi-strip" role="list" aria-label="Key measured figures">
+          <article class="kpi-card kpi-card--win" role="listitem">
+            <span class="kpi-label">8×H200 · Batch-1 Decode (No MTP)</span>
+            <span class="kpi-value">7–12% faster</span>
+            <span class="kpi-sub">
+              <strong>8.06 ms</strong> (124.1 tok/s/user) on 1k/1k (InferenceX client, 2 Dec) vs SGLang 0.5.22's 9.18 ms (1000/1000, SGLang's own client, 18 Nov);
+              <strong>8.55 ms</strong> vs 9.18 ms on SGLang's own client (19 Nov).
+            </span>
+            <span class="kpi-source">Source: <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">nvidia-social/report.md</a></span>
+          </article>
+
+          <article class="kpi-card kpi-card--accent" role="listitem">
+            <span class="kpi-label">1×H200 · Kernel Only (Not Served)</span>
+            <span class="kpi-value">0.59–0.77×</span>
+            <span class="kpi-sub">
+              Time of SGLang 0.5.22's kernels at M=1 (MoE &amp; dense FP8), 100×–100,000× closer to float64.
+              MoE down in Vx beats 408-instr PTX (<strong>0.772×</strong> in-step).
+            </span>
+            <span class="kpi-source">Source: <a href="https://github.com/vx-lang/glm-vx/tree/main/docs/benchmarks/2026-12-11-h200-vs-sglang-kernels" target="_blank" rel="noopener noreferrer">2026-12-11-h200-vs-sglang-kernels</a></span>
+          </article>
+
+          <article class="kpi-card kpi-card--win" role="listitem">
+            <span class="kpi-label">Security · Compiler-Enforced</span>
+            <span class="kpi-value">45 CVEs checked</span>
+            <span class="kpi-sub">
+              Each class of SGLang's 45 NVD advisories (2026-11-27) is ruled out by a compiler check or a test:
+              <code>--no-trusted-code</code> confinement, fixed binary pipe frames, a 3-route API. No TLS or auth yet.
+            </span>
+            <span class="kpi-source">Source: <a href="https://github.com/vx-lang/glm-vx/blob/main/docs/SECURITY.md" target="_blank" rel="noopener noreferrer">docs/SECURITY.md</a></span>
+          </article>
+
+          <article class="kpi-card kpi-card--gap" role="listitem">
+            <span class="kpi-label">8×H200 · Still Behind (Gaps)</span>
+            <span class="kpi-value">~3× batched · MTP</span>
+            <span class="kpi-sub">
+              Batched decode hits <strong>315.3 tok/s/GPU</strong> at c=16 (GLM-5.3, 18.6 tok/s/user) vs InferenceX's published 788 for SGLang (GLM-5, 30 tok/s/user).
+              MTP (<strong>100.5 tok/s/user</strong>) does not pay off yet; TTFT still lags.
+            </span>
+            <span class="kpi-source">Source: <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">report.md §2, §4</a> &amp; <a href="https://github.com/vx-lang/glm-vx/issues/101" target="_blank" rel="noopener noreferrer">#101</a></span>
+          </article>
+        </div>
+
+        <!-- Interactive Architecture Blueprint -->
+        <div class="arch-panel" aria-labelledby="arch-heading">
+          <div class="arch-panel-head">
+            <h2 class="arch-panel-title" id="arch-heading">End-to-End Serving Architecture (Zero Python at Serve Time)</h2>
+            <span class="arch-panel-hint">Select any stage to inspect its role &amp; trust boundary</span>
+          </div>
+
+          <div class="pipeline-nodes" role="group" aria-label="Serving pipeline stages">
+            <button class="pipe-node" type="button" data-stage="front" aria-pressed="true">
+              <span class="pipe-step">01 · Network Edge</span>
+              <span class="pipe-name">glm-vx-front</span>
+              <span class="pipe-meta">HTTP, 3 routes, tokenizer · Vx <code>--no-trusted-code</code></span>
+            </button>
+            <button class="pipe-node" type="button" data-stage="reader" aria-pressed="false">
+              <span class="pipe-step">02 · Model Table</span>
+              <span class="pipe-name">reader/</span>
+              <span class="pipe-meta">Checks config, index, shard headers · Vx</span>
+            </button>
+            <button class="pipe-node" type="button" data-stage="serve" aria-pressed="false">
+              <span class="pipe-step">03 · Host &amp; TP8</span>
+              <span class="pipe-name">glm-vx-serve</span>
+              <span class="pipe-meta">Rank 0 scheduler + 7 followers · fixed frames</span>
+            </button>
+            <button class="pipe-node" type="button" data-stage="gpusys" aria-pressed="false">
+              <span class="pipe-step">04 · CUDA Layer</span>
+              <span class="pipe-name">host/gpu_sys</span>
+              <span class="pipe-meta">Driver API, CUDA graphs, cuBLASLt</span>
+            </button>
+            <button class="pipe-node" type="button" data-stage="kernels" aria-pressed="false">
+              <span class="pipe-step">05 · Device Code</span>
+              <span class="pipe-name">76 Vx Kernels</span>
+              <span class="pipe-meta"><code>vxc</code> → MLIR → NVPTX · 1 CUDA graph/step</span>
+            </button>
+          </div>
+
+          <div class="pipe-detail" id="pipe-detail" aria-live="polite">
+            <div>
+              <h3 id="pipe-detail-title">glm-vx-front (front/) — Confined Network Edge</h3>
+              <p id="pipe-detail-body">
+                Reads every byte from the network on <code>127.0.0.1</code> by default and serves only three routes
+                (<code>GET /health</code>, <code>GET /v1/models</code>, <code>POST /v1/completions</code>). Tokenizes
+                prompts from <code>tokenizer.json</code> as data so the engine receives only token IDs over fixed binary
+                frames on stdin/stdout. Built with <code>vxc --no-trusted-code</code>: connection handlers hold no
+                <code>&amp;Files</code>, no <code>&amp;Network</code>, and no <code>Environment</code>.
+              </p>
+            </div>
+            <div class="pipe-detail-tags" id="pipe-detail-tags">
+              <span class="badge badge--served">--no-trusted-code</span>
+              <span class="badge badge--neutral">No Python / HF tokenizers</span>
+              <span class="badge badge--neutral">1 MiB body limit</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 1: 8×H200 END-TO-END SERVED PERFORMANCE
+         =================================================================== -->
+    <section class="section" id="served">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-num">01 / End-to-End Serving Speed</span>
+          <h2>Batch-1 decode on 8×H200: 7–12% less time per token than SGLang</h2>
+          <div class="scope-row">
+            <span class="badge badge--served"><span class="badge-dot"></span>8× NVIDIA H200 SXM (141 GB) · End-to-End Served</span>
+            <span class="badge badge--neutral">GLM-5.3 Block FP8 · --tp 8</span>
+            <span class="badge badge--neutral">Plain decode (no MTP)</span>
+          </div>
+          <p class="section-intro">
+            All end-to-end claims below run <code>zai-org/GLM-5.3</code> in block FP8 across 8× H200 GPUs with NVLink
+            (Nebius) and tensor parallelism 8. Both engines use the same FP8 weights, no FP4, and no speculative
+            decoding. On 2 Dec, 10 of 10 replies from <code>glm-vx-serve</code> were token-identical to glm-vx's Python
+            reference engine.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <!-- Visual Bar Chart of Batch-1 TPOT -->
+          <div class="card">
+            <div class="card-title-row">
+              <h3>Time per output token at batch 1 (lower is faster)</h3>
+              <span class="badge badge--served">8×H200 Served</span>
+            </div>
+
+            <div class="bar-chart" aria-label="Batch-1 decode time per output token comparison">
+              <div>
+                <div class="bar-group-head">
+                  <span class="bar-group-title">1k in / 1k out · InferenceX client (2 Dec)</span>
+                  <span class="bar-group-delta">−12% time/tok</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">glm-vx-serve</span>
+                  <div class="bar-track"><div class="bar-fill bar-fill--win" style="width: 80.6%"></div></div>
+                  <span class="bar-val">8.06 ms</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">SGLang 0.5.22</span>
+                  <div class="bar-track"><div class="bar-fill bar-fill--baseline" style="width: 91.8%"></div></div>
+                  <span class="bar-val bar-val--muted">9.18 ms</span>
+                </div>
+              </div>
+
+              <div>
+                <div class="bar-group-head">
+                  <span class="bar-group-title">1000 / 1000 · SGLang's own client (19 Nov, same client)</span>
+                  <span class="bar-group-delta">−7% time/tok</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">glm-vx (Vx kernels)</span>
+                  <div class="bar-track"><div class="bar-fill bar-fill--win" style="width: 85.5%"></div></div>
+                  <span class="bar-val">8.55 ms</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">SGLang 0.5.22</span>
+                  <div class="bar-track"><div class="bar-fill bar-fill--baseline" style="width: 91.8%"></div></div>
+                  <span class="bar-val bar-val--muted">9.18 ms</span>
+                </div>
+              </div>
+
+              <div>
+                <div class="bar-group-head">
+                  <span class="bar-group-title">ShareGPT, 50 conversations · SGLang's own client (19 Nov)</span>
+                  <span class="bar-group-delta">−7% time/tok</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">glm-vx (Vx kernels)</span>
+                  <div class="bar-track"><div class="bar-fill bar-fill--win" style="width: 83.4%"></div></div>
+                  <span class="bar-val">8.34 ms</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">SGLang 0.5.22</span>
+                  <div class="bar-track"><div class="bar-fill bar-fill--baseline" style="width: 90.0%"></div></div>
+                  <span class="bar-val bar-val--muted">9.00 ms</span>
+                </div>
+              </div>
+
+              <div>
+                <div class="bar-group-head">
+                  <span class="bar-group-title">8k in / 1k out · InferenceX client (2 Dec)</span>
+                  <span class="bar-group-delta">112.5 tok/s/user</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">glm-vx-serve</span>
+                  <div class="bar-track"><div class="bar-fill bar-fill--win" style="width: 88.9%"></div></div>
+                  <span class="bar-val">8.89 ms</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">SGLang (1k / 32k)</span>
+                  <div class="bar-track"><div class="bar-fill bar-fill--baseline" style="width: 94.3%"></div></div>
+                  <span class="bar-val bar-val--muted">9.18–9.43 ms</span>
+                </div>
+              </div>
+            </div>
+
+            <p class="table-note">
+              Bars scaled to 10.0 ms = 100%. SGLang 0.5.22 was not run at 8k; its measured TPOT is 9.18 ms at 1k and
+              9.43 ms at 32k. At 32k/256 (W3, 20 Nov Python host), glm-vx measured 9.58 ms vs SGLang's 9.43 ms (1.02×).
+              Sources:
+              <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">nvidia-social/report.md</a>,
+              <a href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261202-infx" target="_blank" rel="noopener noreferrer">h200-20261202-infx</a>,
+              <a href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261119-z27d" target="_blank" rel="noopener noreferrer">h200-20261119-z27d</a>,
+              <a href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261118-z6" target="_blank" rel="noopener noreferrer">h200-20261118-z6</a>.
+            </p>
+          </div>
+
+          <!-- Accuracy + Caveats Card -->
+          <div class="card">
+            <div class="card-title-row">
+              <h3>Accuracy parity (GSM8K) &amp; run caveats</h3>
+              <span class="badge badge--neutral">Same FP8 weights</span>
+            </div>
+
+            <p>
+              GSM8K, 5-shot, first 200 test questions, greedy decoding on 8×H200:
+            </p>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Engine &amp; Run</th>
+                    <th>Mode</th>
+                    <th>Score</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>glm-vx (10 Dec, main <code>f4e9b6d</code>)</td>
+                    <td>Batching server, 16 concurrent</td>
+                    <td class="num cell-win">0.915</td>
+                  </tr>
+                  <tr>
+                    <td>glm-vx (19 Nov, z27d)</td>
+                    <td>Batch 1 (<code>device_decode</code> + <code>moe_mma</code>)</td>
+                    <td class="num cell-win">0.920</td>
+                  </tr>
+                  <tr>
+                    <td>SGLang 0.5.22 (18 Nov, z6)</td>
+                    <td>Same benchmark script</td>
+                    <td class="num">0.915</td>
+                  </tr>
+                  <tr>
+                    <td>SGLang 0.5.22 (z7b)</td>
+                    <td>SGLang's own runner</td>
+                    <td class="num">0.935</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="callout callout--gap">
+              <div class="callout-title">Required Caveats for These Batch-1 Numbers</div>
+              <ul>
+                <li><strong>Plain decode without MTP:</strong> SGLang was measured with its default (no speculative decoding). SGLang's published MTP figures, not measured by glm-vx, reach <strong>2.2–3.9 ms/token</strong> (256–455 tok/s/user).</li>
+                <li><strong>Client differences:</strong> The 2 Dec run used InferenceX's client (<code>--random-range-ratio 0.8</code>, 800–1000-token prompts), whereas SGLang's W1 is fixed at 1000 tokens. The 19 Nov rows use SGLang's own client on both engines for a strict like-for-like comparison.</li>
+                <li><strong>Separate VMs &amp; date:</strong> SGLang ran on a second Nebius 8×H200 VM of the same type on 18 Nov. A 10 Dec batch-1 rerun on latest main was aborted by an infrastructure deletion of the model files mid-job.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Full Batch-1 Table + Why glm-vx Leads Breakdown -->
+        <div class="table-wrap" style="margin-top: 20px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Workload (concurrency 1)</th>
+                <th>Client</th>
+                <th>glm-vx TPOT</th>
+                <th>SGLang 0.5.22 TPOT</th>
+                <th>Lead</th>
+                <th>Source</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1k in / 1k out (2 Dec, <code>glm-vx-serve</code>)</td>
+                <td>InferenceX <code>fixed_seq</code> (range 0.8, 10 prompts)</td>
+                <td class="num cell-win">8.06 ms (124.1 tok/s)</td>
+                <td class="num">9.18 ms (108.9 tok/s; SGLang's client, 18 Nov)</td>
+                <td class="num cell-win">12% less time</td>
+                <td><a href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261202-infx" target="_blank" rel="noopener noreferrer">h200-20261202-infx</a></td>
+              </tr>
+              <tr>
+                <td>1000 in / 1000 out (19 Nov, Python host + Vx kernels)</td>
+                <td><code>sglang.benchmark.serving</code> (W1, range 1.0)</td>
+                <td class="num cell-win">8.55 ms</td>
+                <td class="num">9.18 ms</td>
+                <td class="num cell-win">7% less time</td>
+                <td><a href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261119-z27d" target="_blank" rel="noopener noreferrer">h200-20261119-z27d</a></td>
+              </tr>
+              <tr>
+                <td>ShareGPT, 50 convs (23,382 in / 11,369 out, 19 Nov)</td>
+                <td><code>sglang.benchmark.serving --backend sglang-oai</code></td>
+                <td class="num cell-win">8.34 ms</td>
+                <td class="num">9.00 ms</td>
+                <td class="num cell-win">7% less time</td>
+                <td><a href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261119-z27d" target="_blank" rel="noopener noreferrer">h200-20261119-z27d</a></td>
+              </tr>
+              <tr>
+                <td>8k in / 1k out (2 Dec, <code>glm-vx-serve</code>)</td>
+                <td>InferenceX <code>fixed_seq</code> (range 0.8, 10 prompts)</td>
+                <td class="num cell-win">8.89 ms (112.5 tok/s)</td>
+                <td class="cell-muted">not run (9.18 at 1k, 9.43 at 32k)</td>
+                <td class="cell-win">Faster than 1k &amp; 32k</td>
+                <td><a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">report.md §1</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 style="margin-top: 28px;">Where the batch-1 lead comes from (per-step kernel profile, 1000-token context, November)</h3>
+        <p>
+          At batch 1, SGLang pays for general-purpose batching machinery—64+-row DeepGEMM tiles for a single token,
+          separate activation-quantization passes, and unfused glue kernels. glm-vx specializes every decode kernel for
+          one token per step. Source:
+          <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/sglang-comparison.md" target="_blank" rel="noopener noreferrer">nvidia-social/sglang-comparison.md</a>.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Part of Decode Step</th>
+                <th>SGLang 0.5.22</th>
+                <th>glm-vx</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>MoE experts</strong> (biggest cost)</td>
+                <td>~4 ms: 2 generic Triton MoE GEMMs/layer, separate SwiGLU, separate sum-reduce, plus 2 FP8 activation quant passes.</td>
+                <td><strong>2 kernels/layer</strong>: SwiGLU fused into gate/up, weighted sum fused into down, FP8 weights converted to f16 in registers (no activation quantization); down on tensor cores.</td>
+              </tr>
+              <tr>
+                <td><strong>Dense FP8 layers</strong></td>
+                <td>DeepGEMM 64+-row tensor-core tiles for 1 row (mostly wasted) + ~0.9 ms of activation quantize kernels/step.</td>
+                <td><strong>Matrix-vector kernels</strong> streaming each weight once near memory bandwidth; activations stay in f32 (higher precision).</td>
+              </tr>
+              <tr>
+                <td><strong>Attention</strong></td>
+                <td>FlashAttention-3 plus combine and prepare kernels (~1.5 ms).</td>
+                <td>Single-query tensor-core MLA decode kernel (<code>mla_tc_at</code>), <strong>~0.65 ms</strong>.</td>
+              </tr>
+              <tr>
+                <td><strong>Kernel launches</strong></td>
+                <td class="num">2,280 kernels / step</td>
+                <td><strong class="num cell-win">1,521 kernels / step</strong> in one CUDA graph (norm pairs, fused router + top-k, fused cache-row writes).</td>
+              </tr>
+              <tr>
+                <td><strong>All-reduce</strong></td>
+                <td>Fused all-reduce + norm, ~8.6 µs.</td>
+                <td>One-shot NVLink (<strong>5.1 µs</strong>) + norm (<strong>2.9 µs</strong>): about even.</td>
+              </tr>
+              <tr>
+                <td><strong>Host scheduling</strong></td>
+                <td>Overlaps next-step scheduling while GPU runs.</td>
+                <td>Decode loop runs directly on the GPU (<code>device_decode</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 2: DESIGN DECISIONS & WHY VX
+         =================================================================== -->
+    <section class="section" id="design">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-num">02 / Architecture &amp; Design Decisions</span>
+          <h2>Why build the whole stack—kernels, host, and front end—in Vx?</h2>
+          <p class="section-intro">
+            Fast LLM engines typically split into Python orchestration, CUDA C++ host glue, Triton/CUTLASS/DeepGEMM
+            kernels, and hand-tuned PTX strings. glm-vx tests what happens when one systems language with memory spaces,
+            GPU topology, race proofs, and capability confinement owns as much of the stack as it can.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-title-row">
+              <h3>1. GPU topology &amp; race proofs in the type system</h3>
+              <a class="badge badge--neutral" href="https://github.com/vx-lang/glm-vx/tree/main/gpu/spawn" target="_blank" rel="noopener noreferrer">gpu/spawn ↗</a>
+            </div>
+            <p>
+              Most kernels are written as <code>spawn on(Topology::Device)</code> regions using explicit
+              <code>across blocks</code>, <code>across subgroups</code>, and <code>across lanes</code> loops over
+              typed <code>Memory::HBM</code> and <code>Memory::SMEM</code> tensors. <code>vxc</code> outlines the
+              region, lowers it through MLIR's GPU and NVVM dialects to PTX, and emits a parameter manifest verified by
+              <code>gpu/spawn/build.py</code>.
+            </p>
+            <p>
+              Vx's compile-time race proof refuses any parallel write where two passes of an <code>across</code> loop
+              could hit the same element. Lane-owned tiles accessed only at <code>t[w][..][lane]</code> stay in
+              registers (Vx #3475), and ordered reductions (<code>lanes::sum</code>, <code>lanes::max</code>,
+              <code>lanes::argmax</code>) lower directly to warp shuffle trees.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-title-row">
+              <h3>2. One source, two targets: bit-for-bit CPU testing</h3>
+              <a class="badge badge--neutral" href="https://github.com/vx-lang/glm-vx/blob/main/docs/blog/2026-11-16-testing-gpu-kernels-on-a-cpu.md" target="_blank" rel="noopener noreferrer">CPU testing blog ↗</a>
+            </div>
+            <p>
+              H200 nodes are rented by the hour, while kernels change daily. Because Vx guarantees an
+              <code>across</code> loop has the exact same sequential semantics when race-free, every
+              <code>spawn</code> kernel compiles both to PTX and to a host <code>lib&lt;kernel&gt;.so</code> that runs
+              loops sequentially on a CPU—and <code>build.py</code> verifies the CPU library embeds the identical
+              checked PTX. Earlier hand-style kernels run under a 109-line C++ SIMT emulator (<code>simt.cpp</code>)
+              with one OS thread per lane and real <code>std::barrier</code> waits.
+            </p>
+            <p>
+              A fake CUDA runtime (<code>gpu/testing/context.py</code>) enforces 16-byte alignment and CUDA graph
+              capture rules on CPU, verifying logits bit-for-bit against NumPy models. In one November week, kernels that passed
+              on the CPU passed <strong>all 71 of their GPU tests on an H200 at the first run</strong>.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-title-row">
+              <h3>3. Safe CUDA host &amp; graph lifetime tracking</h3>
+              <a class="badge badge--neutral" href="https://github.com/vx-lang/glm-vx/tree/main/host" target="_blank" rel="noopener noreferrer">host/ ↗</a>
+            </div>
+            <p>
+              <code>host/gpu_sys</code> is the only trusted CUDA binding package; <code>glm_decode</code>,
+              <code>glm_serve</code>, <code>reader</code>, and <code>front</code> all compile with
+              <code>--no-trusted-code</code>. Every device handle wraps an invariant that only <code>gpu_sys</code> can
+              construct.
+            </p>
+            <p>
+              Because a CUDA graph keeps referencing allocations after capture, <code>gpu_sys</code> shares a lifetime
+              state per <code>Gpu::primary</code>: dropping a <code>DeviceMemory</code> or <code>Kernel</code> while a
+              graph is live queues its free until the last graph drops, and capturing memory from another
+              <code>Gpu</code> handle is rejected.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-title-row">
+              <h3>4. Pragmatic PTX discipline: measure everything</h3>
+              <a class="badge badge--neutral" href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">report.md §6 ↗</a>
+            </div>
+            <p>
+              Before November, glm-vx contained <strong>99 pieces of hand-written inline PTX</strong> across 25 kernel
+              files. As Vx and MLIR NVVM lowerings matured, glm-vx handed them back to the compiler—down to
+              <strong>18 places in 14 files</strong> on main (plus 4 hardware probes).
+            </p>
+            <p>
+              The rule for served kernels: <strong>inline PTX goes only when the compiler's version measures as fast on an
+              H200.</strong> All 76 served kernels are Vx source files. The 8×H200 numbers on this page ran with the PTX
+              versions, including the 408-instruction MoE down kernel that is still the default. On main with
+              <code>--moe-mma vx16</code>, the batch-1 decode step retains only two small pieces of inline PTX: a ~45-instruction MoE routing
+              helper and a single <code>mov.u32 %laneid</code>. (Prefill and batched decode also call cuBLASLt for
+              dense linears.)
+            </p>
+          </article>
+        </div>
+
+        <!-- CPU Testing Suites Table & Honest Limits -->
+        <div class="grid-2" style="margin-top: 18px;">
+          <div class="card card--subtle">
+            <h4>CPU-only verification suites (16-core dev box)</h4>
+            <div class="table-wrap" style="margin-bottom: 0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Suite</th>
+                    <th>Scope</th>
+                    <th>Wall time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>test_spawn_vx_host.py</code></td>
+                    <td>64 functions (344 tests), bit-for-bit host path</td>
+                    <td class="num">4.5 min</td>
+                  </tr>
+                  <tr>
+                    <td><code>test_resident*.py</code> (graph)</td>
+                    <td>20 full-decoder CUDA graph tests</td>
+                    <td class="num">18 min</td>
+                  </tr>
+                  <tr>
+                    <td><code>forward_many</code></td>
+                    <td>12 multi-token step tests</td>
+                    <td class="num">22 min</td>
+                  </tr>
+                  <tr>
+                    <td>MTP speculative</td>
+                    <td>16 draft/verify/replay tests</td>
+                    <td class="num">57 min</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card card--subtle">
+            <h4>What CPU tests catch vs. what only an H200 shows</h4>
+            <ul style="margin: 8px 0 0; padding-left: 18px; color: var(--ink-secondary); font-size: 0.9rem;">
+              <li><strong>Caught on CPU:</strong> indexing/layout bugs (e.g., shadowed loop variable in a merge kernel), wrong reduction order or missed terms via bitwise checks, broken CUDA graph capture rules, stale SIMT builds via SHA-256 fingerprint.</li>
+              <li style="margin-top: 6px;"><strong>Only visible on H200:</strong> GPU-backend compiler bugs (e.g., Vx #3482 block sort), real concurrency races, hardware math (<code>ex2.approx</code>, tensor-core summation order, ftz), registers/spills/shared-memory limits over 48 KB, and speed.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 3: KERNELS IN VX VS HAND-WRITTEN PTX & SGLANG (1×H200)
+         =================================================================== -->
+    <section class="section" id="kernels">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-num">03 / GPU Kernels (1×H200 Benchmarks)</span>
+          <h2>Kernels in Vx that beat hand-written PTX and SGLang's kernels</h2>
+          <div class="scope-row">
+            <span class="badge badge--kernel"><span class="badge-dot"></span>1× NVIDIA H200 · Single TP8 Rank · Kernel Comparisons</span>
+            <span class="badge badge--neutral">Not end-to-end 8-GPU serving speed</span>
+          </div>
+          <p class="section-intro">
+            The numbers in this section time individual kernels or a 12-layer single-rank proxy on one H200. They test
+            compiler code generation and kernel design—they are not end-to-end serving speed claims.
+          </p>
+        </div>
+
+        <!-- 3A: Interactive Code Inspector: Vx vs Hand-Written PTX -->
+        <div class="card" style="margin-bottom: 24px;">
+          <div class="card-title-row">
+            <h3>A. Handing PTX back to the compiler: source, asm, and emitted PTX</h3>
+            <span class="badge badge--kernel">1×H200 · ptxas 13.1 sm_90a</span>
+          </div>
+
+          <div class="tablist" role="tablist" aria-label="PTX to Vx compiler case studies">
+            <button class="tab-btn" type="button" role="tab" id="tab-moe" aria-selected="true" aria-controls="panel-moe">
+              1. MoE Down (48 lines Vx beats 408 PTX)
+            </button>
+            <button class="tab-btn" type="button" role="tab" id="tab-wgmma" aria-selected="false" aria-controls="panel-wgmma">
+              2. Hopper wgmma (Byte-identical SASS)
+            </button>
+            <button class="tab-btn" type="button" role="tab" id="tab-topk" aria-selected="false" aria-controls="panel-topk">
+              3. Top-k Vote (8 → 4 SASS instrs)
+            </button>
+          </div>
+
+          <!-- Panel 1: MoE Down -->
+          <div class="tab-panel" id="panel-moe" role="tabpanel" aria-labelledby="tab-moe">
+            <p>
+              In every decode step, each of GLM-5.3's 75 MoE layers runs one TP8 rank's routed-expert down projection
+              (6,144 output rows × 256 expert width, 9 experts including the shared expert, FP8 E4M3 weights, f16
+              activations, f32 sums). Replacing a single 11.6 KB inline-asm block of 408 PTX instructions with a
+              48-line Vx kernel, whose tensor-core work is one <code>@</code> matmul and which converts activations to
+              f16 once per block, cut kernel time to <strong>0.874× standalone</strong> (L2-flushed) and
+              <strong>0.772× inside the decode step</strong> (up to 23% less time), while eliminating all register spills.
+            </p>
+
+            <div class="mini-stats">
+              <div class="mini-stat">
+                <span class="mini-stat-label">Standalone (L2 flush)</span>
+                <span class="mini-stat-val cell-win">11.90 vs 13.61 µs</span>
+                <span class="mini-stat-sub">0.874× · median of 10 rounds</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">In the decode pass (11 Dec)</span>
+                <span class="mini-stat-val cell-win">7.20 vs 9.32 µs</span>
+                <span class="mini-stat-sub">0.772× · 1×H200, 12-layer proxy</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">Registers &amp; Spills</span>
+                <span class="mini-stat-val cell-win">52 regs, 0 B</span>
+                <span class="mini-stat-sub">vs 72 regs, 260 B spills</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">Executed Instructions</span>
+                <span class="mini-stat-val cell-win">−37% (ncu)</span>
+                <span class="mini-stat-sub">6 FMNMX / 22 FMUL vs 69 / 67</span>
+              </div>
+            </div>
+
+            <div class="code-compare code-compare--3">
+              <div class="code-pane">
+                <div class="code-pane-head">
+                  <span>Hand-Written PTX (Replaced)</span>
+                  <span class="code-pane-sub">408 instrs · 11.6 KB</span>
+                </div>
+                <pre><code>// fp8_moe_mma16_down_at.vx (opaque to LLVM)
+ld.global.nc.L1::no_allocate.v4.u32
+  {a0, a1, a2, a3}, [$1+0];
+...
+// every lane computes max over 32 values:
+abs.f32 m, x0; abs.f32 t, x1;
+max.f32 m, m, t; ...
+mov.b32 {lo, hi}, a0;
+cvt.rn.f16x2.e4m3x2 u0, lo;
+cvt.rn.f16x2.e4m3x2 u1, hi;
+mma.sync.aligned.m16n8k16.row.col
+  .f32.f16.f16.f32
+  {c0,c1,c2,c3}, {u0,u2,u1,u3},
+  {b0,b1}, {c0,c1,c2,c3};</code></pre>
+              </div>
+
+              <div class="code-pane">
+                <div class="code-pane-head">
+                  <span>Vx Source (fp8_moe_vxmm16_down_at.vx)</span>
+                  <span class="code-pane-sub">Around line 96, simplified</span>
+                </div>
+                <pre><code>// Block converts activations to f16 once
+// into shared memory xs[w] ([256, 8]),
+// keeping per-128-group f32 scales:
+for lane in 0..32 across lanes {
+  ...
+  let v: f16 = (x * (if q &lt; 4 { i0 } else { i1 })) as f16;
+  xs[w][r][n] = ...;
+}
+
+<span class="hl-line">// Tensor-core FP8 HBM tile @ SMEM f16 tile:
+acc[w] = (down[tile[w]] as f32) @ (xs[w] as f32);</span>
+
+for lane in 0..32 across lanes {
+  if lane &lt; 16 {
+    part[w][lane] = (s0*f[w][0])*acc[w][lane][0]
+                  + (s1*f[w][1])*acc[w][lane][4];
+  }
+}</code></pre>
+              </div>
+
+              <div class="code-pane">
+                <div class="code-pane-head">
+                  <span>Compiler-Emitted PTX (vxc)</span>
+                  <span class="code-pane-sub">52 regs · 0 spills</span>
+                </div>
+                <pre><code>// Generated automatically from line 96:
+ld.global.nc.v4.b32 {%r95,%r96,%r97,%r98}, [%rd81];
+ld.global.nc.v4.b32 {%r99,%r100,%r101,%r102}, [%rd81+2048];
+...
+cvt.rn.f16x2.e4m3x2 %r103, %rs10;
+cvt.rn.f16x2.e4m3x2 %r104, %rs18;
+cvt.rn.f16x2.e4m3x2 %r105, %rs11;
+cvt.rn.f16x2.e4m3x2 %r106, %rs19;
+ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16
+  {%r107, %r108}, [%rd11];
+mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32
+  {%r110, %r111, %r112, %r113},
+  {%r103, %r104, %r105, %r106},
+  {%r107, %r108},
+  {%r109, %r109, %r109, %r109};</code></pre>
+              </div>
+            </div>
+
+            <p class="table-note">
+              <strong>Why it wins:</strong> The hand-written kernel holds activations in registers and quantizes per
+              lane (69 <code>FMNMX</code>, 67 <code>FMUL</code>), hitting its 72-register cap and spilling 136 B store /
+              124 B load. Converting activations once per block into shared memory (42,176 B vs 576 B) took a few lines
+              of Vx—and would have meant rewriting the 11.6 KB PTX string. Both kernels emit 16 <code>HMMA</code>
+              instructions (static SASS: 736 vs 688) and read the same 14.2 MB DRAM.
+              <strong>Disclosures:</strong> Both kernels keep the ~45-instruction PTX routing helper
+              <code>slot_of_rank_warp</code> (five timed plain-Vx versions ran 0.4%–27% slower; best was 0.7% slower on
+              11 Dec). Currently opt-in via <code>--moe-mma vx16</code> until an 8-GPU batch-1 + GSM8K run confirms it.
+              Sources:
+              <a href="https://github.com/vx-lang/glm-vx/blob/main/gpu/spawn/moe_mma/fp8_moe_vxmm16_down_at.vx" target="_blank" rel="noopener noreferrer">fp8_moe_vxmm16_down_at.vx</a>,
+              <a href="https://github.com/vx-lang/glm-vx/tree/main/docs/benchmarks/2026-11-20-h200-moe-down" target="_blank" rel="noopener noreferrer">2026-11-20-h200-moe-down</a>,
+              <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">report.md §5.1</a>.
+            </p>
+          </div>
+
+          <!-- Panel 2: Hopper wgmma -->
+          <div class="tab-panel" id="panel-wgmma" role="tabpanel" aria-labelledby="tab-wgmma" hidden>
+            <p>
+              Hopper's asynchronous warp-group matrix multiply (<code>wgmma.mma_async.m64n128k32</code>) previously
+              required six inline-asm blocks with <strong>131 operand constraints</strong> per instruction (64 outputs,
+              64 tied inputs, 2 descriptors, scale flag) plus 128 dummy constraints on <code>wgmma.fence</code> just to
+              stop LLVM from reordering accumulators. Moving to MLIR NVVM ops (commit <code>78de6ba</code>) flows the
+              accumulator as a single struct value—producing <strong>byte-identical SASS</strong> across all three FP8
+              GEMM kernels.
+            </p>
+
+            <div class="mini-stats">
+              <div class="mini-stat">
+                <span class="mini-stat-label">SASS Comparison</span>
+                <span class="mini-stat-val cell-win">Byte-identical</span>
+                <span class="mini-stat-sub">Checked with ptxas 13.1 &amp; nvdisasm</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">fp8_gemm_m64</span>
+                <span class="mini-stat-val">1,528 SASS</span>
+                <span class="mini-stat-sub">227 registers (both builds)</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">Grouped GEMMs</span>
+                <span class="mini-stat-val">624 / 896 SASS</span>
+                <span class="mini-stat-sub">grouped_m64 / grouped_loop_m64</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">Generated Source</span>
+                <span class="mini-stat-val cell-win">618 → 363 lines</span>
+                <span class="mini-stat-sub">Zero hand-maintained constraint wall</span>
+              </div>
+            </div>
+
+            <div class="code-compare">
+              <div class="code-pane">
+                <div class="code-pane-head">
+                  <span>Before: Hand-Written Inline Asm</span>
+                  <span class="code-pane-sub">131 constraints / op</span>
+                </div>
+                <pre><code>%w0 = llvm.inline_asm has_side_effects
+  "{ .reg .pred p; setp.ne.b32 p, $66, 0;
+     wgmma.mma_async.sync.aligned.m64n128k32
+       .f32.e4m3.e4m3 {$0,$1,$2,...,$63},
+       $64, $65, p, 1, 1; }",
+  "=f,=f,=f,=f, ... (131 constraints)" ...</code></pre>
+              </div>
+              <div class="code-pane">
+                <div class="code-pane-head">
+                  <span>After: MLIR NVVM Ops (main)</span>
+                  <span class="code-pane-sub">Accumulator flows as struct</span>
+                </div>
+                <pre><code>nvvm.wgmma.fence.aligned
+%w0 = nvvm.wgmma.mma_async %ad0, %bd0, %s63,
+  #nvvm.shape&lt;m = 64, n = 128, k = 32&gt;,
+  D [&lt;f32&gt;, #nvvm.wgmma_scale_out&lt;zero&gt;],
+  A [&lt;e4m3&gt;, #nvvm.wgmma_scale_in&lt;one&gt;, &lt;row&gt;],
+  B [&lt;e4m3&gt;, #nvvm.wgmma_scale_in&lt;one&gt;, &lt;col&gt;] : ...
+%w1 = nvvm.wgmma.mma_async %ad1, %bd1, %w0, ...
+nvvm.wgmma.commit.group.sync.aligned
+nvvm.wgmma.wait.group.sync.aligned 0</code></pre>
+              </div>
+            </div>
+
+            <p class="table-note">
+              <strong>Disclosure:</strong> MLIR's NVVM lowering itself emits <code>wgmma.mma_async</code> as an inline
+              PTX block in its output; the text is generated by the compiler rather than written by hand, while fence,
+              commit, and wait lower to ordinary intrinsics. This matches an expert (it does not beat one). Source:
+              <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">nvidia-social/report.md §5.3</a>.
+            </p>
+          </div>
+
+          <!-- Panel 3: Top-k Vote -->
+          <div class="tab-panel" id="panel-topk" role="tabpanel" aria-labelledby="tab-topk" hidden>
+            <p>
+              In <code>topk_common.vx</code> (<code>count_lanes</code>), an inline-asm ballot + <code>popc</code> hid
+              its semantics from LLVM. Callers only asking whether <code>count &gt; 0</code> still paid for predicate
+              conversion and a <code>POPC</code> instruction. Switching to MLIR ops let LLVM prove
+              <code>popc(ballot) &gt; 0</code> is just <code>ballot != 0</code>, cutting the call site from
+              <strong>8 SASS instructions to 4</strong> and removing <strong>16 <code>POPC</code></strong> instructions
+              across the top-k kernels (<code>topk_mb_write_at</code>: 834 → 796 SASS; <code>topk_mb_list_at</code>:
+              spill traffic 80 B → 16 B, though static SASS grew by 34 instructions).
+            </p>
+
+            <div class="code-compare">
+              <div class="code-pane">
+                <div class="code-pane-head">
+                  <span>Before (Inline PTX) → 8 SASS Instrs</span>
+                  <span class="code-pane-sub">Opaque popc stays</span>
+                </div>
+                <pre><code>SEL          R17, RZ, 0x1, !P3 ;
+SEL          R10, RZ, 0x1, !P1 ;
+IMAD.IADD    R10, R17, 0x1, R10 ;
+ISETP.NE.AND P2, PT, R10, RZ, PT ;
+VOTE.ANY     R11, PT, P2 ;
+POPC         R11, R11 ;
+ISETP.GE.AND P2, PT, R11, 0x1, PT ;
+@!P2 BRA     0x670 ;</code></pre>
+              </div>
+              <div class="code-pane">
+                <div class="code-pane-head">
+                  <span>After (MLIR NVVM Ops) → 4 SASS Instrs</span>
+                  <span class="code-pane-sub">LLVM deletes POPC</span>
+                </div>
+                <pre><code>PLOP3.LUT         P2, PT, P3, P1, PT, 0xa8, 0x0 ;
+VOTE.ANY          R16, PT, P2 ;
+ISETP.NE.U32.AND  P2, PT, R16, RZ, PT ;
+@!P2 BRA          0x640 ;</code></pre>
+              </div>
+            </div>
+
+            <p class="table-note">
+              <strong>Disclosure:</strong> These top-k kernels belong to the Python engine's histogram path, not the
+              path that produced the 8×H200 served numbers in Section 01. <code>glm-vx-serve</code> uses
+              <code>topk_select_bitmap_at.vx</code>, which has no inline PTX. Source:
+              <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">nvidia-social/report.md §5.2</a>.
+            </p>
+          </div>
+        </div>
+
+        <!-- 3B: Complete 11 Dec PTX-vs-Vx Audit Table -->
+        <div class="card" style="margin-bottom: 24px;">
+          <div class="card-title-row">
+            <h3>B. Every served kernel that ever had inline PTX, timed as PTX vs Vx (11 Dec)</h3>
+            <span class="badge badge--kernel">1×H200 · 12-layer TP8 proxy · nsys</span>
+          </div>
+          <p>
+            Three builds from the same compiler (Vx <code>8b955de6e</code>): <strong>all-PTX</strong> (hand-written PTX
+            restored from git), <strong>main</strong>, and <strong>all-Vx</strong> (the four remaining PTX pieces
+            rewritten as Vx). All three builds produced identical tokens and logits across all five pass types (median
+            measurement noise on unchanged kernels: 0.2–0.3%). Wherever main serves Vx, Vx is as fast or faster. Where
+            main keeps PTX, the table shows the exact slowdown that kept it there.
+          </p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Kernel (Pass)</th>
+                  <th>Hand PTX (µs)</th>
+                  <th>Vx (µs)</th>
+                  <th>Vx / PTX</th>
+                  <th>Main runs</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>fp8_moe_vxmm16_down_at</code> vs 408-instr <code>mma16</code> (decode)</td>
+                  <td class="num">9.32</td>
+                  <td class="num cell-win">7.20</td>
+                  <td><span class="ratio-pill ratio-pill--win">0.772×</span></td>
+                  <td>Vx (<code>--moe-mma vx16</code>)</td>
+                </tr>
+                <tr>
+                  <td><code>index_scores_chunk_at</code> (prefill, 8k; 0.957× at 30k)</td>
+                  <td class="num">370.7</td>
+                  <td class="num cell-win">319.3</td>
+                  <td><span class="ratio-pill ratio-pill--win">0.862×</span></td>
+                  <td>Vx</td>
+                </tr>
+                <tr>
+                  <td><code>fp8_gemm_grouped_loop_m64</code> helpers (batched decode)</td>
+                  <td class="num">56.20</td>
+                  <td class="num cell-win">54.52</td>
+                  <td><span class="ratio-pill ratio-pill--win">0.970×</span></td>
+                  <td>Vx (<code>mbarrier.init</code> PTX)</td>
+                </tr>
+                <tr>
+                  <td><code>fp8_gemm_grouped_m64</code> helpers &amp; wgmma (prefill)</td>
+                  <td class="num">157.13</td>
+                  <td class="num">157.10</td>
+                  <td><span class="ratio-pill ratio-pill--even">1.000×</span></td>
+                  <td>Vx (<code>mbarrier.init</code> PTX)</td>
+                </tr>
+                <tr>
+                  <td><code>index_q_bf16_at</code> (prefill)</td>
+                  <td class="num">10.73</td>
+                  <td class="num">10.73</td>
+                  <td><span class="ratio-pill ratio-pill--even">1.000×</span></td>
+                  <td>Vx</td>
+                </tr>
+                <tr>
+                  <td><code>index_scores_mma_hist_at</code> warp body (decode, 30k)</td>
+                  <td class="num">9.54</td>
+                  <td class="num">9.55</td>
+                  <td><span class="ratio-pill ratio-pill--even">1.002×</span></td>
+                  <td>Vx (<code>%laneid</code> PTX)</td>
+                </tr>
+                <tr>
+                  <td>MoE routing helper in <code>fp8_moe_vxmm16_down_at</code> (decode)</td>
+                  <td class="num">7.20</td>
+                  <td class="num">7.25</td>
+                  <td><span class="ratio-pill ratio-pill--loss">1.007×</span></td>
+                  <td><strong>PTX kept</strong></td>
+                </tr>
+                <tr>
+                  <td><code>%laneid</code> in <code>index_scores_mma_hist_at</code> (decode, 30k; 1.000× at 8k)</td>
+                  <td class="num">9.55</td>
+                  <td class="num">9.73</td>
+                  <td><span class="ratio-pill ratio-pill--loss">1.019×</span></td>
+                  <td><strong>PTX kept</strong></td>
+                </tr>
+                <tr>
+                  <td><code>index_scores_mma_hist_rows_at</code> warp body (MTP verify)</td>
+                  <td class="num">7.36</td>
+                  <td class="num">7.58</td>
+                  <td><span class="ratio-pill ratio-pill--loss">1.030×</span></td>
+                  <td><strong>PTX kept</strong></td>
+                </tr>
+                <tr>
+                  <td><code>index_scores_mma_hist_slots_at</code> warp body (batched decode)</td>
+                  <td class="num">28.51</td>
+                  <td class="num">29.57</td>
+                  <td><span class="ratio-pill ratio-pill--loss">1.037×</span></td>
+                  <td><strong>PTX kept</strong></td>
+                </tr>
+                <tr>
+                  <td><code>mbarrier.init</code> in MoE GEMMs (batched; prefill 1.002×)</td>
+                  <td class="num">54.52</td>
+                  <td class="num">57.56</td>
+                  <td><span class="ratio-pill ratio-pill--loss">1.056×</span></td>
+                  <td><strong>PTX kept</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">
+            First six rows compare main (Vx) vs all-PTX; last five rows compare all-Vx vs main (PTX). Note:
+            <code>fp8_gemm_grouped_loop_m64</code> is the noisiest kernel (2% between runs, same ranking). Sources:
+            <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">nvidia-social/report.md §6</a>,
+            <a href="https://github.com/vx-lang/glm-vx/tree/main/docs/benchmarks/2026-12-11-h200-ptx-vs-vx" target="_blank" rel="noopener noreferrer">docs/benchmarks/2026-12-11-h200-ptx-vs-vx</a>.
+          </p>
+        </div>
+
+        <!-- 3C: Vx Kernels vs SGLang 0.5.22 Kernels + Interactive M=1..16 Crossover -->
+        <div class="card" style="margin-bottom: 24px;">
+          <div class="card-title-row">
+            <h3>C. Decode kernels vs SGLang 0.5.22 on identical inputs (11 Dec)</h3>
+            <span class="badge badge--kernel">1×H200 · Cold L2 read flush · 1 TP8 rank</span>
+          </div>
+          <p>
+            Running the GPU ops of one GLM-5.3 TP8 rank twice on identical inputs—once with glm-vx's kernels, once with
+            SGLang 0.5.22's H200 default path (Triton <code>fused_moe</code> and quant + DeepGEMM), both captured in
+            CUDA graphs and checked against a float64 reference (median of 5 rounds of 50). At <strong>M = 1</strong>,
+            glm-vx takes <strong>0.59–0.77×</strong> SGLang's time and is <strong>100× (MoE) to 100,000× (dense)
+            closer to float64</strong> because these kernels never quantize activations to e4m3.
+          </p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Op (one TP8 rank of GLM-5.3, M = 1)</th>
+                  <th>glm-vx (µs)</th>
+                  <th>SGLang 0.5.22 (µs)</th>
+                  <th>glm-vx / SGLang</th>
+                  <th>RMS Error, glm-vx</th>
+                  <th>RMS Error, SGLang</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>MoE: 8 routed experts + shared expert</td>
+                  <td class="num cell-win">21.63 (plain-Vx) / 23.94 (served)</td>
+                  <td class="num">33.15 (Triton <code>fused_moe</code>)</td>
+                  <td><span class="ratio-pill ratio-pill--win">0.65× (0.72×)</span></td>
+                  <td class="num cell-win">2.2e-4</td>
+                  <td class="num">5.0e-2</td>
+                </tr>
+                <tr>
+                  <td><code>q_a + kv_a</code> (2624 × 6144)</td>
+                  <td class="num cell-win">12.06</td>
+                  <td class="num">15.63 (quant + DeepGEMM)</td>
+                  <td><span class="ratio-pill ratio-pill--win">0.77×</span></td>
+                  <td class="num cell-win">1.4e-7</td>
+                  <td class="num">2.7e-2</td>
+                </tr>
+                <tr>
+                  <td><code>q_b</code> (2048 × 2048)</td>
+                  <td class="num cell-win">6.69</td>
+                  <td class="num">11.30</td>
+                  <td><span class="ratio-pill ratio-pill--win">0.59×</span></td>
+                  <td class="num cell-win">9.9e-8</td>
+                  <td class="num">2.7e-2</td>
+                </tr>
+                <tr>
+                  <td>Indexer <code>wq_b</code> (4096 × 2048)</td>
+                  <td class="num cell-win">7.20</td>
+                  <td class="num">11.86</td>
+                  <td><span class="ratio-pill ratio-pill--win">0.61×</span></td>
+                  <td class="num cell-win">9.8e-8</td>
+                  <td class="num">2.6e-2</td>
+                </tr>
+                <tr>
+                  <td><code>o_proj</code> (6144 × 2048)</td>
+                  <td class="num cell-win">7.84</td>
+                  <td class="num">12.75</td>
+                  <td><span class="ratio-pill ratio-pill--win">0.61×</span></td>
+                  <td class="num cell-win">9.6e-8</td>
+                  <td class="num">2.6e-2</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- nsys MoE M=1 Timeline Visualization -->
+          <div class="timeline-block" aria-label="nsys timeline comparison for MoE at M equals 1">
+            <h4>Where the MoE time goes at M = 1 (nsys kernel replay span, median of 10 replays)</h4>
+            <div style="margin-bottom: 12px;">
+              <div class="timeline-track-label">
+                <span>SGLang 0.5.22 (7 kernels, programmatic dependent launch)</span>
+                <strong>30.1 µs total</strong>
+              </div>
+              <div class="timeline-bar" role="img" aria-label="SGLang 30.1 microseconds: align 1.6, quant 1.5, gate/up 16.8, SwiGLU 0.9, quant 1.7, down 6.3, sum 1.8">
+                <div class="tl-seg tl-seg--overhead" style="width: 5.3%" title="moe_align: 1.6 µs">1.6</div>
+                <div class="tl-seg tl-seg--overhead" style="width: 5.0%" title="per_token_group_quant: 1.5 µs">1.5</div>
+                <div class="tl-seg tl-seg--sgl-main" style="width: 55.8%" title="fused_moe_kernel gate/up: 16.8 µs">gate/up 16.8 µs</div>
+                <div class="tl-seg tl-seg--overhead" style="width: 3.0%" title="act_and_mul: +0.9 µs"></div>
+                <div class="tl-seg tl-seg--overhead" style="width: 5.6%" title="per_token_group_quant: 1.7 µs">1.7</div>
+                <div class="tl-seg tl-seg--sgl-down" style="width: 20.9%" title="fused_moe_kernel down (Triton TMA): 6.3 µs">down 6.3</div>
+                <div class="tl-seg tl-seg--overhead" style="width: 4.4%" title="moe_sum_reduce: +1.8 µs"></div>
+              </div>
+            </div>
+
+            <div>
+              <div class="timeline-track-label">
+                <span>glm-vx (2 kernels: fused gate/up+SwiGLU → plain-Vx down+sum)</span>
+                <strong class="cell-win">19.2 µs total (vs 30.1 µs)</strong>
+              </div>
+              <div class="timeline-bar" role="img" aria-label="glm-vx 19.2 microseconds: fp8_moe_cvt_gate_up 11.8, fp8_moe_vxmm16_down_at 7.2, compared against SGLang 30.1 microseconds">
+                <div class="tl-seg tl-seg--vx-gu" style="width: 39.2%" title="fp8_moe_cvt_gate_up (SwiGLU fused): 11.8 µs">gate/up + SwiGLU 11.8 µs</div>
+                <div class="tl-seg tl-seg--vx-down" style="width: 24.6%" title="fp8_moe_vxmm16_down_at (sum fused): 7.2 µs">down 7.2 µs</div>
+                <div class="tl-seg tl-seg--saved" style="width: 36.2%">vs 30.1 µs span</div>
+              </div>
+            </div>
+
+            <div class="timeline-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background: #565e6b"></span>SGLang's smaller kernels: align, 2× quantize, SwiGLU, sum (align + quantize + sum ≈ 7 µs)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background: #374151"></span>SGLang down GEMM (6.3 µs — faster than glm-vx's 7.2 / 9.4 µs)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background: var(--win)"></span>glm-vx gate/up + SwiGLU (11.8 µs)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background: var(--accent)"></span>glm-vx plain-Vx down (7.2 µs; served 9.4 µs)</span>
+            </div>
+          </div>
+
+          <!-- Interactive M = 1..16 Crossover Matrix -->
+          <h4 style="margin-top: 22px;">Batch-size crossover (M = 1 to 16 tokens): where glm-vx wins and where SGLang takes over</h4>
+          <p style="font-size: 0.9rem;">
+            Inspect how <code>glm-vx / SGLang</code> time scales with token count M (values below 1.0 mean glm-vx is
+            faster). Select a token count to inspect the crossover—or read the full matrix:
+          </p>
+
+          <div class="m-selector" role="group" aria-label="Select token count M">
+            <span class="m-selector-label">Highlight M:</span>
+            <button class="tab-btn is-active" type="button" data-m="1">M = 1 (Batch-1 Decode)</button>
+            <button class="tab-btn" type="button" data-m="2">M = 2</button>
+            <button class="tab-btn" type="button" data-m="4">M = 4 (MTP Verify)</button>
+            <button class="tab-btn" type="button" data-m="8">M = 8</button>
+            <button class="tab-btn" type="button" data-m="16">M = 16</button>
+          </div>
+
+          <div class="table-wrap">
+            <table id="crossover-table">
+              <thead>
+                <tr>
+                  <th>Op</th>
+                  <th data-col-m="1">M = 1</th>
+                  <th data-col-m="2">M = 2</th>
+                  <th data-col-m="4">M = 4</th>
+                  <th data-col-m="8">M = 8</th>
+                  <th data-col-m="16">M = 16</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>MoE (per-token path)</td>
+                  <td data-col-m="1"><span class="ratio-pill ratio-pill--win">0.65×</span></td>
+                  <td data-col-m="2"><span class="ratio-pill ratio-pill--loss">1.05×</span></td>
+                  <td data-col-m="4"><span class="ratio-pill ratio-pill--loss">1.41×</span></td>
+                  <td data-col-m="8"><span class="ratio-pill ratio-pill--loss">1.76×</span></td>
+                  <td data-col-m="16"><span class="ratio-pill ratio-pill--loss">2.23×</span></td>
+                </tr>
+                <tr>
+                  <td><code>q_a + kv_a</code></td>
+                  <td data-col-m="1"><span class="ratio-pill ratio-pill--win">0.77×</span></td>
+                  <td data-col-m="2"><span class="ratio-pill ratio-pill--win">0.81×</span></td>
+                  <td data-col-m="4"><span class="ratio-pill ratio-pill--loss">1.23×</span></td>
+                  <td data-col-m="8"><span class="ratio-pill ratio-pill--loss">2.33×</span></td>
+                  <td data-col-m="16"><span class="ratio-pill ratio-pill--loss">4.45×</span></td>
+                </tr>
+                <tr>
+                  <td><code>q_b</code></td>
+                  <td data-col-m="1"><span class="ratio-pill ratio-pill--win">0.59×</span></td>
+                  <td data-col-m="2"><span class="ratio-pill ratio-pill--win">0.71×</span></td>
+                  <td data-col-m="4"><span class="ratio-pill ratio-pill--win">0.85×</span></td>
+                  <td data-col-m="8"><span class="ratio-pill ratio-pill--loss">1.58×</span></td>
+                  <td data-col-m="16"><span class="ratio-pill ratio-pill--loss">2.83×</span></td>
+                </tr>
+                <tr>
+                  <td><code>wq_b</code></td>
+                  <td data-col-m="1"><span class="ratio-pill ratio-pill--win">0.61×</span></td>
+                  <td data-col-m="2"><span class="ratio-pill ratio-pill--win">0.72×</span></td>
+                  <td data-col-m="4"><span class="ratio-pill ratio-pill--win">0.89×</span></td>
+                  <td data-col-m="8"><span class="ratio-pill ratio-pill--loss">1.55×</span></td>
+                  <td data-col-m="16"><span class="ratio-pill ratio-pill--loss">2.86×</span></td>
+                </tr>
+                <tr>
+                  <td><code>o_proj</code></td>
+                  <td data-col-m="1"><span class="ratio-pill ratio-pill--win">0.61×</span></td>
+                  <td data-col-m="2"><span class="ratio-pill ratio-pill--win">0.95×</span></td>
+                  <td data-col-m="4"><span class="ratio-pill ratio-pill--loss">1.18×</span></td>
+                  <td data-col-m="8"><span class="ratio-pill ratio-pill--loss">2.13×</span></td>
+                  <td data-col-m="16"><span class="ratio-pill ratio-pill--loss">3.82×</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="m-detail-box" id="m-detail-box" aria-live="polite">
+            <strong>M = 1 (Batch-1 decode):</strong> glm-vx wins every op (0.59–0.77×). Even DeepGEMM's GEMM kernel
+            alone—excluding SGLang's 1.2–1.4 µs quantize kernel—takes longer than glm-vx's full kernel
+            (<code>q_a+kv_a</code> 10.34 vs 9.71 µs; <code>q_b</code> 6.80 vs 4.21 µs; <code>wq_b</code> 7.17 vs
+            4.78 µs; <code>o_proj</code> 8.16 vs 5.44 µs). Summing M=1 kernel savings across GLM-5.3's layers yields
+            an estimated 1.8–2.0 ms/token if ported to SGLang (cold-L2 standalone estimate, not measured inside SGLang).
+          </div>
+
+          <p class="table-note">
+            Above M = 1, the table measures glm-vx's per-token decode MoE path and 4-token slab dense kernels
+            (<code>_m4</code>); glm-vx's served batched paths (grouped MoE and cuBLASLt dense GEMMs) were not part of
+            this harness and are tracked in <a href="https://github.com/vx-lang/glm-vx/issues/101" target="_blank" rel="noopener noreferrer">issue #101</a>.
+            Source: <a href="https://github.com/vx-lang/glm-vx/tree/main/docs/benchmarks/2026-12-11-h200-vs-sglang-kernels" target="_blank" rel="noopener noreferrer">docs/benchmarks/2026-12-11-h200-vs-sglang-kernels</a>.
+          </p>
+        </div>
+
+        <!-- 3D: MLA Decode Attention in Plain Vx -->
+        <div class="card">
+          <div class="card-title-row">
+            <h3>D. MLA decode attention: 120 µs → 18.5 µs in plain Vx (zero inline PTX)</h3>
+            <span class="badge badge--kernel">1×H200 · Warm cache in decode step · 16 Nov</span>
+          </div>
+          <p>
+            GLM-5.3's Multi-Head Latent Attention (64 heads attending over up to 2,048 sparse-selected 512+64 cached
+            rows) started at ~120 µs in Vx. Seven Vx compiler additions in about a day, among them lane-owned register tiles (#3475) and
+            asynchronous row gathers <code>lanes::copy_rows_async</code> (#3490, halving the kernel from 42 → 21 µs and
+            freeing 86 registers), brought it below SGLang 0.5.22's three-kernel
+            FlashAttn sequence (split-schedule 3.3 µs + <code>FlashAttnFwdSm90</code> 14.4 µs + combine 5.8 µs =
+            23.5 µs) with zero CUDA C++ and zero inline PTX.
+          </p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Context (warm cache inside decode step)</th>
+                  <th>glm-vx (bf16 tensor cores, <code>mla_tc_at</code>)</th>
+                  <th>glm-vx (f32 flash decode)</th>
+                  <th>SGLang 0.5.22 (3-kernel sequence)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>1,000 tokens</td>
+                  <td class="num cell-win">18.5 µs</td>
+                  <td class="num">20.8 µs</td>
+                  <td class="num">23.5 µs</td>
+                </tr>
+                <tr>
+                  <td>2,048 tokens</td>
+                  <td class="num cell-win">22.2 µs</td>
+                  <td class="num">30.8 µs</td>
+                  <td class="num">25.2 µs</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">
+            Measured via nsys kernel durations inside a real batch-1 decode step with warm cache on one H200. Source:
+            <a href="https://github.com/vx-lang/glm-vx/blob/main/docs/blog/2026-11-16-vx-mla-decode-on-h200.md" target="_blank" rel="noopener noreferrer">docs/blog/2026-11-16-vx-mla-decode-on-h200.md</a>.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 4: SECURITY BY COMPILATION (45 SGLANG ADVISORIES)
+         =================================================================== -->
+    <section class="section" id="security">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-num">04 / Security Architecture</span>
+          <h2>45 SGLang advisories—and why each class cannot happen in glm-vx</h2>
+          <div class="scope-row">
+            <span class="badge badge--served"><span class="badge-dot"></span>Compiler-Enforced Confinement (<code>vxc --no-trusted-code</code>)</span>
+            <span class="badge badge--neutral">NVD / GHSA Audit · 2026-11-27</span>
+          </div>
+          <p class="section-intro">
+            SGLang's published advisories run through Python deserializers, ZMQ brokers, template engines, multimodal
+            loaders and unauthenticated admin endpoints. <code>glm-vx-serve</code>, the default server, runs no Python,
+            and glm-vx uses Vx's capability type system so every claim below is enforced by either a compiler error or a test
+            that fails if the invariant breaks.
+          </p>
+        </div>
+
+        <!-- Visual Capability Boundary -->
+        <div class="boundary-flow" aria-label="Security process and capability boundary">
+          <div class="boundary-box">
+            <span class="pipe-step">Untrusted Input</span>
+            <h3 class="boundary-title">HTTP Client</h3>
+            <p style="font-size: 0.84rem; margin: 4px 0 0;">
+              Loopback <code>127.0.0.1</code> default. Only 3 routes: <code>GET /health</code>,
+              <code>GET /v1/models</code>, <code>POST /v1/completions</code>. Any extra JSON field returns
+              <code>400 unsupported fields</code>.
+            </p>
+          </div>
+
+          <div class="boundary-arrow" aria-hidden="true">
+            <span>HTTP</span>
+            <span>──▶</span>
+          </div>
+
+          <div class="boundary-box boundary-box--confined">
+            <span class="pipe-step">Vx · <code>--no-trusted-code</code></span>
+            <h3 class="boundary-title"><code>glm-vx-front</code> (front/)</h3>
+            <p style="font-size: 0.84rem; margin: 4px 0 0;">
+              Reads all network bytes and tokenizes locally. <code>main(root: Root)</code> distributes rights once;
+              connection handlers cannot open files or sockets.
+            </p>
+            <ul class="cap-list">
+              <li class="cap-yes">✓ Handler gets: TcpStream, router channel, tokenizer</li>
+              <li class="cap-no">✕ Handler holds NO &amp;Files, NO &amp;Network, NO Environment</li>
+              <li class="cap-yes">✓ Forging capability → compile error <code>E8014</code></li>
+              <li class="cap-yes">✓ <code>unsafe</code> / <code>extern</code> → compile error <code>E5003</code></li>
+            </ul>
+          </div>
+
+          <div class="boundary-arrow" aria-hidden="true">
+            <span>fixed binary<br>frames (pipes)</span>
+            <span>──▶</span>
+          </div>
+
+          <div class="boundary-box">
+            <span class="pipe-step">Vx · No Python · No Sockets</span>
+            <h3 class="boundary-title"><code>glm-vx-serve</code> + 8×H200</h3>
+            <p style="font-size: 0.84rem; margin: 4px 0 0;">
+              Has no network listener of its own; receives only length-checked binary frames with token IDs (never raw
+              client text or serialized objects).
+            </p>
+            <ul class="cap-list">
+              <li class="cap-yes">✓ <code>glm_serve</code>, <code>glm_decode</code>, <code>reader</code>: <code>--no-trusted-code</code></li>
+              <li class="cap-yes">✓ <code>vxc --audit</code>: trusted code only in <code>gpu_sys</code>, <code>proc_sys</code>, the kernels' device helpers and <code>std</code></li>
+              <li class="cap-no">✕ No pickle, dill, torch.load, jinja2, eval, ZMQ</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- All 8 Vulnerability Classes Covering 45 CVEs -->
+        <div class="card-title-row" style="margin-top: 26px;">
+          <h3>All 45 SGLang CVEs mapped by vulnerability class (NVD 2026-11-27)</h3>
+          <div style="display: flex; gap: 6px;">
+            <button class="btn btn--sm" type="button" id="cve-expand-all">Expand all</button>
+            <button class="btn btn--sm" type="button" id="cve-collapse-all">Collapse all</button>
+          </div>
+        </div>
+
+        <div class="cve-accordion" id="cve-accordion">
+          <details class="cve-item" open>
+            <summary class="cve-summary">
+              <span class="cve-summary-title">1. Unpickling a peer's or client's bytes</span>
+              <span class="cve-count">13 CVEs · CVSS 5.6–9.8</span>
+              <span class="cve-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="cve-body">
+              <div class="cve-body-grid">
+                <div>
+                  <strong>Why not in glm-vx:</strong>
+                  <p>
+                    The engine has no socket: its link is fixed binary frames on a pipe (<code>host/glm_serve/link.vx</code>;
+                    <code>struct</code> in the Python reference engine). No route accepts a serialized object, and
+                    <code>glm-vx-serve</code> runs no Python.
+                  </p>
+                </div>
+                <div>
+                  <strong>What checks it:</strong>
+                  <p>
+                    <code>tests/test_serving_path.py</code> asserts zero imports of <code>pickle</code>,
+                    <code>dill</code>, <code>marshal</code>, <code>shelve</code>, <code>joblib</code>,
+                    <code>torch</code>, or <code>transformers</code> on the serving path.
+                  </p>
+                </div>
+              </div>
+              <div class="cve-tags">
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-rgq9-fqf5-fv58" target="_blank" rel="noopener noreferrer">CVE-2026-3059 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-jx93-g359-86wm" target="_blank" rel="noopener noreferrer">CVE-2026-3060 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-gwv6-pq6m-p3rq" target="_blank" rel="noopener noreferrer">CVE-2026-7301 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-67x7-pm2x-m2cf" target="_blank" rel="noopener noreferrer">CVE-2026-14890 (9.1)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-xv76-mrpv-26pg" target="_blank" rel="noopener noreferrer">CVE-2026-93088 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-w4hv-c72g-pqx6" target="_blank" rel="noopener noreferrer">CVE-2026-93034 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-9w53-xr52-mwgj" target="_blank" rel="noopener noreferrer">CVE-2025-10164 (7.3)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-m675-99qc-9233" target="_blank" rel="noopener noreferrer">CVE-2026-86793 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-359v-m36h-r94v" target="_blank" rel="noopener noreferrer">CVE-2026-15969 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-r344-357p-w9pp" target="_blank" rel="noopener noreferrer">CVE-2026-15976 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-36m8-w8qf-g76p" target="_blank" rel="noopener noreferrer">CVE-2026-7304 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-6m5f-673f-5vh7" target="_blank" rel="noopener noreferrer">CVE-2026-7669 (5.6)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-hvwj-8w5g-28rg" target="_blank" rel="noopener noreferrer">CVE-2026-3989 (7.8)</a>
+              </div>
+            </div>
+          </details>
+
+          <details class="cve-item">
+            <summary class="cve-summary">
+              <span class="cve-summary-title">2. Code execution from a template, filter, or debugging hook</span>
+              <span class="cve-count">3 CVEs · CVSS 8.1–9.8</span>
+              <span class="cve-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="cve-body">
+              <div class="cve-body-grid">
+                <div>
+                  <strong>Why not in glm-vx:</strong>
+                  <p>No template engine (Jinja2), no <code>eval</code>, no dumper subsystem. The front end reads <code>tokenizer.json</code> strictly as data and refuses any tokenizer that is not GLM's.</p>
+                </div>
+                <div>
+                  <strong>What checks it:</strong>
+                  <p><code>tests/test_serving_path.py</code> (forbids <code>jinja2</code>, <code>eval</code>, <code>exec</code>, <code>compile</code>, <code>__import__</code>); <code>tests/test_front_tokenizer.py</code>.</p>
+                </div>
+              </div>
+              <div class="cve-tags">
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-2wm4-697g-pfq8" target="_blank" rel="noopener noreferrer">CVE-2026-5760 (9.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-vfgj-p7f7-r3v8" target="_blank" rel="noopener noreferrer">CVE-2026-111391 (8.1)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-96j3-rjf9-2hxp" target="_blank" rel="noopener noreferrer">CVE-2026-15971 (9.8)</a>
+              </div>
+            </div>
+          </details>
+
+          <details class="cve-item">
+            <summary class="cve-summary">
+              <span class="cve-summary-title">3. A request that reaches the network or filesystem (SSRF &amp; path traversal)</span>
+              <span class="cve-count">3 CVEs · CVSS 6.5–9.1</span>
+              <span class="cve-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="cve-body">
+              <div class="cve-body-grid">
+                <div>
+                  <strong>Why not in glm-vx:</strong>
+                  <p>A request handler cannot open a socket or a file: <code>File::open</code> requires <code>&amp;Files</code> and <code>TcpStream::connect</code> requires <code>&amp;Network</code>. Handlers receive neither, and forging them outside <code>std</code> fails to compile (<code>E8014</code>).</p>
+                </div>
+                <div>
+                  <strong>What checks it:</strong>
+                  <p>The Vx compiler, verified by negative compilation tests in <code>tests/test_front_confinement.py</code> (<code>connect_without_network</code>, <code>open_without_files</code>, <code>forged_network</code>, <code>forged_files</code>).</p>
+                </div>
+              </div>
+              <div class="cve-tags">
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-hg26-hr8r-fxc9" target="_blank" rel="noopener noreferrer">CVE-2026-15974 (6.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-qwrp-wghp-94q2" target="_blank" rel="noopener noreferrer">CVE-2026-7302 (9.1)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-mg89-3m78-qwqg" target="_blank" rel="noopener noreferrer">CVE-2026-112267 (6.5)</a>
+              </div>
+            </div>
+          </details>
+
+          <details class="cve-item">
+            <summary class="cve-summary">
+              <span class="cve-summary-title">4. Secrets leaked in a reply</span>
+              <span class="cve-count">2 CVEs · CVSS 3.7–7.5</span>
+              <span class="cve-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="cve-body">
+              <div class="cve-body-grid">
+                <div>
+                  <strong>Why not in glm-vx:</strong>
+                  <p>No API keys and no <code>/server_info</code> route. <code>/health</code> returns only model/backend names and scheduler counters. <code>front/main.vx</code> passes <code>root.env</code> to nobody.</p>
+                </div>
+                <div>
+                  <strong>What checks it:</strong>
+                  <p>The Vx compiler (<code>forged_environment</code> in <code>tests/test_front_confinement.py</code>); <code>front/main.vx</code> gives <code>root.env</code> to nobody.</p>
+                </div>
+              </div>
+              <div class="cve-tags">
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-vwmc-327h-6x3j" target="_blank" rel="noopener noreferrer">CVE-2026-15977 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-fr3j-h92j-cm4p" target="_blank" rel="noopener noreferrer">CVE-2026-105245 (3.7)</a>
+              </div>
+            </div>
+          </details>
+
+          <details class="cve-item">
+            <summary class="cve-summary">
+              <span class="cve-summary-title">5. Unauthenticated admin and weight-transfer routes</span>
+              <span class="cve-count">5 CVEs · CVSS 5.3–7.5</span>
+              <span class="cve-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="cve-body">
+              <div class="cve-body-grid">
+                <div>
+                  <strong>Why not in glm-vx:</strong>
+                  <p>Only three routes exist: <code>GET /health</code>, <code>GET /v1/models</code>, and <code>POST /v1/completions</code>. Every other path returns <code>404</code> (or <code>501</code> for unsupported methods).</p>
+                </div>
+                <div>
+                  <strong>What checks it:</strong>
+                  <p><code>tests/test_front_http.py</code> and <code>tests/test_server.py</code>.</p>
+                </div>
+              </div>
+              <div class="cve-tags">
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-x6x2-r266-cx9p" target="_blank" rel="noopener noreferrer">CVE-2026-15978 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-hqw5-mw82-chh2" target="_blank" rel="noopener noreferrer">CVE-2026-112083 (5.3)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-m386-99gj-pq7p" target="_blank" rel="noopener noreferrer">CVE-2026-127222 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-j823-x22q-54wf" target="_blank" rel="noopener noreferrer">CVE-2026-112082 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-q6x7-8366-3wrx" target="_blank" rel="noopener noreferrer">CVE-2026-112268 (6.3)</a>
+              </div>
+            </div>
+          </details>
+
+          <details class="cve-item">
+            <summary class="cve-summary">
+              <span class="cve-summary-title">6. Prefill/decode disaggregation and Mooncake transfer protocol</span>
+              <span class="cve-count">8 CVEs · CVSS 5.9–8.6</span>
+              <span class="cve-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="cve-body">
+              <div class="cve-body-grid">
+                <div>
+                  <strong>Why not in glm-vx:</strong>
+                  <p>No disaggregated serving mode or Mooncake transfer engine on the serving path. (<code>glm_vx.disaggregated</code> is a CPU-only pipe demo with no network listener.)</p>
+                </div>
+                <div>
+                  <strong>What checks it:</strong>
+                  <p><code>tests/test_serving_path.py</code> verifies the import graph from <code>glm_vx.server</code> never reaches it.</p>
+                </div>
+              </div>
+              <div class="cve-tags">
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-9hr3-qqwc-fxxh" target="_blank" rel="noopener noreferrer">CVE-2026-92972 (8.6)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-hpqj-j2xw-q3cx" target="_blank" rel="noopener noreferrer">CVE-2026-93688 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-mjgp-hgfr-77jq" target="_blank" rel="noopener noreferrer">CVE-2026-102634 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-2wcg-j54r-m6wm" target="_blank" rel="noopener noreferrer">CVE-2026-93838 (5.9)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-gr7x-rp46-7mvw" target="_blank" rel="noopener noreferrer">CVE-2026-94570 (5.9)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-9qhw-7fv2-2hgm" target="_blank" rel="noopener noreferrer">CVE-2026-112269 (6.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-q322-x26r-gm37" target="_blank" rel="noopener noreferrer">CVE-2026-112270 (6.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-ccgr-wx5m-4h7g" target="_blank" rel="noopener noreferrer">CVE-2026-104433 (7.5)</a>
+              </div>
+            </div>
+          </details>
+
+          <details class="cve-item">
+            <summary class="cve-summary">
+              <span class="cve-summary-title">7. Image, audio, and video inputs &amp; client-supplied cache hashes</span>
+              <span class="cve-count">7 CVEs · CVSS 3.6–7.5</span>
+              <span class="cve-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="cve-body">
+              <div class="cve-body-grid">
+                <div>
+                  <strong>Why not in glm-vx:</strong>
+                  <p>Prompts are text or token IDs only—no Pillow, audio, or video parsers. The prefix cache keys strictly on the server's own token IDs.</p>
+                </div>
+                <div>
+                  <strong>What checks it:</strong>
+                  <p><code>tests/test_front_request.py</code> (any unsupported field returns <code>400 unsupported fields</code>).</p>
+                </div>
+              </div>
+              <div class="cve-tags">
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-4fxq-6r94-mchm" target="_blank" rel="noopener noreferrer">CVE-2026-109225 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-h3xf-3226-h48g" target="_blank" rel="noopener noreferrer">CVE-2026-109226 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-6h2g-h3jf-2prp" target="_blank" rel="noopener noreferrer">CVE-2026-109227 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-2mhj-6r3c-c9xj" target="_blank" rel="noopener noreferrer">CVE-2026-109228 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-fqvf-j3pr-77v9" target="_blank" rel="noopener noreferrer">CVE-2026-109229 (7.5)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-fgff-m398-2gh5" target="_blank" rel="noopener noreferrer">CVE-2026-111392 (4.8)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-jrcc-j37m-v8fg" target="_blank" rel="noopener noreferrer">CVE-2026-10775 (3.6)</a>
+              </div>
+            </div>
+          </details>
+
+          <details class="cve-item">
+            <summary class="cve-summary">
+              <span class="cve-summary-title">8. Client request fields reaching internal state (<code>rid</code>, LoRA, sessions)</span>
+              <span class="cve-count">4 CVEs · CVSS 3.7–5.9</span>
+              <span class="cve-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="cve-body">
+              <div class="cve-body-grid">
+                <div>
+                  <strong>Why not in glm-vx:</strong>
+                  <p>Requests accept a fixed schema. Request IDs are allocated internally by the front end's router and the engine, so one client cannot name or abort another client's request.</p>
+                </div>
+                <div>
+                  <strong>What checks it:</strong>
+                  <p><code>tests/test_front_request.py</code> and <code>tests/test_link.py</code>.</p>
+                </div>
+              </div>
+              <div class="cve-tags">
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-m2jr-x4gq-5rmj" target="_blank" rel="noopener noreferrer">CVE-2026-10300 (3.7)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-9h5h-jqm8-rrcw" target="_blank" rel="noopener noreferrer">CVE-2026-110807 (4.3)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-cq8f-cv6m-8vvq" target="_blank" rel="noopener noreferrer">CVE-2026-110809 (4.3)</a>
+                <a class="cve-chip" href="https://github.com/advisories/GHSA-8v54-r9x8-p94v" target="_blank" rel="noopener noreferrer">CVE-2026-112266 (5.9)</a>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Honest Security Scope Box -->
+        <div class="callout" style="margin-top: 22px;">
+          <div class="callout-title">What This Security Model Does Not Cover (Full Disclosure)</div>
+          <ul>
+            <li><strong>Trusted Computing Base:</strong> Memory bugs in Vx's <code>std</code> unsafe blocks, the Vx compiler/runtime, the CUDA driver, cuBLASLt, NCCL, <code>gpu_sys</code>, or <code>proc_sys</code> are not excluded. Front-end tests and fuzzing run under AddressSanitizer (<code>FRONT_PRELOAD</code>)—which found two Vx bugs, since fixed in Vx (double free <code>vx-lang/Vx#4142</code> and exported <code>extern fn</code> under <code>--no-trusted-code</code> <code>#4144</code>).</li>
+            <li><strong>Denial of Service:</strong> A panic exits <code>glm-vx-front</code>; the engine cancels in-flight requests and restarts it (<code>tests/test_front_restart.py</code>). Hard front-end limits: <strong>16 KiB</strong> headers, <strong>64</strong> header lines, <strong>1 MiB</strong> body, <strong>32</strong> connections, <strong>30 s</strong> read timeout. Fuzz-tested via <code>tests/test_front_fuzz.py</code>.</li>
+            <li><strong>Trusted weights &amp; no TLS/auth:</strong> Checkpoint bytes are trusted numeric data (experimental <code>--gguf</code> still uses <code>gguf-py</code>). There is no TLS or authentication—keep the default <code>127.0.0.1</code> bind or terminate TLS in a reverse proxy.</li>
+          </ul>
+          <p style="margin: 10px 0 0; font-size: 0.84rem;">
+            Full advisory audit &amp; verification commands:
+            <a href="https://github.com/vx-lang/glm-vx/blob/main/docs/SECURITY.md" target="_blank" rel="noopener noreferrer">docs/SECURITY.md</a>.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 5: THE GAPS, WHAT DIDN'T WORK & ISSUE #101 ROADMAP
+         =================================================================== -->
+    <section class="section" id="gaps">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-num">05 / The Gaps &amp; What Didn't Work</span>
+          <h2>Where glm-vx is still behind SGLang—and what failed along the way</h2>
+          <div class="scope-row">
+            <span class="badge badge--gap"><span class="badge-dot"></span>Open Gaps · Accurate Picture, Not a Sales Pitch</span>
+            <span class="badge badge--external">External SGLang InferenceX Data Marked Explicitly</span>
+          </div>
+          <p class="section-intro">
+            Batch-1 plain decode is the one end-to-end scenario where glm-vx leads today. Under concurrent load, with
+            speculative decoding, and on prompt prefill, SGLang is ahead—in some cases by a wide margin.
+          </p>
+        </div>
+
+        <!-- 4 Honest Gap Cards -->
+        <div class="grid-2">
+          <!-- Gap 1: Batched Decode -->
+          <article class="card card--gap">
+            <div class="card-title-row">
+              <h3>1. Batched decode throughput (~3× behind)</h3>
+              <span class="badge badge--served">8×H200 · 10 Dec</span>
+            </div>
+            <p>
+              On 10 Dec (main <code>f4e9b6d</code>, <code>glm-vx-serve --tp 8 --batch 16</code>, InferenceX 8k/1k),
+              batched decode reached <strong>315.3 tok/s/GPU</strong> at 16 concurrent requests—5.4× better than 2 Dec's
+              unbatched server (58.5 tok/s/GPU), yet still roughly 3× behind SGLang's published InferenceX figure.
+            </p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Concurrent</th>
+                    <th>tok/s/GPU</th>
+                    <th>tok/s/user</th>
+                    <th>TTFT median</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="num">4</td>
+                    <td class="num">157.0</td>
+                    <td class="num">38.0</td>
+                    <td class="num">1.55 s</td>
+                  </tr>
+                  <tr>
+                    <td class="num">8</td>
+                    <td class="num">236.1</td>
+                    <td class="num">28.7</td>
+                    <td class="num">1.61 s</td>
+                  </tr>
+                  <tr>
+                    <td class="num">16</td>
+                    <td class="num">315.3</td>
+                    <td class="num">18.6</td>
+                    <td class="num">1.62 s</td>
+                  </tr>
+                  <tr>
+                    <td><em>SGLang FP8, GLM-5 (InferenceX)*</em></td>
+                    <td class="num cell-gap">788 / 572 / 395</td>
+                    <td class="num">30 / 50 / 75</td>
+                    <td class="cell-muted">—</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="table-note">
+              *SGLang row is <strong>published by InferenceX</strong> (2026-03-19 to 05-19, marked "Unofficial
+              Deployment ... may be modified or out of date"), not measured by glm-vx; its parallel configuration may
+              differ. Also note: running 1 request on the <code>--batch 16</code> server yields only
+              <strong>48.7 tok/s/user</strong> (vs 112.5 on the batch-1 path); single requests should be routed
+              to the batch-1 step. Source:
+              <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">report.md §4</a>.
+            </p>
+          </article>
+
+          <!-- Gap 2: Speculative Decoding (MTP) -->
+          <article class="card card--gap">
+            <div class="card-title-row">
+              <h3>2. Speculative decoding (MTP does not pay off yet)</h3>
+              <span class="badge badge--served">8×H200 · 10 Dec</span>
+            </div>
+            <p>
+              With <code>--mtp 3</code> at batch 1 (InferenceX 8k/1k, 10 Dec), glm-vx measures
+              <strong>100.5 tok/s/user</strong> (GSM8K 0.92)—slower than glm-vx's own plain batch-1 decode
+              (112.5 tok/s/user), and far behind SGLang's published MTP figures (<strong>2.2–3.9 ms/token</strong>, or
+              256–455 tok/s/user; about 3.5 accepted tokens a step on GLM-5), which glm-vx has not measured itself.
+            </p>
+            <p>
+              <strong>Where the time goes (<a href="https://github.com/vx-lang/glm-vx/issues/101" target="_blank" rel="noopener noreferrer">issue #101</a>, one H200):</strong>
+              On a 12-layer proxy of one rank under nsys, the 4-token verify step's grouped MoE takes <strong>~220 µs/layer</strong>
+              vs SGLang's <strong>55 µs</strong> (<code>fp8_gemm_grouped_m64</code> 3 × 34 µs +
+              <code>fp8_gemm_grouped_plan</code> 3 × 17 µs + <code>moe_combine_rows_bf16</code> 34 µs + routing ~20 µs). Matching SGLang would save an estimated
+              <strong>~12 ms per verify step</strong> across 75 layers. A replacement that keeps plain decoding's outputs
+              is built and checked on a CPU, not yet on a GPU. Grouped mode (e4m3 inputs) also departs from
+              plain greedy decoding at token 3. Dense <code>_m4</code> kernels run at ~1 TB/s, trailing DeepGEMM by
+              1.18–1.23×.
+            </p>
+          </article>
+
+          <!-- Gap 3: Prefill / TTFT -->
+          <article class="card card--gap">
+            <div class="card-title-row">
+              <h3>3. Prompt processing / Time to First Token</h3>
+              <span class="badge badge--served">8×H200 · 2 &amp; 10 Dec</span>
+            </div>
+            <p>
+              8k TTFT fell <strong>6×</strong> in eight days (from 9.45 s on 2 Dec to <strong>1.55 s</strong> on 10 Dec,
+              measured on the batching server at one request, with the newer tensor-core MLA prefill), but prefill remains slower than SGLang:
+            </p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Prompt Length</th>
+                    <th>glm-vx TTFT</th>
+                    <th>SGLang 0.5.22 TTFT</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>~1k tokens</td>
+                    <td class="num cell-gap">0.25 s (2 Dec)</td>
+                    <td class="num">0.089 s (88.7 ms)</td>
+                  </tr>
+                  <tr>
+                    <td>~8k tokens</td>
+                    <td class="num">9.45 s (2 Dec) → <strong class="cell-win">1.55 s</strong> (10 Dec)</td>
+                    <td class="cell-muted">not run</td>
+                  </tr>
+                  <tr>
+                    <td>32k tokens</td>
+                    <td class="cell-muted">not run</td>
+                    <td class="num">2.62 s (2,623 ms)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="table-note">
+              Source: <a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">report.md §2</a>,
+              <a href="https://github.com/vx-lang/glm-vx/blob/main/README.md" target="_blank" rel="noopener noreferrer">README.md</a>.
+            </p>
+          </article>
+
+          <!-- Gap 4: Scope, Libraries & Production Limits -->
+          <article class="card card--gap">
+            <div class="card-title-row">
+              <h3>4. Scope, context cap, libraries &amp; remaining PTX</h3>
+              <span class="badge badge--neutral">Current status</span>
+            </div>
+            <ul style="margin: 0; padding-left: 18px; color: var(--ink-secondary); font-size: 0.9rem;">
+              <li><strong>Context cap:</strong> Serves up to <strong>65,536 tokens</strong> today (GLM-5.3 supports 1,048,576).</li>
+              <li style="margin-top: 6px;"><strong>Narrow API:</strong> Completion subset only (<code>/v1/completions</code>)—no chat completions, no tool calling, no multimodal, no TLS or auth.</li>
+              <li style="margin-top: 6px;"><strong>External GPU libraries:</strong> Batch-1 decode launches only Vx kernels, but prefill and batched decode still call <strong>cuBLASLt</strong> for dense linear layers, and collectives use <strong>NCCL</strong> underneath Vx.</li>
+              <li style="margin-top: 6px;"><strong>Remaining inline PTX:</strong> 18 places in 14 kernel files remain on main; nine of those files are reachable only from the Python engine's options. On the served path, the default MoE down kernel is still the 408-instruction PTX kernel. With <code>--moe-mma vx16</code>, 5 places remain, each measured 0.7–5.6% slower as Vx.</li>
+            </ul>
+          </article>
+        </div>
+
+        <!-- Issue #101 Active Engineering Worklist -->
+        <div class="card" style="margin-top: 22px;">
+          <div class="card-title-row">
+            <h3>Active kernel gap tracker (<a href="https://github.com/vx-lang/glm-vx/issues/101" target="_blank" rel="noopener noreferrer">Issue #101</a>)</h3>
+            <span class="badge badge--kernel">1×H200 targets → 8×H200 verification</span>
+          </div>
+          <p>
+            Every kernel where SGLang 0.5.22 is faster than glm-vx, sorted by which served scenario it speeds up. An
+            item is done only when its 1×H200 kernel time matches or beats SGLang, outputs pass float64/bitwise checks,
+            and the 8×H200 served run confirms the gain with accuracy unchanged.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Kernel / Item</th>
+                  <th>Scenario</th>
+                  <th>glm-vx vs SGLang (1×H200, 1 rank)</th>
+                  <th>Est. Impact</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="num">1</td>
+                  <td>MoE down projection, 1 token</td>
+                  <td>Batch-1 decode (75 layers)</td>
+                  <td class="num">9.4 (served) / 7.2 (<code>vxmm16</code>) vs 6.2 µs</td>
+                  <td>≥ 0.24 ms of 8.9 ms/tok (~3%)</td>
+                  <td>Not started</td>
+                </tr>
+                <tr>
+                  <td class="num">2</td>
+                  <td><code>q_a + kv_a</code>, 4 tokens (<code>_m4</code>)</td>
+                  <td>MTP verify</td>
+                  <td class="num">19.1 vs 15.6 µs (1.23×)</td>
+                  <td>~0.4 ms/verify (with #3)</td>
+                  <td>Diagnosed</td>
+                </tr>
+                <tr>
+                  <td class="num">3</td>
+                  <td><code>o_proj</code>, 4 tokens (<code>_m4</code>)</td>
+                  <td>MTP verify</td>
+                  <td class="num">13.9 vs 11.8 µs (1.18×)</td>
+                  <td>(included with #2)</td>
+                  <td>Diagnosed</td>
+                </tr>
+                <tr>
+                  <td class="num">4</td>
+                  <td>Routed experts, 4 tokens (grouped, served)</td>
+                  <td>MTP verify (largest gap)</td>
+                  <td class="num cell-gap">~220 vs 55 µs / layer</td>
+                  <td>~12 ms/verify step (75 layers)</td>
+                  <td>Built; CPU bit test passes, GPU pending</td>
+                </tr>
+                <tr>
+                  <td class="num">5</td>
+                  <td>Dense linears, 8–16 tokens (cuBLASLt)</td>
+                  <td>Batched decode (<code>--batch 16</code>)</td>
+                  <td class="cell-muted">not timed</td>
+                  <td class="cell-muted">unknown</td>
+                  <td>Not started</td>
+                </tr>
+                <tr>
+                  <td class="num">6</td>
+                  <td>Routed experts, 8–16 tokens (<code>grouped_loop_m64</code>)</td>
+                  <td>Batched decode (<code>--batch 16</code>)</td>
+                  <td class="num">not timed (SGLang: 86 µs @ 8, 134 @ 16)</td>
+                  <td class="cell-muted">unknown</td>
+                  <td>Not started</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- What Didn't Work: Compiler & Kernel Field Notes -->
+        <h3 style="margin-top: 28px;">Compiler &amp; kernel field notes: what didn't work</h3>
+        <p>
+          Lessons from handing 99 pieces of inline PTX back to MLIR/LLVM (<a href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">report.md §8</a>):
+        </p>
+
+        <div class="lesson-grid">
+          <div class="lesson-card">
+            <h4>Same instructions, same registers, slower</h4>
+            <p>
+              <code>index_scores_mma_at</code> as NVVM ops emitted the exact same <strong>472 SASS instructions</strong>
+              and <strong>132 registers</strong> as inline asm, but only 70% of the schedule order matched—and it ran
+              <strong>1.04× slower</strong> on H200 (geomean over 6 context lengths). Counting instructions is not
+              enough; always time on hardware.
+            </p>
+          </div>
+
+          <div class="lesson-card">
+            <h4>Pure ops get hoisted across loops</h4>
+            <p>
+              Representing <code>%laneid</code> as a pure NVVM op lets LLVM hoist it out of the loop, keeping it live
+              across the entire loop body (+2 registers). That is why the <code>%laneid</code> read in
+              <code>index_scores_mma_hist_at</code> stays PTX: as an op it ran <strong>1.9% slower</strong> at 30k context.
+            </p>
+          </div>
+
+          <div class="lesson-card">
+            <h4>Hoisted barrier addresses cost registers</h4>
+            <p>
+              With <code>nvvm.mbarrier.init</code>, LLVM computes all 8 barrier addresses once and keeps them live,
+              adding <strong>+2 to +3 registers</strong> (161→164 and 192→194 regs) and slowing the batched MoE GEMM
+              by <strong>5.6%</strong>.
+            </p>
+          </div>
+
+          <div class="lesson-card">
+            <h4>Split loads dropped the <code>.nc</code> cache hint</h4>
+            <p>
+              LLVM split a 16-byte <code>ld.global.nc.v4</code> into scalar loads, silently dropping the non-coherent
+              cache hint. Inserting a <code>freeze</code> kept the load intact; automated PTX pin tests caught it.
+            </p>
+          </div>
+
+          <div class="lesson-card">
+            <h4>Missing warp primitives (<code>ballot</code> / <code>bfind</code>)</h4>
+            <p>
+              Five plain-Vx replacements for the MoE routing helper (shared memory, block barriers, per-lane registers,
+              and <code>lanes::argmax</code>) all measured slower on H200—by <strong>0.4% to 27%</strong>. A sixth
+              using <code>lanes::max</code> is written and awaiting timing.
+            </p>
+          </div>
+
+          <div class="lesson-card">
+            <h4>FlashMLA's 64-head shape lost here</h4>
+            <p>
+              During MLA decode tuning, packing all 64 heads per block and multi-chunk blocks both ran slower on
+              batch-1 GLM-5.3 than 16 heads per block. Being able to test each layout in an afternoon in Vx—verified on
+              CPU first—made the tradeoff cheap to discover.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 6: RUN IT & SOURCE VERIFICATION INDEX
+         =================================================================== -->
+    <section class="section" id="run">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-num">06 / Reproducibility &amp; Primary Sources</span>
+          <h2>Build, serve, and check every number yourself</h2>
+          <p class="section-intro">
+            Requires Linux, an NVIDIA driver and CUDA's <code>ptxas</code> (tested with driver 580 and CUDA 13.0), LLVM 22 with MLIR, and Vx main (2026-11-24
+            or newer; tested with Vx <code>8b955de6e</code>). Python is used only for build-time manifest verification
+            and test suites—not when <code>glm-vx-serve</code> serves.
+          </p>
+        </div>
+
+        <div class="cmd-box">
+          <div class="cmd-head">
+            <span>Build kernels + Vx host + front end, and serve GLM-5.3 on 8×H200</span>
+            <button class="btn btn--sm copy-btn" type="button" data-copy-target="cmd-gpu">Copy</button>
+          </div>
+          <pre id="cmd-gpu"><code>python3 -m venv .venv &amp;&amp; .venv/bin/pip install -e '.[test]'
+export VXC=/path/to/vxc PTXAS=$(command -v ptxas) PTXAS_ARCH=sm_90
+gpu/build.sh &amp;&amp; gpu/spawn/build.sh &amp;&amp; gpu/spawn/fp8_gemm/build.sh
+
+export VX_DISPATCH_LIB=/path/to/libvx_cuda_dispatch.so
+front/build.sh &amp;&amp; host/serve/build.sh
+# the options of the 8×H200 batch-1 runs; the batched runs add --batch 16
+host/build/glm-vx-serve \
+  --checkpoint /models/GLM-5.3 \
+  --build gpu/build \
+  --front front/build/glm-vx-front \
+  --tokenizer /models/GLM-5.3/tokenizer.json \
+  --tp 8 --max-context 65536 --token-budget 66560 \
+  --prefill-chunk 2048 --prefill-rows 2048</code></pre>
+        </div>
+
+        <div class="cmd-box">
+          <div class="cmd-head">
+            <span>Run CPU kernel emulator &amp; security confinement suites (no GPU required)</span>
+            <button class="btn btn--sm copy-btn" type="button" data-copy-target="cmd-cpu">Copy</button>
+          </div>
+          <pre id="cmd-cpu"><code>VXC=/path/to/vxc front/build.sh &amp;&amp; VXC=/path/to/vxc reader/build.sh
+VXC=/path/to/vxc python -m pytest tests/test_front_confinement.py tests/test_serving_path.py \
+  tests/test_front_http.py tests/test_front_fuzz.py tests/test_front_restart.py tests/test_model_reader.py
+pytest gpu   # kernels on the CPU emulator (gpu/testing/build_simt.sh first); *_hardware tests need a GPU</code></pre>
+        </div>
+
+        <h3 style="margin-top: 32px;">Primary source index on GitHub</h3>
+        <p>Every benchmark, log, kernel file, and advisory cited on this page links directly to its repository source:</p>
+
+        <div class="source-grid">
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/report.md" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">nvidia-social/report.md</span>
+            <span class="source-link-desc">Dec 10–11 summary: 8×H200 batch-1, batched, MTP, TTFT, GSM8K, PTX-vs-Vx &amp; 76-kernel index.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/blob/main/nvidia-social/sglang-comparison.md" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">nvidia-social/sglang-comparison.md</span>
+            <span class="source-link-desc">Per-step kernel profile explaining the batch-1 lead (1,521 vs 2,280 launches, fusion, no quant).</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/issues/101" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">issues/101</span>
+            <span class="source-link-desc">Tracked kernel gaps vs SGLang 0.5.22 across batch-1, MTP verify, and batched decode.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/tree/main/docs/benchmarks/2026-12-11-h200-vs-sglang-kernels" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">docs/benchmarks/2026-12-11-h200-vs-sglang-kernels</span>
+            <span class="source-link-desc">1×H200 M=1..16 decode kernel comparison vs SGLang 0.5.22, float64 errors, and nsys timelines.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/tree/main/docs/benchmarks/2026-12-11-h200-ptx-vs-vx" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">docs/benchmarks/2026-12-11-h200-ptx-vs-vx</span>
+            <span class="source-link-desc">1×H200 all-PTX vs main vs all-Vx benchmark across every served kernel that had inline PTX.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/tree/main/docs/benchmarks/2026-11-20-h200-moe-down" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">docs/benchmarks/2026-11-20-h200-moe-down</span>
+            <span class="source-link-desc">1×H200 standalone L2-flushed MoE down projection (11.90 vs 13.61 µs) &amp; 4 plain-Vx routing variants.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/blob/main/docs/SECURITY.md" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">docs/SECURITY.md</span>
+            <span class="source-link-desc">45 SGLang CVEs audited against Vx compiler confinement, pipe frames, tests, and scope limits.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/blob/main/docs/blog/2026-11-16-vx-mla-decode-on-h200.md" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">docs/blog/2026-11-16-vx-mla-decode-on-h200.md</span>
+            <span class="source-link-desc">How MLA decode dropped from 120 µs to 18.5 µs in plain Vx with 7 compiler improvements.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/blob/main/docs/blog/2026-11-16-testing-gpu-kernels-on-a-cpu.md" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">docs/blog/2026-11-16-testing-gpu-kernels-on-a-cpu.md</span>
+            <span class="source-link-desc">CPU testing architecture: 109-line SIMT emulator, Vx host path, fake CUDA runtime, bitwise checks.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261202-infx" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">evidence/h200-20261202-infx</span>
+            <span class="source-link-desc">2 Dec 8×H200 InferenceX client run on glm-vx-serve (124.1 &amp; 112.5 tok/s/user; 10 of 10 replies token-identical to the Python engine).</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261119-z27d" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">evidence/h200-20261119-z27d</span>
+            <span class="source-link-desc">19 Nov 8×H200 same-client run (W1 8.55 ms, ShareGPT 8.34 ms, GSM8K 0.920).</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/tree/main/evidence/h200-20261118-z6" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">evidence/h200-20261118-z6</span>
+            <span class="source-link-desc">18 Nov 8×H200 SGLang 0.5.22 baseline (W1 9.18 ms, ShareGPT 9.00 ms, W3 9.43 ms, GSM8K 0.915).</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/blob/main/gpu/spawn/moe_mma/fp8_moe_vxmm16_down_at.vx" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">gpu/spawn/moe_mma/fp8_moe_vxmm16_down_at.vx</span>
+            <span class="source-link-desc">Full Vx source of the plain-matmul MoE down projection kernel.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/tree/main/gpu/spawn" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">gpu/spawn</span>
+            <span class="source-link-desc">Vx GPU kernels using spawn/across topology loops, manifests, and build checks.</span>
+          </a>
+          <a class="source-link-card" href="https://github.com/vx-lang/glm-vx/tree/main/host" target="_blank" rel="noopener noreferrer">
+            <span class="source-link-path">host</span>
+            <span class="source-link-desc">The Vx host: gpu_sys (safe CUDA &amp; graph lifetimes), glm_decode, glm_serve, proc_sys.</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>glm-vx</strong> — Open-source GLM-5.3 inference server written in
+        <a href="https://vxlang.org" target="_blank" rel="noopener noreferrer">Vx</a>. No tracking, no cookies, no analytics.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/vx-lang/glm-vx" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://vxlang.org" target="_blank" rel="noopener noreferrer">vxlang.org</a>
+        <a href="https://github.com/vx-lang/glm-vx/blob/main/README.md" target="_blank" rel="noopener noreferrer">README</a>
+        <a href="https://github.com/vx-lang/glm-vx/blob/main/docs/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY</a>
+        <a href="#top">Back to top ↑</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

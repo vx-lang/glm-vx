@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="12" fill="#14161A"/>
+  <rect x="4" y="4" width="56" height="56" rx="9" stroke="#2D333E" stroke-width="1.5"/>
+  <!-- Minimalist geometric tile grid evoking tensor core tiles + Vx -->
+  <rect x="12" y="12" width="16" height="16" rx="2" fill="#C8421B"/>
+  <rect x="36" y="12" width="16" height="16" rx="2" stroke="#3EC4C9" stroke-width="2.5"/>
+  <rect x="12" y="36" width="16" height="16" rx="2" stroke="#9AA2B0" stroke-width="2"/>
+  <path d="M36 36L44 52L52 36" stroke="#ECEEF2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
