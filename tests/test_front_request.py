@@ -90,6 +90,8 @@ CASES = [
     {'prompt': [1], 'temperature': 0.7, 'seed': 3, 'ignore_eos': True},
     {'prompt': 'héllo', 'model': 'glm-test', 'stream': True, 'stream_options': {'include_usage': True}},
     {'prompt': [1], 'n': 1, 'best_of': None, 'stream_options': None},
+    {'prompt': [1], 'logprobs': None},
+    {'prompt': 'héllo', 'model': 'glm-test', 'stream': True, 'ignore_eos': True, 'logprobs': None, 'max_tokens': 8},
     {'prompt': [1], 'temperature': 0, 'seed': -0, 'max_tokens': 1},
     {'prompt': [4294967295], 'seed': 2**64 - 1, 'max_tokens': 2**32 - 1},
     {'prompt': [1], 'temperature': -0.0}, {'prompt': [1], 'temperature': 1e308},
@@ -104,6 +106,8 @@ BAD = [
     {'prompt': [1], 'model': 5}, {'prompt': [1], 'stream_options': {'include_usage': True}},
     {'prompt': [1], 'stream': True, 'stream_options': {'x': 1}}, {'prompt': [1], 'stream': True, 'stream_options': 1},
     {'prompt': [1], 'ignore_eos': 1}, {'max_tokens': 3}, {'prompt': [1], 'zz': 1, 'aa': 2},
+    {'prompt': [1], 'logprobs': 0}, {'prompt': [1], 'logprobs': 5}, {'prompt': [1], 'logprobs': False},
+    {'prompt': [1], 'logprobs': True}, {'prompt': [1], 'logprobs': []},
 ]
 
 
@@ -130,7 +134,7 @@ def test_big_numbers_and_inf_text():
 
 def test_fuzzed_bodies_agree():
     rng = random.Random(4134)
-    keys = ['prompt', 'max_tokens', 'temperature', 'seed', 'stream', 'ignore_eos', 'stream_options', 'n', 'best_of',
+    keys = ['prompt', 'max_tokens', 'temperature', 'seed', 'stream', 'ignore_eos', 'stream_options', 'n', 'best_of', 'logprobs',
             'model', 'stop', 'top_p']
     values = [None, True, False, 0, 1, -1, 2, 16, 2**31, 2**33, 2**65, 0.0, -0.0, 0.5, 1.0, 2.5e2, -3.5, 'glm-test',
               'x', '', [], [0], [1, 2, 3], [1.5], [-1], [True], {}, {'include_usage': True}, {'include_usage': 1}]

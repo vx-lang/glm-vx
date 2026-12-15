@@ -8,8 +8,9 @@ give the same replies (`tests/test_vx_engine.py`).
 - `/health` reports the backend and capacity; `/v1/models` lists the local model.
 - `/v1/completions` accepts one nonempty token-ID prompt, or a string when a local `--tokenizer tokenizer.json`
   is given. Greedy sampling is the default; a finite nonnegative temperature and an optional seed give
-  reproducible sampling. `ignore_eos`, `stream_options.include_usage`, and `n` / `best_of` equal to 1 are accepted
-  for OpenAI benchmark clients; other unknown options are rejected.
+  reproducible sampling. `ignore_eos`, `stream_options.include_usage`, `n` / `best_of` equal to 1, and `logprobs` as
+  null (InferenceX's client always sends it) are accepted for OpenAI benchmark clients; other unknown options are
+  rejected.
 - Each SSE token event carries its exact token ID and a `text` delta that is sent only once the decoded text is
   stable, so split UTF-8 / BPE pieces are held back rather than corrupted.
 - The terminal event depends on the request. A request that names `model`, as every OpenAI client does, gets

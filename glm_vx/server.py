@@ -11,9 +11,10 @@ from .detok import IncrementalText
 from .scheduler import Scheduler, BusyError
 
 # OpenAI /v1/completions subset. ignore_eos and stream_options are what sglang.bench_serving and
-# vLLM-style clients send; n and best_of are accepted only as 1. Anything else is rejected.
+# vLLM-style clients send; n and best_of are accepted only as 1, and logprobs only as null (InferenceX's
+# client always sends it, #84). Anything else is rejected.
 COMPLETION_FIELDS={'model','prompt','max_tokens','temperature','seed','stream','ignore_eos',
-    'stream_options','n','best_of'}
+    'stream_options','n','best_of','logprobs'}
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
@@ -74,6 +75,7 @@ class Handler(BaseHTTPRequestHandler):
         for key in ('n','best_of'):
             value=body.get(key)
             if value is not None and (type(value) is not int or value!=1): raise ValueError(key+' must be 1')
+        if body.get('logprobs') is not None: raise ValueError('logprobs is not supported')
         options=body.get('stream_options')
         if options is not None:
             if not stream: raise ValueError('stream_options requires stream')

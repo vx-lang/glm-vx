@@ -193,9 +193,10 @@ def test_ignore_eos_and_option_validation():
         port = server.server_port
         stop = json.loads(post(port, {'prompt': [1, 2], 'max_tokens': 6})[1])
         assert stop['choices'][0]['finish_reason'] == 'stop' and stop['choices'][0]['token_ids'][-1] == 4
-        full = json.loads(post(port, {'prompt': [1, 2], 'max_tokens': 6, 'ignore_eos': True, 'n': 1, 'best_of': 1})[1])
+        full = json.loads(post(port, {'prompt': [1, 2], 'max_tokens': 6, 'ignore_eos': True, 'n': 1, 'best_of': 1,
+                                      'logprobs': None})[1])
         assert full['choices'][0]['finish_reason'] == 'length' and full['usage']['completion_tokens'] == 6
-        for bad in ({'ignore_eos': 'yes'}, {'n': 2}, {'best_of': True}, {'model': 'other'}, {'stop': 'x'},
+        for bad in ({'ignore_eos': 'yes'}, {'n': 2}, {'best_of': True}, {'model': 'other'}, {'stop': 'x'}, {'logprobs': 1},
                     {'stream_options': {'include_usage': True}},
                     {'stream': True, 'stream_options': {'continuous_usage_stats': True}},
                     {'stream': True, 'stream_options': {'include_usage': 1}}):

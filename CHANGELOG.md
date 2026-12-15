@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The front end takes `"logprobs": null`, which InferenceX's client always sends; any other value is still a 400
+  (#84).
+
 ## 0.6.0 (2026-12-14)
 
 The first tagged release. glm-vx serves GLM-5.3 (block FP8) on 8x H200 with tensor parallelism 8. Its GPU kernels, the

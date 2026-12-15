@@ -80,10 +80,10 @@ fn number_end(v : &Value) -> i32 {
 }
 
 // The names that `_options` takes: model, prompt, max_tokens, temperature, seed, stream,
-// ignore_eos, stream_options, n and best_of.
+// ignore_eos, stream_options, n, best_of and logprobs.
 fn known(key : &Vec<u8>) -> bool {
-  let names = lit("model,prompt,max_tokens,temperature,seed,stream,ignore_eos,stream_options,n,best_of" as *const u8,
-                  83);
+  let names = lit("model,prompt,max_tokens,temperature,seed,stream,ignore_eos,stream_options,n,best_of,logprobs" as *const u8,
+                  92);
   let mut from = 0;
   for i in 0..names.len() + 1 {
     if i == names.len() || names[i] == 44u8 {
@@ -192,6 +192,11 @@ pub fn submission(body : &Value, input : &Vec<u8>, model_name : &Vec<u8>) -> Res
   }
   if !only_one(members, lit("best_of" as *const u8, 7), Vec<u8>::new(), input) {
     return err(lit("best_of must be 1" as *const u8, 17));
+  }
+  // `logprobs`: absent or null, which InferenceX's client always sends (#84).
+  let logprobs_at = find(members, &lit("logprobs" as *const u8, 8));
+  if logprobs_at >= 0 && !is_null(&members[logprobs_at].value) {
+    return err(lit("logprobs is not supported" as *const u8, 25));
   }
   let mut include_usage = false;
   let options_at = find(members, &lit("stream_options" as *const u8, 14));
