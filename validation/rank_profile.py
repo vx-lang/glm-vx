@@ -49,7 +49,7 @@ import numpy as np
 
 SERVED = dict(moe_down2=True, fuse_router=True, device_decode=True, moe_mma=True, fuse_mla_q=True, prefill_rows=2048,
               prefill_gemm='cublaslt', prefill_sum='nccl', prefill_moe='grouped', prefill_attention='mha_tc',
-              topk_bitmap=True)
+              prefill_wk='bf16', topk_bitmap=True)
 # GLM-5.3: 78 layers; 0-2 dense with full indexers, 18 MoE layers with full indexers, 57 MoE layers with shared ones.
 LAYERS = dict(dense=3, moe_full=18, moe_shared=57)
 

@@ -21,8 +21,8 @@ security model. Changes by release: [CHANGELOG.md](CHANGELOG.md).
 - **Prompt processing is behind:** time to first token is 0.25 s at 1k tokens against SGLang's 0.089 s. At 8k it
   fell from 9.45 s to 1.55 s between 2 and 10 Dec.
 - **Accuracy:** GSM8K 0.915 (batched) and 0.920 (batch 1) against SGLang's 0.915 and 0.935. The precision is
-  SGLang's (FP8 where SGLang uses FP8, nothing lower) with `--prefill-wk bf16`; the default, `fp8`, quantizes the
-  prefill indexer's input where SGLang does not (#90).
+  SGLang's: FP8 where SGLang uses FP8, nothing lower. (v0.6.0 quantized the prefill indexer's input by default, where
+  SGLang does not; since then `--prefill-wk bf16` is the default, #90.)
 - **It cannot serve past 65,536 tokens of context** (the model allows 1,048,576), and it serves a completion subset
   of OpenAI's API: no chat, no tool calls, no TLS or authentication.
 
@@ -226,8 +226,8 @@ Tests: `pytest tests kernels/test_backend.py` (CPU), `pytest gpu` (the kernels o
 ## What's next
 
 The gaps above, each with its issue (#80 lists them): the kernels where SGLang is faster under MTP and batched decode
-(#101), time to first token, context past 65,536 tokens (#86), the chat API and tool calls (#87), and the prefill
-indexer's precision by default (#90).
+(#101), time to first token, context past 65,536 tokens (#86), and the chat API and tool calls
+(#87).
 
 The project began as a CPU engine: the full GLM-5.3 GGUF checkpoint ran on the CPU through all 78 layers
 ([docs/GGUF.md](docs/GGUF.md), [REPORT.md](REPORT.md), [docs/OPTIMIZATION-PROGRESS.md](docs/OPTIMIZATION-PROGRESS.md)).

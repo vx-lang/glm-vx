@@ -29,7 +29,7 @@ DECODE_OPTIONS = dict(moe_down2=True, fuse_router=True, device_decode=True, moe_
                       topk_bitmap=True)
 # Its prefill options (prefill_chunk). prefill_sum='nccl' sums nothing at one rank.
 PREFILL_OPTIONS = dict(prefill_rows=2048, prefill_gemm='cublaslt', prefill_sum='nccl', prefill_moe='grouped',
-                       prefill_attention='mha_tc')
+                       prefill_attention='mha_tc', prefill_wk='bf16')
 _SIZES = {'float32': 4, 'int32': 4, 'uint32': 4, 'uint16': 2, 'uint8': 1, 'int64': 8, 'uint64': 8, 'float64': 8}
 
 

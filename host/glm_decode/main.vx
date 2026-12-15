@@ -17,9 +17,9 @@
 //       --prefill-attention mla_tc         prefill's attention past index_topk in the absorbed form on the
 //                                          tensor cores (gpu/resident.py's prefill_attention='mla_tc');
 //                                          the default is mha_tc
-//       --prefill-wk bf16                  prefill's indexer wk as SGLang runs it: the bfloat16 rows times
-//                                          wk dequantized to bfloat16 (prefill_wk='bf16', #90); the
-//                                          default is fp8
+//       --prefill-wk fp8                   prefill's indexer wk over e4m3 rows, below SGLang's precision.
+//                                          The default, bf16, runs it as SGLang does: the bfloat16 rows
+//                                          times wk dequantized to bfloat16 (prefill_wk='bf16', #90)
 //       --prefill-embed device             a prefill chunk's embedding rows gathered on the GPU from the
 //                                          decode step's bfloat16 table (embed_rows) instead of made on the
 //                                          host and uploaded; the same bits. The default is host
@@ -446,7 +446,7 @@ fn run_mtp(files : &Files, e : &mut Engine, model : &Folder, prompt : &Vec<i64>,
 
 pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   if args.len() < 4 {
-    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk fp8|bf16] [--prefill-embed host|device] [--moe-mma f16|vx16] [--rope-table FILE] [--logits-from K] [--batch S,.. --prompts FILE [--batch-graphs on|off] [--batch-moe grid|loop [--batch-moe-groups G] [--batch-moe-gu-groups G]]]");
+    println!("usage: glm_decode MODEL_DIR BUILD_DIR OUT_DIR (--dry-run [--positions P,..] | --prompt FILE --generate N) [--max-tokens N] [--prefill-rows R] [--prefill-attention mha_tc|mla_tc] [--prefill-wk bf16|fp8] [--prefill-embed host|device] [--moe-mma f16|vx16] [--rope-table FILE] [--logits-from K] [--batch S,.. --prompts FILE [--batch-graphs on|off] [--batch-moe grid|loop [--batch-moe-groups G] [--batch-moe-gu-groups G]]]");
     return 2;
   }
   let mut dry = false;
@@ -462,7 +462,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut time_n = 0i64;
   let mut prefill_rows = 0i64;
   let mut mla_tc = false;
-  let mut wk_bf16 = false;
+  let mut wk_bf16 = true;
   let mut embed_device = false;
   let mut moe_vx16 = false;
   let mut tp_rank = 0i64;
@@ -523,7 +523,9 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-wk" as *const u8, 12) {
       if is_flag(&args[i + 1], "bf16" as *const u8, 4) {
         wk_bf16 = true;
-      } else if !is_flag(&args[i + 1], "fp8" as *const u8, 3) {
+      } else if is_flag(&args[i + 1], "fp8" as *const u8, 3) {
+        wk_bf16 = false;
+      } else {
         println!("--prefill-wk takes fp8 or bf16");
         return 2;
       }

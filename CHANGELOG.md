@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `--prefill-wk bf16` is the default of `glm-vx-serve` and `glm_decode`: prefill runs the indexer's `wk` as SGLang
+  does, on bfloat16 rows, so the default precision is no longer below SGLang's (#90). `--prefill-wk fp8` keeps
+  v0.6.0's behaviour.
 - The front end takes `"logprobs": null`, which InferenceX's client always sends; any other value is still a 400
   (#84).
 
