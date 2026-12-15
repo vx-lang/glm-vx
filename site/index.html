@@ -1911,14 +1911,26 @@ gpu/build.sh &amp;&amp; gpu/spawn/build.sh &amp;&amp; gpu/spawn/fp8_gemm/build.s
 
 export VX_DISPATCH_LIB=/path/to/libvx_cuda_dispatch.so
 front/build.sh &amp;&amp; host/serve/build.sh
-# the options of the 8×H200 batch-1 runs; the batched runs add --batch 16
+# batch 1 (the 2 Dec numbers)
 host/build/glm-vx-serve \
   --checkpoint /models/GLM-5.3 \
   --build gpu/build \
   --front front/build/glm-vx-front \
   --tokenizer /models/GLM-5.3/tokenizer.json \
   --tp 8 --max-context 65536 --token-budget 66560 \
-  --prefill-chunk 2048 --prefill-rows 2048</code></pre>
+  --prefill-chunk 2048 --prefill-rows 2048
+
+# batched decode, 16 sequences a step (the 10 Dec numbers);
+# for MTP: --mtp 3 in place of --batch 16, with --token-budget 9472
+host/build/glm-vx-serve \
+  --checkpoint /models/GLM-5.3 \
+  --build gpu/build \
+  --front front/build/glm-vx-front \
+  --tokenizer /models/GLM-5.3/tokenizer.json \
+  --tp 8 --max-context 9472 --token-budget 262144 --max-waiting 64 \
+  --prefill-chunk 2048 --prefill-rows 2048 \
+  --prefill-attention mla_tc --prefill-wk bf16 --prefill-embed device \
+  --batch 16</code></pre>
         </div>
 
         <div class="cmd-box">

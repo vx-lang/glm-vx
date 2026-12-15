@@ -94,4 +94,5 @@ host/serve/build.sh && python -m pytest tests/test_vx_engine.py   # glm-vx-serve
 FRONT_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so) python -m pytest tests/test_front_*.py tests/test_model_reader.py
 ```
 
-Served latency through the front end (TTFT and TPOT on the 8×H200, under `docs/benchmarking_policy.md`) is not measured yet.
+Served latency through the front end (TTFT and TPOT) is measured on the 8×H200 with InferenceX's client: the
+README's [Numbers](../README.md#numbers) and `evidence/h200-20261202-infx`.

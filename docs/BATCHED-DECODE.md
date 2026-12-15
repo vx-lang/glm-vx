@@ -1,10 +1,12 @@
 # Batched decode: more than one sequence a step (#82)
 
-**Status (2026-12-02): plan, nothing built.** glm-vx-serve decodes one sequence at a time. `/health` reports
-`"max_sequences": 1` and `"batched_prefill": false`, and requests beyond the first wait in the queue. This is the
-plan for decoding several sequences in one step. It comes from reading the code at main cabed44 and the branches
-`vx-mla-tc` (#81) and `mtp-verify` (#63, item 8). The estimates in it are estimates; nothing here is measured unless it
-says so.
+**Status (2026-12-15): built.** `glm-vx-serve --batch N` (PR #99, main f4e9b6d) decodes up to N sequences in one
+step. On 8x H200 on 10 Dec it gave 315.3 tok/s/GPU at 18.6 tok/s/user with 16 requests in flight, and GSM8K 0.915
+([README](../README.md#numbers)). The gap to SGLang under load is tracked in #101 (scenario C).
+
+The rest of this page is the plan as written on 2026-12-02, when glm-vx-serve decoded one sequence at a time
+(`"max_sequences": 1`). It came from reading the code at main cabed44 and the branches `vx-mla-tc` (#81) and
+`mtp-verify` (#63, item 8). Its estimates are estimates; nothing in it is measured unless it says so.
 
 ## Why
 

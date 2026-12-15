@@ -321,7 +321,8 @@ host/decode/ranks.sh 8 MODEL gpu/build VX --prompt P.txt --prefill-rows 2048 --m
 on the engine's stream just before and just after each graph launch, and the end waited for before the next replay.
 Each replay is one decode step, from the token the step before chose. They write `timing-vx.txt` and
 `timing-py.txt`, one replay's device time in ms a line. This is one GPU's step time, for diagnosis. It is not a
-served number: those are measured on the 8×H200, under Vx's docs/benchmarking_policy.md.
+served number: those are measured on the 8×H200, under Vx's
+[docs/benchmarking_policy.md](https://github.com/vx-lang/Vx/blob/main/docs/benchmarking_policy.md).
 
 ```
 python host/decode/reference.py --checkpoint PROXY --layers 4 --prompt P.txt --generate 0 --time 20,200 --out PY
