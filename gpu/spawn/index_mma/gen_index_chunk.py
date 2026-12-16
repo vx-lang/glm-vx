@@ -112,8 +112,10 @@ def query_mlir():
                   f'{v}s = nvvm.shfl.sync bfly %all, {acc[i]}, {v}o, %clamp : f32 -> f32',
                   f'{v} = llvm.fadd {acc[i]}, {v}s : f32']
             acc[i] = v
-    # Lane l takes row l: acc[l / 8] of lane 4 (l % 8). nvvm.read.ptx.sreg.laneid would move out of the
-    # kernel's loop over blocks, and its values there cost registers, so %laneid stays inline asm.
+    # Lane l takes row l: acc[l / 8] of lane 4 (l % 8). LLVM moves the lane id out of the kernel's loop over
+    # blocks. Against an inline-asm mov in the loop, ptxas 13.1 gives index_scores_chunk_at the same 128
+    # registers for sm_90 and one more, 129, for sm_80 (gpu/spawn/ptx_pins.json). _hist_at, which glm-vx-serve
+    # does not launch, gets 130 against 128 for sm_90 and 128 against 129 for sm_80.
     p += ['%lane = nvvm.read.ptx.sreg.laneid : i32',
           '%seven = llvm.mlir.constant(7 : i32) : i32',
           '%two = llvm.mlir.constant(2 : i32) : i32', '%low = llvm.and %lane, %seven : i32',

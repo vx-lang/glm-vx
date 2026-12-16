@@ -105,7 +105,7 @@
    "shfl.sync.bfly.b32": 8,
    "shfl.sync.idx.b32": 4
   },
-  "max_registers": 128,
+  "max_registers": 129,
   "max_stack_and_spill_bytes": 0,
   "ptxas_arch": "sm_80"
  },
@@ -123,7 +123,7 @@
    "shfl.sync.bfly.b32": 8,
    "shfl.sync.idx.b32": 4
   },
-  "max_registers": 129,
+  "max_registers": 128,
   "max_stack_and_spill_bytes": 0,
   "ptxas_arch": "sm_80"
  },
