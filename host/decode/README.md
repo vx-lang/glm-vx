@@ -12,7 +12,7 @@ uses: gpu/tp_serve.py's `OPTIONS`, and the README serve command's decode options
   - **directly, as Vx functions** (`glm_decode/direct.vx`): 8 gpu/spawn kernels, which Vx's runtime launches on the
     engine's stream from the image vxc built into the program. Their types and `&mut`s are the kernels' own
     signatures. Their views come from gpu_sys's `Views`, which refuses a written view that overlaps another view of
-    the call. `build.sh` pastes them into the package `glm_kernels` as gpu/spawn/build.py pastes one kernel:
+    the call. `build.sh` pastes them into the package `glm_kernels` as gpu/spawn/build_kernel.sh pastes one kernel:
     decode_inputs, argmax_pair, bf16_matvec4, decode_next, fp8_matvec_cols_cvt, fp8_matvec_heads_cvt,
     kv_rows_bf16_at, topk_select_bitmap_at;
   - **from gpu/build's PTX through `gpu_sys`**, each with its manifest's parameters and launch shape, as
@@ -25,8 +25,8 @@ uses: gpu/tp_serve.py's `OPTIONS`, and the README serve command's decode options
     - the 8 hand kernels of `kernels.ptx`.
 
   The program is compiled at vxc's default `-O` and with topk_select_bitmap_at's `// spawn-vxc` flag
-  (`-fweak-relaxed-atomics`), as build.py compiles each direct kernel: the device image follows both, and it must be
-  build.py's PTX. The static check shows that it is.
+  (`-fweak-relaxed-atomics`), as build_kernel.sh compiles each direct kernel: the device image follows both, and it must be
+  build_kernel.sh's PTX. The static check shows that it is.
 - **Step:** decode_inputs, then each layer (MLA with the indexer's top-k past `index_topk` tokens, the dense MLP or
   the experts), the final norm, lm_head, argmax_pair and decode_next. A step's graph is keyed as `_replay` keys
   it: run eagerly the first time, captured the second, replayed after. The token comes back through an async copy
@@ -57,7 +57,7 @@ bash host/decode/build.sh                          # host/build/glm_decode
    - every buffer's size and first contents;
    - every weight's bytes, hashed from the shards;
    - decode_inputs' table (below), bit for bit;
-   - each direct kernel's code in the program (`--binary`) against build.py's PTX, apart from names, label numbers
+   - each direct kernel's code in the program (`--binary`) against build_kernel.sh's PTX, apart from names, label numbers
      and `.maxnreg`, and no `.maxnreg` on it;
    - in each direct launch, no tensor the kernel writes overlapping another of its tensors.
 
@@ -234,7 +234,7 @@ the README's serve command (one-shot sums):
 - **Direct calls on GPU 0 only**: Vx 8b95's runtime takes a declared nvptx64 `Topology` (machine-sm90.vx's
   `Device`) for `Topology::GPU[0]` and sets device 0 before each launch of a spawn function. On GPU R it would load
   the kernel in GPU 0's context and launch it on GPU R's stream (CUDA_ERROR_INVALID_HANDLE). So ranks 1..N-1
-  launch the 8 direct kernels on the PTX path, from build.py's PTX; rank 0 calls them.
+  launch the 8 direct kernels on the PTX path, from build_kernel.sh's PTX; rank 0 calls them.
 
 **No GPU:** `record_launches.py --rank R --ranks N` records ResidentGLM as rank R, its collectives and peer memory
 recording; the check compares every launch, every collective (`N op in=.. out=..`), and each rank's weight slices

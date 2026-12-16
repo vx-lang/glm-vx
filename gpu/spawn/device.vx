@@ -1,5 +1,5 @@
 import core::num;
-// Device helpers shared by the gpu/spawn kernels; build.py pastes this file in front of a
+// Device helpers shared by the gpu/spawn kernels; build_kernel.sh pastes this file in front of a
 // kernel that declares `// spawn-include: device.vx`. They are macros, not functions: the race
 // proof of an `across` loop refuses a call to a function whose body it does not read, so each
 // helper expands in the loop. A macro expands to an expression, so a helper with statements is

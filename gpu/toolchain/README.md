@@ -1,15 +1,15 @@
 # Compile Vx GPU kernels to PTX on a CPU host
 
-`build_ptx.py` compiles real Vx kernel bodies with vxc, translates the resulting
+`build_ptx.sh` compiles real Vx kernel bodies with vxc, translates the resulting
 LLVM-dialect MLIR, maps the small [device ABI](ABI.md) to LLVM NVVM intrinsics,
 optimizes, and emits NVIDIA PTX. It does not run the kernel, invoke Vx `spawn`,
 call CUDA libraries, or fall back to a CPU implementation. All numerical
-algorithms remain in the `.vx` source; Python adds only device ABI/compiler
+algorithms remain in the `.vx` source; `adapt_ir.awk` adds only device ABI/compiler
 plumbing. A CUDA Driver API runtime must load the PTX and launch its entries.
 
 ## Build
 
-Requires Python 3.10+, the Vx compiler (tested v0.0.2), and an LLVM 22 build
+Requires bash, a POSIX awk (gawk, mawk or busybox), sha256sum, the Vx compiler (tested v0.0.2), and an LLVM 22 build
 containing NVPTX, `mlir-translate`, `opt`, and `llc`. These LLVM executables must
 report version 22; mismatches fail. Put tools and their library dependencies on
 PATH/LD_LIBRARY_PATH. `VXC` may select the Vx executable, and
@@ -19,8 +19,8 @@ From the repository root, with the existing sibling installation:
 
 ```bash
 source ../vx-toolchain/env.sh
-python3 gpu/toolchain/build_ptx.py --source gpu/kernels.vx --output gpu/build/kernels.ptx --keep-ir
-python3 gpu/toolchain/build_ptx.py --source gpu/fp8.vx --output gpu/build/fp8.ptx --keep-ir
+gpu/toolchain/build_ptx.sh --source gpu/kernels.vx --output gpu/build/kernels.ptx --keep-ir
+gpu/toolchain/build_ptx.sh --source gpu/fp8.vx --output gpu/build/fp8.ptx --keep-ir
 python3 -m unittest discover -s gpu/toolchain -p 'test_*.py' -v
 ```
 
@@ -96,8 +96,8 @@ changed. Reproduce with an available Python/pip installation:
 
 ```bash
 python -m pip install --target gpu/toolchain/cuda-tools nvidia-cuda-nvcc-cu12==12.9.86
-python3 gpu/toolchain/build_ptx.py --source gpu/kernels.vx --output gpu/build/kernels.ptx --keep-ir --ptxas gpu/toolchain/cuda-tools/nvidia/cuda_nvcc/bin/ptxas
-python3 gpu/toolchain/build_ptx.py --source gpu/kernels.vx --output gpu/build/kernels-sm90.ptx --arch sm_90 --ptxas gpu/toolchain/cuda-tools/nvidia/cuda_nvcc/bin/ptxas
+gpu/toolchain/build_ptx.sh --source gpu/kernels.vx --output gpu/build/kernels.ptx --keep-ir --ptxas gpu/toolchain/cuda-tools/nvidia/cuda_nvcc/bin/ptxas
+gpu/toolchain/build_ptx.sh --source gpu/kernels.vx --output gpu/build/kernels-sm90.ptx --arch sm_90 --ptxas gpu/toolchain/cuda-tools/nvidia/cuda_nvcc/bin/ptxas
 ```
 
 `--ptxas` is explicit: an unavailable or failed assembler fails the build.

@@ -5,7 +5,7 @@
 # three built with `--no-trusted-code`. The engine launches gpu/build's PTX (gpu/build.sh,
 # gpu/spawn/build.sh), which it reads at run time.
 #
-# VXC, VX_RUNTIME_DIR, VX_SHIMS_DIR, CUDA_HOME, CC and PYTHON as host/build.sh takes them.
+# VXC, VX_RUNTIME_DIR, VX_SHIMS_DIR, CUDA_HOME, CC and CUBLASLT_LIB as host/build.sh takes them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${VXC:=vxc}"
@@ -15,24 +15,14 @@ if [[ -n ${VX_DISPATCH_LIB:-} ]]; then : "${VX_SHIMS_DIR:=$(dirname "$VX_DISPATC
 : "${VX_SHIMS_DIR:=$(dirname "$(find "$VX_RUNTIME_DIR/build" -name libvx_cuda_dispatch.so -newer "$VXC" 2>/dev/null | head -1 || true)")}"
 : "${CUDA_HOME:=/usr/local/cuda}"
 : "${CC:=clang}"
-: "${PYTHON:=python3}"
 : "${MACHINE:=../gpu/spawn/machine-sm90.vx}"
 [[ -f $VX_SHIMS_DIR/libvx_cuda_dispatch.so ]] || { echo "no libvx_cuda_dispatch.so in VX_SHIMS_DIR=$VX_SHIMS_DIR" >&2; exit 1; }
 command -v z3 > /dev/null || { echo "vxc's prover runs z3, which is not on PATH (apt install z3)" >&2; exit 1; }
 mkdir -p build
-if [[ -z ${CUBLASLT_LIB:-} ]]; then
-  CUBLASLT_LIB=$(cd .. && "$PYTHON" -c 'from gpu import cublaslt as L; print(L.load_library()._name)')
-fi
-if [[ $CUBLASLT_LIB != */* ]]; then
-  for d in "$CUDA_HOME/lib64" $(ldconfig -p 2>/dev/null | sed -n "s|.*$CUBLASLT_LIB .*=> \(.*\)/[^/]*$|\1|p"); do
-    [[ -f $d/$CUBLASLT_LIB ]] && { CUBLASLT_LIB=$d/$CUBLASLT_LIB; break; }
-  done
-fi
-[[ -f $CUBLASLT_LIB ]] || { echo "no libcublasLt found (CUBLASLT_LIB=$CUBLASLT_LIB)" >&2; exit 1; }
-CUBLASLT_DIR=$(dirname "$(realpath "$CUBLASLT_LIB")")
+. ./cublaslt.sh
 
 # The kernels the engine calls directly, as Vx functions (glm_decode/direct.vx): the package
-# glm_kernels (build/decode_kernels/kernels.vx), pasted as gpu/spawn/build.py pastes one kernel:
+# glm_kernels (build/decode_kernels/kernels.vx), pasted as gpu/spawn/build_kernel.sh pastes one kernel:
 # each `// spawn-include:` helper once (a path from the kernel's own folder), then the `-`
 # variant's helper. On gpu_sys's PTX path stay:
 # - the kernels with a `// spawn-maxnreg` budget, which a direct call would drop (Vx #3463);
@@ -42,11 +32,11 @@ CUBLASLT_DIR=$(dirname "$(realpath "$CUBLASLT_LIB")")
 #   also compiles a direct kernel for the host, and llc aborts on that block for x86-64
 #   (index_mma/build.sh builds it as PTX only, with no host library, for the same reason);
 # - the hand kernels of gpu/kernels.vx.
-# The program is compiled at vxc's default -O, as build.py compiles each kernel: the device image
-# follows the -O level, and it must be build.py's PTX. A kernel's `// spawn-vxc:` flags
+# The program is compiled at vxc's default -O, as build_kernel.sh compiles each kernel: the device image
+# follows the -O level, and it must be build_kernel.sh's PTX. A kernel's `// spawn-vxc:` flags
 # (topk_select_bitmap_at: -fweak-relaxed-atomics) hold for the whole program, so every direct kernel
 # that has flags must have the same ones; check_decode.py --static then shows that each direct
-# kernel's code in the program is still build.py's.
+# kernel's code in the program is still build_kernel.sh's.
 SPAWN=../gpu/spawn
 DIRECT="decode_inputs argmax_pair bf16_matvec4 decode_next fp8_matvec_cols_cvt fp8_matvec_heads_cvt kv_rows_bf16_at
         topk_select_bitmap_at"

@@ -20,7 +20,7 @@
 // head) are per group of 16 heads. tokens, count and splits come from the step buffer. Needs
 // heads % 16 == 0, rank == 512, rope_dim == 64 (GLM-5.3's) and selection_stride 0; otherwise, and for
 // splits past step's, it writes nothing.
-// spawn-maxnreg: 128 (build.py)
+// spawn-maxnreg: 128 (build_kernel.sh)
 // spawn-include: device.vx
 
 pub extern fn glm_vx_spawn_mla_flash_at(numerator: &mut Tensor<f32, [?, ?, ?], Memory::HBM>, stats: &mut Tensor<f32, [?, ?, ?], Memory::HBM>,

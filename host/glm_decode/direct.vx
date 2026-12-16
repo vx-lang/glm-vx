@@ -3,9 +3,9 @@
 // program, with the views gpu_sys makes of the engine's buffers (`Views`). Their types and `&mut`s
 // are the kernel's own signature, so a wrong element type, rank or written tensor does not
 // compile, and gpu_sys refuses a written view that overlaps another view of the call.
-// host/decode/build.sh pastes the kernels into the package glm_kernels as gpu/spawn/build.py
+// host/decode/build.sh pastes the kernels into the package glm_kernels as gpu/spawn/build_kernel.sh
 // pastes one, and check_decode.py --static checks that each kernel's code in the program is
-// build.py's PTX.
+// build_kernel.sh's PTX.
 //
 // Each call takes `args` in its manifest's parameter order, as `Launcher::run_spawn` checked and
 // logged them; `params` is that manifest's list (for each tensor's load alignment). All of a call's

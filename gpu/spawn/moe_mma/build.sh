@@ -7,18 +7,16 @@
 # 10c6f478f or later (#3694, #3696). An older vxc skips it with a note (and removes a stale copy); the others build.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-: "${PYTHON:=python3}"
 : "${OUT:=gpu/build/spawn/moe_mma}"
 mkdir -p "$OUT"
-"$PYTHON" gpu/spawn/moe_mma/gen_moe_mma.py --check
 ptxas=()
 if [[ -n "${PTXAS:-}" ]]; then ptxas=(--ptxas "$PTXAS"); fi
 for name in fp8_moe_mma_down_at fp8_moe_mma16_down_at fp8_moe_mma16_gate_up_at fp8_moe_mma16p_gate_up_at; do
-  "$PYTHON" gpu/spawn/build.py --source "gpu/spawn/moe_mma/$name.vx" --output "$OUT/$name.ptx" \
+  bash gpu/spawn/build_kernel.sh --source "gpu/spawn/moe_mma/$name.vx" --output "$OUT/$name.ptx" \
     --machine gpu/spawn/index_mma/machine-sm90a.vx --ptx-version 8.4 "${ptxas[@]}" ${PTXAS:+--ptxas-arch sm_90a}
 done
 name=fp8_moe_vxmm16_down_at
-if ! "$PYTHON" gpu/spawn/build.py --source "gpu/spawn/moe_mma/$name.vx" --output "$OUT/$name.ptx" \
+if ! bash gpu/spawn/build_kernel.sh --source "gpu/spawn/moe_mma/$name.vx" --output "$OUT/$name.ptx" \
     --machine gpu/spawn/index_mma/machine-sm90a.vx --ptx-version 8.4 "${ptxas[@]}" ${PTXAS:+--ptxas-arch sm_90a}; then
   rm -f "$OUT/$name.ptx" "$OUT/$name.json"
   echo "$name: not built (it needs Vx 10c6f478f or later); moe_mma='vx16' is unavailable" >&2

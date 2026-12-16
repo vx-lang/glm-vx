@@ -59,7 +59,7 @@ float32 summation.
 With Vx 0.0.2 and LLVM 22 tools configured as described in the toolchain docs:
 
 ```bash
-python3 gpu/toolchain/build_ptx.py \
+gpu/toolchain/build_ptx.sh \
   --source gpu/fp8.vx --output gpu/build/fp8.ptx --arch sm_80 --keep-ir
 .venv/bin/python -m pytest -q -rs gpu/test_fp8.py
 ```

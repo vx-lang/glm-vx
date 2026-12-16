@@ -91,7 +91,7 @@ to `(g,2*t)`, `(g,2*t+1)`, `(g+8,2*t)`, `(g+8,2*t+1)`.
 source ../vx-toolchain/env.sh
 # Or configure Vx/LLVM22 via PATH and VX_GPU_LLVM_BIN.
 PTXAS=/path/to/ptxas gpu/build.sh
-python3 gpu/toolchain/build_ptx.py --source gpu/gemm.vx \
+gpu/toolchain/build_ptx.sh --source gpu/gemm.vx \
   --output gpu/build/gemm-sm90.ptx --arch sm_90 --shared-floats 320 \
   --ptxas /path/to/ptxas
 bash gpu/testing/build_simt.sh

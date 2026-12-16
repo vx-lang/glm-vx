@@ -6,7 +6,7 @@ Static part, on any machine (also `--static-only`):
   the parameters in order, the launch shape, and `maxnreg: 96` for fp8_matvec_cvt_tiles;
 - the PTX file the check loads carries `.maxnreg 96` on its entry;
 - the program carries both kernels as Vx's direct calls will launch them, and each is the kernel
-  gpu/spawn/build.py wrote, apart from its name, label numbers and the `.maxnreg` line;
+  gpu/spawn/build_kernel.sh wrote, apart from its name, label numbers and the `.maxnreg` line;
 - the four fp8_gemm manifests say what host/glm_host/fp8_gemm.vx passes: parameters, blocks and
   dynamic shared memory.
 
@@ -68,7 +68,7 @@ def entries(ptx):
 
 
 def normalized(body, name):
-    """An entry without its name, label numbers and `.maxnreg` line (build.py's same_kernel, per entry)."""
+    """An entry without its name, label numbers and `.maxnreg` line (spawn.awk's same_kernel, per entry)."""
     body = re.sub(rf'\b{name}(?=\b|_param)', 'K', body)
     body = re.sub(r'\$L__BB\d+_', '$L__BB_', body)
     return re.sub(r'^\.maxnreg \d+\n', '', body, flags=re.M)
@@ -99,7 +99,7 @@ def static_checks(spawn, binary):
             want = normalized(entries((spawn / f'{name}.ptx').read_text())[manifest['entry']], manifest['entry'])
             same = [k for k, body in carried.items() if normalized(body, k) == want]
             if len(same) != 1:
-                failures.append(f'{name}: {len(same)} of the program\'s kernels {sorted(carried)} are build.py\'s')
+                failures.append(f'{name}: {len(same)} of the program\'s kernels {sorted(carried)} are build_kernel.sh\'s')
             elif '.maxnreg' in carried[same[0]]:
                 failures.append(f'{name}: the direct call\'s kernel has a .maxnreg')
     return failures

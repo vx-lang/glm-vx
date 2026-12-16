@@ -129,7 +129,7 @@ def checked_ptx():
     import json
     ptx = Path(os.environ.get("VX_FP8_PTX", str(GPU_DIR / "build" / "fp8.ptx")))
     if not ptx.exists():
-        pytest.fail("Build FP8 PTX first: python3 gpu/toolchain/build_ptx.py --source gpu/fp8.vx --output gpu/build/fp8.ptx")
+        pytest.fail("Build FP8 PTX first: gpu/toolchain/build_ptx.sh --source gpu/fp8.vx --output gpu/build/fp8.ptx")
     evidence = json.loads(ptx.with_suffix(".json").read_text())
     assert evidence["source_sha256"] == hashlib.sha256((GPU_DIR / "fp8.vx").read_bytes()).hexdigest(), "PTX source is stale; rebuild"
     assert evidence["ptx_sha256"] == hashlib.sha256(ptx.read_bytes()).hexdigest(), "PTX does not match its build manifest"
@@ -140,7 +140,7 @@ def test_offline_ptx_structure():
     import re
     path = Path(os.environ.get("VX_FP8_PTX", str(GPU_DIR / "build" / "fp8.ptx")))
     if not path.exists():
-        pytest.skip("FP8 PTX not built; run gpu/toolchain/build_ptx.py for offline validation")
+        pytest.skip("FP8 PTX not built; run gpu/toolchain/build_ptx.sh for offline validation")
     ptx = checked_ptx().read_text()
     assert ".visible .entry glm_vx_gpu_fp8_matvec(" in ptx
     assert re.search(r"ld\.global\.[su]8\b", ptx), "kernel must load FP8 bytes directly"

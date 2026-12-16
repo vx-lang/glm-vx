@@ -3,7 +3,7 @@
 // sets. gpu_sys holds what that leaves: the device's primary context (the one Vx's runtime uses),
 // device memory, streams, events, CUDA graphs, tensor maps, Vx's peer buffers and cuBLASLt's
 // bfloat16 and block-FP8 matmuls. `Kernel` launches a PTX file itself, for the kernels that a direct call cannot
-// launch as built: a `// spawn-maxnreg` kernel, whose register budget build.py adds to the PTX
+// launch as built: a `// spawn-maxnreg` kernel, whose register budget build_kernel.sh adds to the PTX
 // after vxc writes it, and fp8_gemm's, which are built with another machine file (sm_90a).
 //
 // This package is the trusted code: each `unsafe` block is a CUDA driver or cuBLASLt call, a view
@@ -1155,7 +1155,7 @@ impl Kernel {
   /// Not yet as safe as a direct call: gpu_sys checks the number of words against the PTX and
   /// each tensor against its memory, but not the element types, which tensors the kernel writes,
   /// or the kernel's own preconditions on its scalars (a `rows` past `out`'s end writes past it).
-  /// Those are in build.py's manifest. A direct call gets its types and `&`/`&mut` from the
+  /// Those are in build_kernel.sh's manifest. A direct call gets its types and `&`/`&mut` from the
   /// kernel function's signature, so this path is only for the kernels a direct call cannot launch
   /// as built (a `// spawn-maxnreg` budget, until Vx can state one).
   pub fn launch(self : &Kernel, stream : &Stream, grid_x : u32, grid_y : u32, grid_z : u32, block : u32, shared_bytes : u32,

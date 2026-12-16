@@ -1,4 +1,4 @@
-"""Launch kernels built by gpu/spawn/build.py with the existing CUDA runtime (gpu/runtime.py).
+"""Launch kernels built by gpu/spawn/build_kernel.sh with the existing CUDA runtime (gpu/runtime.py).
 
 The manifest (.json beside the .ptx) gives the entry name and the parameters, which vxc takes
 in the order the function declares them. Arguments are passed by name. A tensor argument

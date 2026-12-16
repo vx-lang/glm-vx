@@ -1,4 +1,4 @@
-// A gpu/spawn kernel's manifest (gpu/build/spawn/NAME.json, written by gpu/spawn/build.py): its PTX
+// A gpu/spawn kernel's manifest (gpu/build/spawn/NAME.json, written by gpu/spawn/build_kernel.sh): its PTX
 // entry, its parameters in order, its launch shape and its dynamic shared memory. The engine
 // launches the PTX with these, as gpu/spawn/launch.py's SpawnKernel does.
 import front::bytes;

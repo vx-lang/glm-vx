@@ -7,6 +7,13 @@
   v0.6.0's behaviour.
 - The front end takes `"logprobs": null`, which InferenceX's client always sends; any other value is still a 400
   (#84).
+- **The build needs no Python.** `gpu/spawn/build_kernel.sh` and `gpu/toolchain/build_ptx.sh` (bash and a POSIX awk:
+  gawk, mawk or busybox) replace `gpu/spawn/build.py` and `gpu/toolchain/build_ptx.py`, with the same checks, and
+  write the same PTX, cubins and manifests byte for byte. (`moe_group_count`'s PTX names its temporary source file in
+  an assert message, so it differs between any two builds, as it did before.) The host builds find cuBLASLt with
+  `host/find_cublaslt.c`, in `gpu/cublaslt.py`'s order. The kernel generators' `--check` moved from the build to the
+  tests (`gpu/spawn/test_generated.py`). Python now runs only the tests and the reference engine.
+- A new README, designed by agy, with a banner (`docs/assets/banner.svg`).
 
 ## 0.6.0 (2026-12-14)
 

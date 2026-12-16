@@ -5,9 +5,9 @@
 # gpu/spawn kernels the check calls directly.
 #
 # The kernels' sources paste device helpers in with `// spawn-include: FILE` and
-# `// spawn-variant: - FILE MACHINE` comments, which gpu/spawn/build.py follows; Vx's `import`
+# `// spawn-variant: - FILE MACHINE` comments, which gpu/spawn/build_kernel.sh follows; Vx's `import`
 # does not. So this script writes the package glm_kernels (host/build/glm_kernels/kernels.vx) as
-# build.py would paste it, each helper once, for all the kernels in KERNELS together. A kernel
+# build_kernel.sh would paste it, each helper once, for all the kernels in KERNELS together. A kernel
 # with a `-` variant takes that variant's helper, and its machine file must be MACHINE.
 #
 # VXC names vxc; VX_RUNTIME_DIR the folder of libvx_std_core.so (vxc's target folder, or a pod
@@ -24,7 +24,6 @@ if [[ -n ${VX_DISPATCH_LIB:-} ]]; then : "${VX_SHIMS_DIR:=$(dirname "$VX_DISPATC
 : "${VX_SHIMS_DIR:=$(dirname "$(find "$VX_RUNTIME_DIR/build" -name libvx_cuda_dispatch.so -newer "$VXC" 2>/dev/null | head -1 || true)")}"
 : "${CUDA_HOME:=/usr/local/cuda}"
 : "${CC:=clang}"
-: "${PYTHON:=python3}"
 : "${MACHINE:=../gpu/spawn/machine-sm90.vx}"
 : "${KERNELS:=scale fp8_matvec_cvt_tiles}"
 SPAWN=../gpu/spawn
@@ -32,7 +31,7 @@ SPAWN=../gpu/spawn
 command -v z3 > /dev/null || { echo "vxc's prover runs z3, which is not on PATH (apt install z3)" >&2; exit 1; }
 mkdir -p build/glm_kernels
 
-# The helpers, each once, in the order build.py pastes them (spawn-includes, then the variant's).
+# The helpers, each once, in the order build_kernel.sh pastes them (spawn-includes, then the variant's).
 helpers=()
 add_helper() {
   local h
@@ -53,7 +52,7 @@ for k in $KERNELS; do
     fi
     add_helper "$SPAWN/$inc"
   elif grep -q '^//[[:space:]]*spawn-variant:' "$src"; then
-    echo "$k has no \`-\` variant; build it with build.py --variant" >&2; exit 1
+    echo "$k has no \`-\` variant; build it with gpu/spawn/build_kernel.sh --variant" >&2; exit 1
   fi
 done
 sources=("${helpers[@]}")
@@ -71,16 +70,7 @@ mv $gen.new $gen
 
 # The libcublasLt that gpu/cublaslt.py loads (VX_CUBLASLT_LIB, the pip wheels, the system's), so that
 # the bf16-matmul check runs the same library. CUBLASLT_LIB overrides it.
-if [[ -z ${CUBLASLT_LIB:-} ]]; then
-  CUBLASLT_LIB=$(cd .. && "$PYTHON" -c 'from gpu import cublaslt as L; print(L.load_library()._name)')
-fi
-if [[ $CUBLASLT_LIB != */* ]]; then
-  for d in "$CUDA_HOME/lib64" $(ldconfig -p 2>/dev/null | sed -n "s|.*$CUBLASLT_LIB .*=> \(.*\)/[^/]*$|\1|p"); do
-    [[ -f $d/$CUBLASLT_LIB ]] && { CUBLASLT_LIB=$d/$CUBLASLT_LIB; break; }
-  done
-fi
-[[ -f $CUBLASLT_LIB ]] || { echo "no libcublasLt found (CUBLASLT_LIB=$CUBLASLT_LIB)" >&2; exit 1; }
-CUBLASLT_DIR=$(dirname "$(realpath "$CUBLASLT_LIB")")
+. ./cublaslt.sh
 
 LLVM_LIB=$(llvm-config --libdir)
 packages=(--package gpu_sys="$PWD/gpu_sys" --package glm_host="$PWD/glm_host" --package gpu_sys_check="$PWD/gpu_sys_check"

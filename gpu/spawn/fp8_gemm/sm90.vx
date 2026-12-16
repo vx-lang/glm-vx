@@ -98,7 +98,7 @@ ensures writes_only()
 // tensormap proxy is not acquired from the generic proxy at kernel start (PTX ISA "Memory
 // synchronization"), so the CUDA programming guide (4.12.2.2) fences a map in global memory once
 // per thread block, with system scope since the host wrote it, before its first use. The PTX
-// needs .version 8.3: build.sh passes build.py --ptx-version 8.3 (vxc writes 8.0 for sm_90a).
+// needs .version 8.3: build.sh passes build_kernel.sh --ptx-version 8.3 (vxc writes 8.0 for sm_90a).
 fn fence_tensormap_acquire(map: i64) on Topology::Device -> i32
 ensures writes_only()
 {

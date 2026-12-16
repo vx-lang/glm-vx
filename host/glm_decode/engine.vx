@@ -1864,7 +1864,7 @@ fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, sl
   };
   // Vx 8b95 launches a spawn function only on GPU 0: its runtime takes a declared nvptx64 Topology
   // (gpu/spawn/machine-sm90.vx's Device) for Topology::GPU[0] and sets device 0 before each launch.
-  // So on another GPU the direct kernels take the PTX path, with build.py's PTX.
+  // So on another GPU the direct kernels take the PTX path, with build_kernel.sh's PTX.
   let mut lk = Launcher::new(live, tp_rank == 0i64);
   let k = Kernels {
     decode_inputs : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("decode_inputs" as *const u8, 13))?,

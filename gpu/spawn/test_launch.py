@@ -114,9 +114,14 @@ def test_a_block_other_than_the_manifests_is_refused(tmp_path):
 
 
 def test_every_element_build_accepts_launches_as_a_dtype_of_its_width():
-    # build.py's manifest elements and launch.py's DeviceTensor dtypes: f16, bf16 and f8e4m3 travel as their bits.
+    # The manifest's elements (spawn.awk's BITS) and launch.py's DeviceTensor dtypes: f16, bf16 and f8e4m3 travel
+    # as their bits.
+    import re
+    from pathlib import Path
     import numpy as np
-    from gpu.spawn import build, launch
-    assert set(launch._ELEMENT) == set(build.ELEMENT_BITS)
-    for element, bits in build.ELEMENT_BITS.items():
+    from gpu.spawn import launch
+    pairs = re.search(r'split\("([^"]+)", e, " "\)', (Path(__file__).parent / 'spawn.awk').read_text())[1].split()
+    element_bits = {pairs[i]: int(pairs[i + 1]) for i in range(0, len(pairs), 2)}
+    assert set(launch._ELEMENT) == set(element_bits)
+    for element, bits in element_bits.items():
         assert np.dtype(launch._ELEMENT[element]).itemsize * 8 == bits, element

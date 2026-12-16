@@ -177,7 +177,7 @@ so it runs `fence.proxy.tensormap::generic.acquire.sys [map], 128` on each one, 
 
 That fence needs PTX ISA 8.3. A vxc without Vx PR #2002 (on main now) pins sm_90a to 8.0. ptxas reports `Feature 'fence.proxy
 with unidirection proxy fence' requires PTX ISA .version 8.3`. So `build.sh` passes
-`build.py --ptx-version 8.3`:
+`build_kernel.sh --ptx-version 8.3`:
 
 - It raises the `.version` line and changes nothing else, since PTX 8.3 accepts every 8.0
   instruction.

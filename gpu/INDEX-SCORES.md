@@ -46,10 +46,10 @@ virtualenv and toolchain, with no global toolchain changes:
 ```sh
 source ../vx-toolchain/env.sh
 gpu/testing/build_simt.sh
-../glm-vx/.venv/bin/python gpu/toolchain/build_ptx.py \
+gpu/toolchain/build_ptx.sh \
   --source gpu/kernels.vx --output gpu/build/kernels.ptx --keep-ir \
   --ptxas ../glm-vx/gpu/toolchain/cuda-tools/nvidia/cuda_nvcc/bin/ptxas
-../glm-vx/.venv/bin/python gpu/toolchain/build_ptx.py \
+gpu/toolchain/build_ptx.sh \
   --source gpu/kernels.vx --output gpu/build/index-kernels-sm90.ptx --arch sm_90 \
   --ptxas ../glm-vx/gpu/toolchain/cuda-tools/nvidia/cuda_nvcc/bin/ptxas
 ../glm-vx/.venv/bin/python -m pytest gpu/test_index_scores.py \

@@ -255,9 +255,9 @@ nsys stats --report cuda_gpu_kern_sum --format csv --output decode-bs8 decode-bs
 
 ## Our side on sm_90
 
-- **The PTX target stays `sm_80`** in `gpu/build.sh` and `gpu/spawn/build.py`. The driver JITs it
+- **The PTX target stays `sm_80`** in `gpu/build.sh` and `gpu/spawn/build_kernel.sh`. The driver JITs it
   on an H100, and contract #3 asks to record that our sm_80 PTX passes there.
-- **ptxas checks the PTX for the real GPU.** `build_ptx.py` and `spawn/build.py` take
+- **ptxas checks the PTX for the real GPU.** `build_ptx.sh` and `spawn/build_kernel.sh` take
   `--ptxas-arch`, which `PTXAS_ARCH` sets. It must not be older than the PTX target.
   - `pod_setup.sh` and `pod_validate.sh` derive `PTXAS_ARCH` from `nvidia-smi` (`sm_90` on an H100).
   - Both use `/usr/local/cuda/bin/ptxas` when present.

@@ -17,7 +17,7 @@ that leaves:
 
 gpu_sys also launches a PTX file itself (`Gpu::load_kernel`, cuLaunchKernelEx) for two kinds of
 kernel that a direct call cannot launch as built:
-- the `// spawn-maxnreg` kernels: build.py adds their register budget to the PTX after vxc writes
+- the `// spawn-maxnreg` kernels: build_kernel.sh adds their register budget to the PTX after vxc writes
   it, and a direct call launches vxc's image without it (vx-lang/Vx#3463);
 - fp8_gemm's kernels: they are built with `machine-sm90a.vx` (wgmma, TMA), and a program is built
   with one machine file.
@@ -90,7 +90,7 @@ the Python host on the same inputs:
   against gpu/cublaslt.py on the same libcublasLt.
 
 Without a GPU, `--static-only` checks that the manifests say what the checks pass, and that the
-program carries build.py's kernels.
+program carries build_kernel.sh's kernels.
 
 ```sh
 # on the GPU box, from the repo root, with the pod toolchain's env.sh sourced
@@ -101,7 +101,7 @@ python host/check_gpu_sys.py --work /tmp/gpu-sys-check
 ```
 
 `host/build.sh` writes the package glm_kernels from the kernels' sources. It pastes the
-`// spawn-include:` and `// spawn-variant: -` helpers once each, as build.py does for one kernel.
+`// spawn-include:` and `// spawn-variant: -` helpers once each, as build_kernel.sh does for one kernel.
 Vx's `import` does not follow those comments. It links the libcublasLt that gpu/cublaslt.py loads
 (`CUBLASLT_LIB` overrides it). The peer check needs Vx's collectives to find libnccl.so.2
 (`VX_NCCL_LIB`).

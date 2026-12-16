@@ -6,7 +6,7 @@
 # host/build/sample_check, which tests/test_vx_engine.py compares with numpy's sampling.
 #
 # The direct kernels' package (host/build/decode_kernels) comes from host/decode/build.sh, which this
-# script runs with GLM_DECODE_PROGRAM=0. VXC, VX_RUNTIME_DIR, VX_SHIMS_DIR, CUDA_HOME, CC and PYTHON as
+# script runs with GLM_DECODE_PROGRAM=0. VXC, VX_RUNTIME_DIR, VX_SHIMS_DIR, CUDA_HOME, CC and CUBLASLT_LIB as
 # host/build.sh takes them. The program needs no GPU to build, and none with --test-model to run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,20 +17,10 @@ if [[ -n ${VX_DISPATCH_LIB:-} ]]; then : "${VX_SHIMS_DIR:=$(dirname "$VX_DISPATC
 : "${VX_SHIMS_DIR:=$(dirname "$(find "$VX_RUNTIME_DIR/build" -name libvx_cuda_dispatch.so -newer "$VXC" 2>/dev/null | head -1 || true)")}"
 : "${CUDA_HOME:=/usr/local/cuda}"
 : "${CC:=clang}"
-: "${PYTHON:=python3}"
 : "${MACHINE:=../gpu/spawn/machine-sm90.vx}"
-export VXC VX_RUNTIME_DIR VX_SHIMS_DIR CUDA_HOME CC PYTHON MACHINE
+export VXC VX_RUNTIME_DIR VX_SHIMS_DIR CUDA_HOME CC MACHINE
 GLM_DECODE_PROGRAM=0 bash decode/build.sh
-if [[ -z ${CUBLASLT_LIB:-} ]]; then
-  CUBLASLT_LIB=$(cd .. && "$PYTHON" -c 'from gpu import cublaslt as L; print(L.load_library()._name)')
-fi
-if [[ $CUBLASLT_LIB != */* ]]; then
-  for d in "$CUDA_HOME/lib64" $(ldconfig -p 2>/dev/null | sed -n "s|.*$CUBLASLT_LIB .*=> \(.*\)/[^/]*$|\1|p"); do
-    [[ -f $d/$CUBLASLT_LIB ]] && { CUBLASLT_LIB=$d/$CUBLASLT_LIB; break; }
-  done
-fi
-[[ -f $CUBLASLT_LIB ]] || { echo "no libcublasLt found (CUBLASLT_LIB=$CUBLASLT_LIB)" >&2; exit 1; }
-CUBLASLT_DIR=$(dirname "$(realpath "$CUBLASLT_LIB")")
+. ./cublaslt.sh
 VXC_FLAGS=$(cat build/decode_kernels/vxc-flags.txt)
 
 LLVM_LIB=$(llvm-config --libdir)

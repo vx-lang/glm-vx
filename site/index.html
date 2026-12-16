@@ -80,7 +80,7 @@
           <span><a href="https://github.com/vx-lang/glm-vx/releases/tag/v0.6.0" target="_blank" rel="noopener noreferrer">Release 0.6.0</a>, 14 Dec 2026</span>
         </div>
 
-        <h1>GLM-5.3 served in Vx.<br>No CUDA C++. No Python at serve time.</h1>
+        <h1>GLM-5.3 served in Vx.<br>No CUDA C++. No Python to build or serve.</h1>
 
         <p class="hero-lead">
           <strong>glm-vx</strong> serves <code>zai-org/GLM-5.3</code> (block FP8) on 8× NVIDIA H200 GPUs with tensor
@@ -493,7 +493,7 @@
               <code>across blocks</code>, <code>across subgroups</code>, and <code>across lanes</code> loops over
               typed <code>Memory::HBM</code> and <code>Memory::SMEM</code> tensors. <code>vxc</code> outlines the
               region, lowers it through MLIR's GPU and NVVM dialects to PTX, and emits a parameter manifest verified by
-              <code>gpu/spawn/build.py</code>.
+              <code>gpu/spawn/build_kernel.sh</code>.
             </p>
             <p>
               Vx's compile-time race proof refuses any parallel write where two passes of an <code>across</code> loop
@@ -512,7 +512,7 @@
               H200 nodes are rented by the hour, while kernels change daily. Because Vx guarantees an
               <code>across</code> loop has the exact same sequential semantics when race-free, every
               <code>spawn</code> kernel compiles both to PTX and to a host <code>lib&lt;kernel&gt;.so</code> that runs
-              loops sequentially on a CPU—and <code>build.py</code> verifies the CPU library embeds the identical
+              loops sequentially on a CPU—and <code>build_kernel.sh</code> verifies the CPU library embeds the identical
               checked PTX. Earlier hand-style kernels run under a 109-line C++ SIMT emulator (<code>simt.cpp</code>)
               with one OS thread per lane and real <code>std::barrier</code> waits.
             </p>
@@ -1893,8 +1893,8 @@ ISETP.NE.U32.AND  P2, PT, R16, RZ, PT ;
           <h2>Build, serve, and check every number yourself</h2>
           <p class="section-intro">
             Requires Linux, an NVIDIA driver and CUDA's <code>ptxas</code> (tested with driver 580 and CUDA 13.0), LLVM 22 with MLIR, and Vx main (2026-11-24
-            or newer; tested with Vx <code>8b955de6e</code>). Python is used only for build-time manifest verification
-            and test suites—not when <code>glm-vx-serve</code> serves. The latest release is
+            or newer; tested with Vx <code>8b955de6e</code>). The build is bash and awk, with no Python;
+            Python runs only the test suites and the reference engine, never <code>glm-vx-serve</code>. The latest release is
             <a href="https://github.com/vx-lang/glm-vx/releases/tag/v0.6.0" target="_blank" rel="noopener noreferrer">v0.6.0</a>: tag <code>v0.6.0</code>, with its notes in
             <a href="https://github.com/vx-lang/glm-vx/blob/v0.6.0/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>.
           </p>
@@ -1905,8 +1905,7 @@ ISETP.NE.U32.AND  P2, PT, R16, RZ, PT ;
             <span>Build kernels + Vx host + front end, and serve GLM-5.3 on 8×H200</span>
             <button class="btn btn--sm copy-btn" type="button" data-copy-target="cmd-gpu">Copy</button>
           </div>
-          <pre id="cmd-gpu"><code>python3 -m venv .venv &amp;&amp; .venv/bin/pip install -e '.[test]'
-export VXC=/path/to/vxc PTXAS=$(command -v ptxas) PTXAS_ARCH=sm_90
+          <pre id="cmd-gpu"><code>export VXC=/path/to/vxc PTXAS=$(command -v ptxas) PTXAS_ARCH=sm_90
 gpu/build.sh &amp;&amp; gpu/spawn/build.sh &amp;&amp; gpu/spawn/fp8_gemm/build.sh
 
 export VX_DISPATCH_LIB=/path/to/libvx_cuda_dispatch.so
@@ -1938,10 +1937,11 @@ host/build/glm-vx-serve \
             <span>Run CPU kernel emulator &amp; security confinement suites (no GPU required)</span>
             <button class="btn btn--sm copy-btn" type="button" data-copy-target="cmd-cpu">Copy</button>
           </div>
-          <pre id="cmd-cpu"><code>VXC=/path/to/vxc front/build.sh &amp;&amp; VXC=/path/to/vxc reader/build.sh
-VXC=/path/to/vxc python -m pytest tests/test_front_confinement.py tests/test_serving_path.py \
+          <pre id="cmd-cpu"><code>python3 -m venv .venv &amp;&amp; .venv/bin/pip install -e '.[test]'   # the tests are Python
+VXC=/path/to/vxc front/build.sh &amp;&amp; VXC=/path/to/vxc reader/build.sh
+VXC=/path/to/vxc .venv/bin/python -m pytest tests/test_front_confinement.py tests/test_serving_path.py \
   tests/test_front_http.py tests/test_front_fuzz.py tests/test_front_restart.py tests/test_model_reader.py
-pytest gpu   # kernels on the CPU emulator (gpu/testing/build_simt.sh first); *_hardware tests need a GPU</code></pre>
+.venv/bin/python -m pytest gpu   # kernels on the CPU emulator (gpu/testing/build_simt.sh first); *_hardware tests need a GPU</code></pre>
         </div>
 
         <h3 style="margin-top: 32px;">Primary source index on GitHub</h3>

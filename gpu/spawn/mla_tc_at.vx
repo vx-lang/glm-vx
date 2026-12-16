@@ -17,7 +17,7 @@
 // f32 kernels to bf16 rounding, not to f32 rounding. Needs heads % 16 == 0, rank == 512, rope_dim
 // == 64, selection_stride 0 and count <= 32 * splits; otherwise, and for splits past step's, it
 // writes nothing, and blocks past step's splits return at once.
-// spawn-maxnreg: 128 (build.py: two blocks of 256 threads an SM)
+// spawn-maxnreg: 128 (build_kernel.sh: two blocks of 256 threads an SM)
 // spawn-include: device.vx
 
 pub extern fn glm_vx_spawn_mla_tc_at(numerator: &mut Tensor<f32, [?, ?], Memory::HBM>, stats: &mut Tensor<f32, [?, ?], Memory::HBM>,

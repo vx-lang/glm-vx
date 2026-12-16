@@ -1,11 +1,11 @@
 # Kernels through Vx's own GPU path (`spawn on`)
 
 The kernels in `gpu/*.vx` reach the GPU through a hand pipeline: `vxc --emit-llvm`, then
-`gpu/toolchain/build_ptx.py` swaps `vx_gpu_*` externs for NVVM, then `llc`. The kernels here
+`gpu/toolchain/build_ptx.sh` swaps `vx_gpu_*` externs for NVVM, then `llc`. The kernels here
 are the same kernels written as a `spawn on(Topology::Device)` region. vxc itself outlines
 the region, lowers it through the gpu dialect and NVVM, and `vxc --emit-ptx` writes the PTX
-with a manifest of its parameters. `build.py` runs that and checks the manifest against the
-PTX. There is no extern adapter and no `llc` step of ours.
+with a manifest of its parameters. `build_kernel.sh` runs that and checks the manifest against the
+PTX (`spawn.awk`; the build needs bash and a POSIX awk, no Python). There is no extern adapter and no `llc` step of ours.
 
 Each region gets its launch shape from its `across` loops (Vx #252, merged as #2095 to #2097):
 `for blk in 0..(n - 1) / 256 + 1 across blocks { for t in 0..256 across lanes { .. } }` is a grid
@@ -27,7 +27,7 @@ lane 0's bits. 4ecbecb9 (#2375, Vx #2362) loads a `&`
 tensor through the read-only cache (`ld.global.nc`) and, since the machine files give HBM
 `alignment: 16 B`, four words at a 16-byte boundary as one `ld.global.nc.v4`: bf16_matvec4 and
 int4_matvec4 read their weights and x that way. Every `&` tensor must then start on 16 bytes;
-build.py records each parameter's `align` in the manifest and both launchers check it. c1dc2752
+build_kernel.sh records each parameter's `align` in the manifest and both launchers check it. c1dc2752
 (#2363, Vx #2361) lets an `across` loop call `f32::from_bits` many times and in any position,
 which device.vx's bit-cast `bf16_decode!` needs. Everything else they need came by 371c2bae: the `lanes::` reductions
 (#2117, #2124, #2128) and #2134 (several libraries in one process each run their own kernel).
@@ -64,7 +64,7 @@ declared writes (Vx #2076).
 
 Two launches use the same PTX:
 
-- **Vx launches it.** `build.py --library` also builds `lib<kernel>.so` from the same file, and
+- **Vx launches it.** `build_kernel.sh --library` also builds `lib<kernel>.so` from the same file, and
   `vx_launch.py` calls its `pub extern fn`: Vx's CUDA runtime launches the kernel with that shape, on
   the legacy default stream, without waiting for the GPU. The tensors must come from
   `CUDAContext(primary=True)`, the context Vx's runtime uses; they are passed with no copy.
@@ -203,10 +203,10 @@ VX_DISPATCH_LIB=/path/to/libvx_cuda_dispatch.so VXC=... gpu/spawn/build.sh
 A launch size is a number, a parameter, or computed from parameters with `+ - * / %`
 (truncating, in i32), and the manifest records which. `launch.py` evaluates a computed size as
 Vx does. The library's `pub extern fn` takes every parameter of the function, so each must be one the
-kernel uses, and `build.py` refuses a library whose embedded kernel is not the PTX it checked.
+kernel uses, and `build_kernel.sh` refuses a library whose embedded kernel is not the PTX it checked.
 
 Each file holds one `pub extern fn glm_vx_spawn_NAME` with one `spawn on` region (since Vx #3896 only an
-`extern fn` gets the C symbol that `lib<kernel>.so` and the CPU tests call; `build.py --library` refuses a plain
+`extern fn` gets the C symbol that `lib<kernel>.so` and the CPU tests call; `build_kernel.sh --library` refuses a plain
 `pub fn`), and may start with
 `// spawn-include: device.vx` to paste the helpers in front, and `// spawn-vxc: -fFEATURE` for a
 vxc feature flag on that kernel only. topk_radix takes `-fweak-relaxed-atomics`: Vx makes each
@@ -220,7 +220,7 @@ name, and its parameters are the function's parameters, in declared order (Vx
 `docs/lang/abi.md` section 3.5); a rank-1 tensor is five u64 (base, aligned pointer, offset,
 size, stride). `launch.py` takes the arguments by name.
 
-`build.py` does not take vxc's manifest on trust. It refuses one whose scalar widths or
+`build_kernel.sh` does not take vxc's manifest on trust. It refuses one whose scalar widths or
 descriptor layout differ from the PTX, whose mutable tensors are not the ones the kernel
 stores to, or whose element types differ from the width of the loads made through each tensor
 (address arithmetic is traced from the descriptor's pointer).

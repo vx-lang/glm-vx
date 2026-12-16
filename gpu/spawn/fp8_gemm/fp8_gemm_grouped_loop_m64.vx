@@ -20,7 +20,7 @@
 // no k block and store nothing. Each output is seen as [M, g0, n_per, 128], the bytes of [M, N]: the race check
 // of Vx then sees that a CTA's group (the second index of its stores) and its range of rows fix the CTA, and
 // that a lane's row and column in the tile fix the lane.
-// spawn-maxnreg: 200 (build.py: two CTAs of 160 lanes an SM need at most 200; ptxas picks 203 without it)
+// spawn-maxnreg: 200 (build_kernel.sh: two CTAs of 160 lanes an SM need at most 200; ptxas picks 203 without it)
 // spawn-include: ../device.vx
 // spawn-include: sm90.vx
 // spawn-include: wgmma_m64n128k32.vx

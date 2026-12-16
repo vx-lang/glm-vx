@@ -17,7 +17,7 @@
 // q_latent is [queries, heads, rank] (the absorbed queries, W_UK^T q_nope), q is q_rows_prefill's [queries, heads,
 // nope + rope_dim] with the rope query at nope .., out is [queries * 16, rank]. Needs 0 < heads <= 16, rank == 512 and
 // rope_dim == 64; otherwise it writes nothing.
-// spawn-maxnreg: 128 (build.py: two blocks of 256 lanes an SM)
+// spawn-maxnreg: 128 (build_kernel.sh: two blocks of 256 lanes an SM)
 // spawn-include: device.vx
 
 pub extern fn glm_vx_spawn_mla_prefill_sparse_tc(out: &mut Tensor<f32, [?, ?], Memory::HBM>, q_latent: &Tensor<f32, [?, ?, ?], Memory::HBM>,

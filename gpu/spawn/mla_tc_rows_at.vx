@@ -7,7 +7,7 @@
 // all written before it: row r reads only its selection's ids below its own tokens, as mla_tc_at does. Per row,
 // mla_tc_at's bits. Needs heads % 16 == 0, rank == 512, rope_dim == 64, selection_stride 0 and count <= 32 * splits;
 // otherwise, and for splits past the row's, it writes nothing.
-// spawn-maxnreg: 128 (build.py: two blocks of 256 threads an SM)
+// spawn-maxnreg: 128 (build_kernel.sh: two blocks of 256 threads an SM)
 // spawn-include: device.vx
 
 pub extern fn glm_vx_spawn_mla_tc_rows_at(numerator: &mut Tensor<f32, [?, ?], Memory::HBM>, stats: &mut Tensor<f32, [?, ?], Memory::HBM>,

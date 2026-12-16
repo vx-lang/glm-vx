@@ -1,5 +1,5 @@
 """Launch a gpu/spawn kernel through Vx's own runtime: call the kernel's `pub extern fn` in the shared
-library build.py --library made, and Vx's CUDA backend launches it with the shape that the
+library build_kernel.sh --library made, and Vx's CUDA backend launches it with the shape that the
 region's `across` loops give (Vx #252).
 
 The tensors must live in the device's primary context (CUDAContext(primary=True)), the one

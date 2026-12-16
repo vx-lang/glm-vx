@@ -11,7 +11,7 @@ host/decode/record_launches.py's trace of ResidentGLM on the same checkpoint:
   Python's upload at that offset;
 - decode_inputs' table (cos, sin and the step buffer of each position) against Python's, element by element;
 - the kernels the engine calls directly (host/build/decode_kernels/direct.txt): each one's code in the program
-  (--binary) does gpu/spawn/build.py's floating-point arithmetic, in order, and has no `.maxnreg` (a direct call
+  (--binary) does gpu/spawn/build_kernel.sh's floating-point arithmetic, in order, and has no `.maxnreg` (a direct call
   cannot carry a register budget); see direct_checks for why not the same PTX. And in each of their launches no
   tensor the kernel writes overlaps another of its tensors, as gpu_sys's Views refuses on the GPU.
 
@@ -172,7 +172,7 @@ def entries(ptx):
 
 
 def normalized(body, name):
-    """An entry without its name, label numbers and `.maxnreg` line (build.py's same_kernel, per entry)."""
+    """An entry without its name, label numbers and `.maxnreg` line (spawn.awk's same_kernel, per entry)."""
     body = re.sub(rf'\b{name}(?=\b|_param)', 'K', body)
     body = re.sub(r'\$L__BB\d+_', '$L__BB_', body)
     return re.sub(r'^\.maxnreg \d+\n', '', body, flags=re.M)
@@ -219,10 +219,10 @@ def direct_checks(args, launch_lines, failures):
     """The direct kernels' code in the program, and their launches' written ranges.
 
     A program's kernel images come from vxc compiling the whole program, and glm_decode is compiled on vxc's AST path,
-    not the flat one build.py's --emit-ptx and host/build.sh's check program take: its kernels' pointers are `.global`
+    not the flat one build_kernel.sh's --emit-ptx and host/build.sh's check program take: its kernels' pointers are `.global`
     with no cvta, and some predicates and branches are written the other way. So each direct kernel is found by its
-    parameters, and must have build.py's floating-point arithmetic and conversions, in the same order, and no
-    .maxnreg. With ptxas (PTXAS, or CUDA's), the report says which also give build.py's sm_90 machine code. The GPU
+    parameters, and must have build_kernel.sh's floating-point arithmetic and conversions, in the same order, and no
+    .maxnreg. With ptxas (PTXAS, or CUDA's), the report says which also give build_kernel.sh's sm_90 machine code. The GPU
     check (--gpu) is the comparison of the bits."""
     names = [l for l in Path(args.direct).read_text().split() if l]
     spawn = Path(args.spawn)
@@ -249,7 +249,7 @@ def direct_checks(args, launch_lines, failures):
             continue
         k = mine[0]
         if fp_arith(carried[k]) != fp_arith(want):
-            failures.append(f'{name}: the program\'s kernel ({k}) does other floating-point arithmetic than build.py\'s')
+            failures.append(f'{name}: the program\'s kernel ({k}) does other floating-point arithmetic than build_kernel.sh\'s')
         if '.maxnreg' in carried[k]:
             failures.append(f'{name}: the direct call\'s kernel has a .maxnreg')
         if normalized(carried[k], k) == normalized(want, m['entry']):
@@ -257,7 +257,7 @@ def direct_checks(args, launch_lines, failures):
         if ptxas and sm90_text(whole[k], k, ptxas) == sm90_text(ptx, m['entry'], ptxas):
             same_code += 1
     if len(failures) == before:
-        print(f'direct calls: {len(names)} kernels, each with build.py\'s floating-point arithmetic in order and no '
+        print(f'direct calls: {len(names)} kernels, each with build_kernel.sh\'s floating-point arithmetic in order and no '
               f'.maxnreg; {exact} the same PTX'
               + (f', {same_code} the same sm_90 machine code ({Path(ptxas).name})' if ptxas else ''))
     # In each launch of a direct kernel, no written tensor overlaps another tensor of the launch.

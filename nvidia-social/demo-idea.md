@@ -39,7 +39,7 @@ If time is short, cut step 3, not step 4.
   the folder over:
   ```bash
   PTXAS=/usr/local/cuda-13.1/bin/ptxas gpu/spawn/moe_mma/build.sh
-  python3 gpu/spawn/build.py --source gpu/spawn/copy.vx --output gpu/build/spawn/copy.ptx
+  gpu/spawn/build_kernel.sh --source gpu/spawn/copy.vx --output gpu/build/spawn/copy.ptx
   ```
   The plain-Vx kernel's PTX that this builds is byte for byte `kernels/moe-down/vx-matmul.compiler.ptx`, the file
   step 2 shows, so step 4 times the code on screen.
