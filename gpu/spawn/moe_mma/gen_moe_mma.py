@@ -29,7 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROWS_PER_BLOCK, WARPS = 16, 9
 SEGMENT = 256  # columns a call of the warp's PTX takes: two 128-column scale groups
-# ptxas's budget (build.py: .maxnreg). Unbudgeted it takes 127 registers, one block of 9 warps an SM; at 72 (172 bytes
+# ptxas's budget (build_kernel.sh: .maxnreg). Unbudgeted it takes 127 registers, one block of 9 warps an SM; at 72 (172 bytes
 # spilled) three fit: 12.7 against 14.0 us at TP8's shapes on the H200 (ncu, evidence/h200-20261118-z18).
 MAXNREG = 72
 
