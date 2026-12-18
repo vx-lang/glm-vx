@@ -31,22 +31,22 @@ extern "C" {
 /// cublasLtMatmulHeuristicResult_t: the algorithm (cublasLtMatmulAlgo_t, 8 u64s), its workspace
 /// size, its status, its waves count and 4 reserved ints. 96 bytes in C, which this field order
 /// and alignment give too. Passed by pointer.
-struct LtHeuristic {
-  algo0 : u64,
-  algo1 : u64,
-  algo2 : u64,
-  algo3 : u64,
-  algo4 : u64,
-  algo5 : u64,
-  algo6 : u64,
-  algo7 : u64,
-  workspace_size : u64,
-  state : i32,
-  waves : f32,
-  reserved0 : i32,
-  reserved1 : i32,
-  reserved2 : i32,
-  reserved3 : i32,
+pub struct LtHeuristic {
+  pub algo0 : u64,
+  pub algo1 : u64,
+  pub algo2 : u64,
+  pub algo3 : u64,
+  pub algo4 : u64,
+  pub algo5 : u64,
+  pub algo6 : u64,
+  pub algo7 : u64,
+  pub workspace_size : u64,
+  pub state : i32,
+  pub waves : f32,
+  pub reserved0 : i32,
+  pub reserved1 : i32,
+  pub reserved2 : i32,
+  pub reserved3 : i32,
 }
 
 impl Copy for LtHeuristic {}

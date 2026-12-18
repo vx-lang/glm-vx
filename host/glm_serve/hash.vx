@@ -27,7 +27,7 @@ pub fn mix64(x : u64) -> u64 {
   return z ^ (z >> 31);
 }
 
-struct HashModel {
+pub struct HashModel {
   vocab : i64,
   cap : i64,
   // h[p]: the state after the tokens before position p.
@@ -222,7 +222,7 @@ impl HashModel {
 /// The test model's sequences (#82): one HashModel a slot of the caches (glm-vx-serve --batch N: N slots; else one)
 /// and the slot that the one-sequence calls (prefill, step, rewind, ...) take, the one `seek` chose last (0 at first).
 /// A batched step feeds each row's token to its own slot's model, so a sequence's tokens are the ones it gets alone.
-struct HashSlots {
+pub struct HashSlots {
   models : Vec<HashModel>,
   slot : i64,
 }

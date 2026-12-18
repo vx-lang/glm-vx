@@ -220,7 +220,10 @@ macro_rules! place {
 }
 
 pub fn glm_vx_spawn_topk_select_ilp_at(out_ids: &Tensor<i32, [?], Memory::HBM>, scores: &Tensor<i32, [?], Memory::HBM>,
-                                       step: &Tensor<i32, [?], Memory::HBM>, k: i32) -> void {
+                                       step: &Tensor<i32, [?], Memory::HBM>, k: i32) -> void
+  // out_ids is a `&` tensor that only place!'s atomic stores write (Vx b15f49d83, #5272).
+  ensures atomic(out_ids)
+{
   spawn on(Topology::Device) {
     for blk in 0..1 across blocks {
       let tokens: i32 = step[1];

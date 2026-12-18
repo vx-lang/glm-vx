@@ -30,24 +30,24 @@ import std::time;
 import std::vec;
 
 /// server.py's limits for the resident backend.
-struct Limits {
+pub struct Limits {
   // Unread frames a request may have before it ends with `backpressure` (link.py's 1024 queued
   // frames plus scheduler.py's event queue, at most max_pending_events).
-  max_pending_events : i64,
-  max_waiting : i64,
-  token_budget : i64,
+  pub max_pending_events : i64,
+  pub max_waiting : i64,
+  pub token_budget : i64,
   // config max_position_embeddings, clamped to max_context (ResidentSequenceModel).
-  context : i64,
-  prefill_chunk : i64,
+  pub context : i64,
+  pub prefill_chunk : i64,
   // ResidentGLM's prefill_rows: a prefill_chunk call takes at most this many tokens.
-  prefill_rows : i64,
-  vocab : i64,
-  eos : Vec<i64>,
+  pub prefill_rows : i64,
+  pub vocab : i64,
+  pub eos : Vec<i64>,
   // ResidentGLM's mtp_drafts (--mtp K): greedy requests by MTP speculative decoding, each step up to
   // this many drafts and several tokens; no step launched ahead (0: off).
-  mtp_drafts : i64,
+  pub mtp_drafts : i64,
   // --batch N: up to N requests at once, each in a slot of the caches, decoded together (0: one at a time).
-  slots : i64,
+  pub slots : i64,
 }
 
 struct Request {
@@ -82,10 +82,10 @@ struct Request {
 }
 
 /// The current front end's writer: frames go out in order, and `written` counts those written.
-struct Out {
+pub struct Out {
   tx : Sender<Vec<u8>>,
-  gen : i64,
-  sent : i64,
+  pub gen : i64,
+  pub get sent : i64,
   written : Arc<AtomicI64>,
 }
 
@@ -111,7 +111,7 @@ impl Out {
   }
 }
 
-struct Scheduler {
+pub struct Scheduler {
   lim : Limits,
   // The admitted request (max_sequences is 1), then the ones waiting for it, in order.
   active : Vec<Request>,

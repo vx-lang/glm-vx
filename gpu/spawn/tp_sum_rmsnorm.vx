@@ -47,7 +47,10 @@ pub extern fn glm_vx_spawn_tp_sum_rmsnorm(out: &mut Tensor<f32, [?], Memory::HBM
                                           p2: &mut Tensor<u64, [?], Memory::HBM>, p3: &mut Tensor<u64, [?], Memory::HBM>,
                                           p4: &mut Tensor<u64, [?], Memory::HBM>, p5: &mut Tensor<u64, [?], Memory::HBM>,
                                           p6: &mut Tensor<u64, [?], Memory::HBM>, p7: &mut Tensor<u64, [?], Memory::HBM>,
-                                          rank: i32, ranks: i32, n: i32, eps: f32, blocks: i32) -> void {
+                                          rank: i32, ranks: i32, n: i32, eps: f32, blocks: i32) -> void
+  // The ranks' slots, read only with atomic loads (Vx b15f49d83, #5272).
+  ensures atomic(inbox)
+{
   spawn on(Topology::Device) {
     for b in 0..blocks across blocks {
       let mut sv = unsafe { Tensor<f32, [1024], Memory::SMEM>::uninit() };

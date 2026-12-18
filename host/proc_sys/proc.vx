@@ -57,7 +57,7 @@ fn interrupted() -> i32 {
 }
 
 /// One end of a pipe, closed when the value drops. `fd` -1: no pipe.
-struct Pipe {
+pub struct Pipe {
   fd : i32,
 }
 
@@ -129,7 +129,7 @@ impl Drop for Pipe {
 }
 
 /// A program this program started. Dropping it does not stop the program: `kill` and `wait` do.
-struct Child {
+pub struct Child {
   pid : i32,
   // The exit status, once `poll` or `wait` collected it.
   done : bool,
@@ -192,7 +192,7 @@ fn decode_status(status : i32) -> i32 {
 
 /// A started program and its pipes: `input` writes to its standard input, `output` reads its
 /// standard output. A pipe not asked for is `Pipe::none()`, and the program shares this program's.
-struct Started {
+pub struct Started {
   child : Child,
   input : Pipe,
   output : Pipe,

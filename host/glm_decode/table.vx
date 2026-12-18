@@ -20,26 +20,26 @@ struct Entry {
   value : Tree,
 }
 
-struct ShardInfo {
-  name : Vec<u8>,
-  size : i64,
-  data_start : i64,
+pub struct ShardInfo {
+  pub get name : Vec<u8>,
+  pub get size : i64,
+  pub get data_start : i64,
 }
 
 // dtype: 0 F32, 1 F16, 2 BF16, 3 F8_E4M3, 4 F8_E4M3FN, 5 I32, 6 I64.
-struct TensorInfo {
+pub struct TensorInfo {
   name : Vec<u8>,
-  shard : i32,
-  dtype : i32,
-  dims : Vec<i64>,
-  start : i64,
-  end : i64,
+  pub get shard : i32,
+  pub get dtype : i32,
+  pub get dims : Vec<i64>,
+  pub get start : i64,
+  pub get end : i64,
 }
 
-struct Table {
+pub struct Table {
   config : Tree,
-  shards : Vec<ShardInfo>,
-  tensors : Vec<TensorInfo>,
+  pub get shards : Vec<ShardInfo>,
+  pub get tensors : Vec<TensorInfo>,
 }
 
 struct Cursor {

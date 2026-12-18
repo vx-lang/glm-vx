@@ -38,8 +38,16 @@
   glm_decode wrote the same tokens and logits with both compilers in the 12-layer proxy of one rank, and glm-vx-serve
   gave the same replies. Three kernels were 2% to 5% slower with it; they give 8b955de6e's SASS again, and its times:
   `fp8_quant_rows` and `fp8_quant_groups` convert a whole number with `llvm.fptosi`, as a float's `as` now saturates,
-  and `rmsnorm_pair` calls its row once. Vx v0.0.7 never finishes compiling `gpu/matvec_rows.vx`, and later main needs
-  `pub` levels that glm-vx does not have yet.
+  and `rmsnorm_pair` calls its row once. Vx v0.0.7 never finishes compiling `gpu/matvec_rows.vx`, and later main needed
+  `pub` levels (below).
+- **Then with Vx main baf1aa9ec** (18 Dec). In it, a struct, an enum, a trait or a constant is private to its file
+  unless it has a level, and a field has a level to read it and one to change it (vx-lang/Vx#5349, #5388). glm-vx's
+  files now give a `pub` level to what other files use: 69 structs, 7 enums and 374 fields, 184 of them `pub get`,
+  which other files can read but not change. Six kernels that use a `&` tensor through atomics say so with
+  `ensures atomic(t)` (vx-lang/Vx#5272): `tp_all_reduce`, `tp_sum_rmsnorm` and four of the indexer's top-k. Three
+  methods of `gpu_sys` copy their state pointer before they borrow it `&mut`, which Vx now refuses through `&self`
+  (E4006). The kernels are a450a22f9's: 163 of the 183 PTX files are the same bytes, and the other 20 differ only in a
+  path inside an assert's message and assemble to the same SASS (ptxas 13.1, sm_90).
 
 ## 0.6.0 (2026-12-14)
 

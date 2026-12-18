@@ -7,19 +7,19 @@ import front::bytes;
 import std::string;
 import std::vec;
 
-struct Submission {
+pub struct Submission {
   // Token ids, or the UTF-8 text of a string prompt when `is_text`.
-  ids : Vec<u32>,
-  text : Vec<u8>,
-  is_text : bool,
-  max_tokens : u32,
-  temperature : f64,
-  seed : u64,
-  ignore_eos : bool,
-  stream : bool,
+  pub ids : Vec<u32>,
+  pub text : Vec<u8>,
+  pub is_text : bool,
+  pub get max_tokens : u32,
+  pub get temperature : f64,
+  pub get seed : u64,
+  pub get ignore_eos : bool,
+  pub get stream : bool,
   // An OpenAI client: the body has `model`. It gets OpenAI's stream framing.
-  openai : bool,
-  include_usage : bool,
+  pub get openai : bool,
+  pub get include_usage : bool,
 }
 
 fn same(a : &Vec<u8>, b : &Vec<u8>) -> bool {

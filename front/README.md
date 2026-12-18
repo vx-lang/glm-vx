@@ -101,9 +101,9 @@ front/fuzz/build.sh      # vxc, mlir-translate and clang with libFuzzer
 front/fuzz/run.sh 120    # each target for 2 minutes, from front/fuzz/corpus
 ```
 
-With Vx a450a22f9, 2 minutes of each target ran 88.6 million inputs with no crash, panic or leak (2026-12-18; 82.6
-million with 8b955de6e): from 67 million frames of `link` to 30,000 id lists of `detok`, which loads the small
-tokenizer for each input.
+With Vx baf1aa9ec, 2 minutes of each target ran 83.4 million inputs with no crash, panic or leak (2026-12-18; 88.6
+million with a450a22f9, 82.6 million with 8b955de6e): from 56 million frames of `link` to 31,000 id lists of `detok`,
+which loads the small tokenizer for each input.
 
 `tests/test_front_libfuzzer.py` runs each target's corpus once. The corpus keeps the inputs that found bugs:
 - `http/lf-and-nul-in-path`: a head with a bare LF and NULs was taken; a control byte is now a 400 (the table above);

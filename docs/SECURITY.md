@@ -72,8 +72,8 @@ Each link goes to the GHSA advisory; the number is its CVSS 3.1 score.
     around it, such as `&lit("text" as *const u8, 4)` (fixed in Vx by vx-lang/Vx#4591), and one lent after an argument
     that borrows through an index, `same(&a[i].key, &lit(...))` (fixed by vx-lang/Vx#5019, which also fixed
     vx-lang/Vx#4814's `&f()?` in an `if`). The front end leaked 784 bytes a request; it leaks none now, with either Vx.
-    glm-vx builds with Vx a450a22f9, which has both fixes, and `tests/test_vx_leaks.py` still refuses the three forms in
-    all of glm-vx's Vx, as securl does, so a build by 8b955de6e does not leak either.
+    glm-vx builds with Vx baf1aa9ec, which has both fixes, and `tests/test_vx_leaks.py` still refuses the three forms in
+    all of glm-vx's Vx, as securl does.
 - **Denial of service.**
   - A panic, such as an index out of range, ends the front end. The engine cancels its requests and starts a new one (`tests/test_front_restart.py`).
   - The front end's limits:

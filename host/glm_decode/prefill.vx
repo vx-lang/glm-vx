@@ -2191,15 +2191,15 @@ fn gather_rows(e : &mut Engine, out : i32, src : i32, picks : &Vec<i64>) -> Resu
 
 /// glm_decode --batch's run: its tokens (`step slot position input chosen` a line), each step's time in ms a
 /// line (live), and the median step past the first two.
-struct BatchRun {
-  tokens : Vec<u8>,
-  timing : Vec<u8>,
-  median_ms : f32,
+pub struct BatchRun {
+  pub get tokens : Vec<u8>,
+  pub get timing : Vec<u8>,
+  pub get median_ms : f32,
   // With `logits` (glm_decode --batch-logits): the first step's lm_head rows, float32 [S, the rank's vocabulary], and
   // the same position's row by prefill (slot 0's whole prompt prefilled again after the steps; the last row's final
   // norm and lm_head): the batched step's numerics, prefill's kernels.
-  logits : Vec<u8>,
-  prefill_logits : Vec<u8>,
+  pub get logits : Vec<u8>,
+  pub get prefill_logits : Vec<u8>,
 }
 
 // The median of times[skip ..].
@@ -2353,15 +2353,15 @@ pub fn batch_decode(e : &mut Engine, model : &Folder, slots : i64, prompts : &Ve
 /// glm_decode --batch S --mtp K's run: the tokens (`round slot position input accepted tokens..` a line), each
 /// round's ms (live: `drafts verify extend total` a line), the medians past the first two rounds and the tokens a
 /// round.
-struct MtpBatchRun {
-  tokens : Vec<u8>,
-  timing : Vec<u8>,
-  median_ms : f32,
-  drafts_ms : f32,
-  verify_ms : f32,
-  extend_ms : f32,
-  emitted : i64,
-  rounds : i64,
+pub struct MtpBatchRun {
+  pub get tokens : Vec<u8>,
+  pub get timing : Vec<u8>,
+  pub get median_ms : f32,
+  pub get drafts_ms : f32,
+  pub get verify_ms : f32,
+  pub get extend_ms : f32,
+  pub get emitted : i64,
+  pub get rounds : i64,
 }
 
 fn elapsed(a : &Event, b : &Event) -> Result<f32, Vec<u8>> {

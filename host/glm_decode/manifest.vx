@@ -9,29 +9,29 @@ import std::vec;
 
 // kind: 0 a scalar, 1 a memref, 2 arrivals (a memref of counts, zero before the first launch).
 // scalar: 0 i32, 1 f32, 2 i64.
-struct Param {
-  name : Vec<u8>,
-  kind : i32,
-  element_bytes : i64,
-  rank : i32,
-  align : i64,
-  scalar : i32,
+pub struct Param {
+  pub get name : Vec<u8>,
+  pub get kind : i32,
+  pub get element_bytes : i64,
+  pub get rank : i32,
+  pub get align : i64,
+  pub get scalar : i32,
 }
 
 // A launch size: a number, a scalar parameter's value, or an expression over the scalars.
-enum Size {
+pub enum Size {
   Fixed(i64),
   Named(Vec<u8>),
   Computed(Vec<u8>),
 }
 
-struct Manifest {
-  entry : Vec<u8>,
-  params : Vec<Param>,
-  grid : Vec<Size>,
-  block : Size,
-  shared_bytes : i64,
-  maxnreg : i64,
+pub struct Manifest {
+  pub get entry : Vec<u8>,
+  pub get params : Vec<Param>,
+  pub get grid : Vec<Size>,
+  pub get block : Size,
+  pub get shared_bytes : i64,
+  pub get maxnreg : i64,
 }
 
 fn no<T>(what : Vec<u8>) -> Result<T, Vec<u8>> {

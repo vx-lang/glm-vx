@@ -7,12 +7,12 @@ import std::string;
 import std::unicode;
 import std::vec;
 
-struct Member {
-  key : Vec<u8>,
-  value : Value,
+pub struct Member {
+  pub get key : Vec<u8>,
+  pub get value : Value,
 }
 
-enum Value {
+pub enum Value {
   Null,
   Bool(bool),
   // Bytes `from..to` of the input, which match JSON's number grammar.
@@ -28,9 +28,9 @@ struct Parsed {
   end : i32,
 }
 
-struct JsonError {
+pub struct JsonError {
   // The byte offset where the input stopped being JSON.
-  at : i32,
+  pub get at : i32,
 }
 
 pub fn max_depth() -> i32 {

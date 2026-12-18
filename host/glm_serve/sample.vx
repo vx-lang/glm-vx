@@ -15,7 +15,7 @@ import front::bytes;
 import std::vec;
 
 /// numpy's PCG64 bit generator: a 128-bit LCG with the XSL-RR output, as two 64-bit halves.
-struct Pcg64 {
+pub struct Pcg64 {
   hi : u64,
   lo : u64,
   inc_hi : u64,

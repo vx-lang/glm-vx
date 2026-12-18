@@ -25,15 +25,15 @@ pub fn max_body() -> i32 {
   return 1048576;
 }
 
-struct HttpRequest {
-  method : Vec<u8>,
-  path : Vec<u8>,
-  body : Vec<u8>,
+pub struct HttpRequest {
+  pub get method : Vec<u8>,
+  pub get path : Vec<u8>,
+  pub get body : Vec<u8>,
   // HTTP/1.0 without keep-alive, or `Connection: close`.
-  close : bool,
+  pub get close : bool,
 }
 
-enum HttpError {
+pub enum HttpError {
   // The client closed the connection before a request began.
   Closed,
   // A read waited 30 seconds, or the connection broke.

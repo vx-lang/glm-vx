@@ -29,13 +29,13 @@ import std::vec;
 
 /// This rank's slice of the model on its GPU, the model folder its weights and prefill embeddings
 /// come from, and with --mtp the sequence's MTP state (one, or none).
-struct GpuDevice {
+pub struct GpuDevice {
   e : Engine,
   model : Folder,
   spec : Vec<Speculation>,
 }
 
-enum Device {
+pub enum Device {
   Gpu(GpuDevice),
   Hash(HashSlots),
 }
@@ -251,11 +251,11 @@ fn take_spec(v : &mut Vec<Speculation>) -> Speculation {
 }
 
 /// Rank 0's model: its device, and the followers' standard inputs, which get each call first.
-struct Resident {
+pub struct Resident {
   dev : Device,
   followers : Vec<Pipe>,
   // The device's position, as ResidentGLM.position.
-  position : i64,
+  pub get position : i64,
   // max_tokens: the device caches' length.
   cap : i64,
 }

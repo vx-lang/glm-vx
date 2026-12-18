@@ -16,7 +16,7 @@ import std::sync::select;
 import std::time;
 import std::vec;
 
-enum Ask {
+pub enum Ask {
   // A request and the channel for its replies.
   Submit(Submission, Sender<Incoming>),
   Cancel(u64),

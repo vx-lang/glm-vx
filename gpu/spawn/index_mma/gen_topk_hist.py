@@ -30,8 +30,8 @@ def source():
                         'pub fn glm_vx_spawn_topk_select_ilp_hist_at(out_ids: &Tensor<i32, [?], Memory::HBM>, '
                         'scores: &Tensor<i32, [?], Memory::HBM>,\n'
                         '                                            hist: &mut Tensor<u32, [?], Memory::HBM>,\n')
-    body = replace_once(body, '                                       step: &Tensor<i32, [?], Memory::HBM>, k: i32) -> void {\n',
-                        '                                            step: &Tensor<i32, [?], Memory::HBM>, k: i32) -> void {\n')
+    body = replace_once(body, '                                       step: &Tensor<i32, [?], Memory::HBM>, k: i32) -> void\n',
+                        '                                            step: &Tensor<i32, [?], Memory::HBM>, k: i32) -> void\n')
     body = replace_once(body, '        let hist = Tensor<u32, [4096], Memory::SMEM>::fill(0u32);\n', '')
     start = body.index("        // A: the top 12 bits' histogram.\n")
     end = body.index('        // B = the largest bin d with above[d] >= need')

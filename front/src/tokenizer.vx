@@ -23,11 +23,11 @@ import std::string;
 import std::unicode;
 import std::vec;
 
-struct Tokenizer {
+pub struct Tokenizer {
   // False for the empty tokenizer: text prompts then go to the engine as text.
   loaded : bool,
   // The bytes of each token, by id.
-  tokens : Vec<Vec<u8>>,
+  pub get tokens : Vec<Vec<u8>>,
   // Open addressing: the ids by the hash of their bytes, -1 for an empty slot.
   slots : Vec<i32>,
   // The id of each byte.
@@ -37,9 +37,9 @@ struct Tokenizer {
   merge_ranks : Vec<i32>,
   merge_ids : Vec<i32>,
   // The added tokens' UTF-8, ids and `special`, in tokenizer.json's order.
-  added : Vec<Vec<u8>>,
+  pub get added : Vec<Vec<u8>>,
   added_ids : Vec<i32>,
-  added_special : Vec<bool>,
+  pub get added_special : Vec<bool>,
 }
 
 pub fn empty() -> Tokenizer {
@@ -1004,7 +1004,7 @@ pub fn decode_ids(t : &Tokenizer, ids : &Vec<u32>) -> Vec<u8> {
 // once the decoded window is stable: it grew, it still starts with what was decoded before, and it
 // does not end in U+FFFD (a character cut short). `prefix` starts the window, and the tokens
 // before `read` have had their text sent.
-struct Detok {
+pub struct Detok {
   ids : Vec<u32>,
   prefix : i32,
   read : i32,

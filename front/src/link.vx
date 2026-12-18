@@ -75,19 +75,19 @@ pub fn id_frame(kind : u8, id : u64) -> Vec<u8> {
   return out;
 }
 
-struct Finish {
+pub struct Finish {
   // 1 length, 2 stop, 3 cancelled.
-  reason : u8,
-  prompt_tokens : u32,
-  completion_tokens : u32,
-  cached_prompt_tokens : u32,
+  pub get reason : u8,
+  pub get prompt_tokens : u32,
+  pub get completion_tokens : u32,
+  pub get cached_prompt_tokens : u32,
   // prefill, decode, prefix and queued seconds.
-  timings : Vec<f64>,
-  tail : Vec<u8>,
-  text : Vec<u8>,
+  pub get timings : Vec<f64>,
+  pub get tail : Vec<u8>,
+  pub get text : Vec<u8>,
 }
 
-enum Reply {
+pub enum Reply {
   // created (Unix seconds) and the request's name.
   Accepted(u64, Vec<u8>),
   // The token id and its new text.
@@ -103,9 +103,9 @@ enum Reply {
   Assigned(u64),
 }
 
-struct Incoming {
-  id : u64,
-  reply : Reply,
+pub struct Incoming {
+  pub id : u64,
+  pub reply : Reply,
 }
 
 fn bytes_at(bytes : &Vec<u8>, from : i32, n : i32) -> Vec<u8> {

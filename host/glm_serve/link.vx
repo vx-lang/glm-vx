@@ -9,18 +9,18 @@ pub fn max_payload() -> i64 {
 }
 
 /// A SUBMIT or SUBMIT_TEXT's fields.
-struct Submission {
-  text : bool,
-  rid : u64,
-  max_tokens : i64,
-  temperature : f64,
-  seed : u64,
-  ignore_eos : bool,
+pub struct Submission {
+  pub get text : bool,
+  pub get rid : u64,
+  pub get max_tokens : i64,
+  pub get temperature : f64,
+  pub get seed : u64,
+  pub get ignore_eos : bool,
   // SUBMIT's token ids; SUBMIT_TEXT's prompt is not kept (the engine has no tokenizer).
-  tokens : Vec<i64>,
+  pub get tokens : Vec<i64>,
 }
 
-enum FromFront {
+pub enum FromFront {
   Submit(Submission),
   Cancel(u64),
   Status(u64),

@@ -96,17 +96,17 @@ extern "C" {
 /// CUlaunchConfig: 7 u32s, then the stream, the attributes and their count. Its C layout is 56
 /// bytes (the stream at 32, the attributes at 40, the count at 48), which Vx's field order and
 /// alignment give too. Passed by pointer.
-struct LaunchConfig {
-  grid_x : u32,
-  grid_y : u32,
-  grid_z : u32,
-  block_x : u32,
-  block_y : u32,
-  block_z : u32,
-  shared_bytes : u32,
-  stream : *mut i8,
-  attributes : *mut i8,
-  attribute_count : u32,
+pub struct LaunchConfig {
+  pub grid_x : u32,
+  pub grid_y : u32,
+  pub grid_z : u32,
+  pub block_x : u32,
+  pub block_y : u32,
+  pub block_z : u32,
+  pub shared_bytes : u32,
+  pub stream : *mut i8,
+  pub attributes : *mut i8,
+  pub attribute_count : u32,
 }
 
 impl Copy for LaunchConfig {}
@@ -116,21 +116,21 @@ impl Copy for LaunchConfig {}
 /// Each field is 8 bytes in C: the CUmemorytype enums (1 host, 2 device) are 4, padded to 8 before
 /// the pointer after them, and a u64 holding 1 or 2 gives the same bytes. 128 bytes, passed by
 /// pointer.
-struct Memcpy2D {
-  src_x_bytes : u64,
-  src_y : u64,
-  src_type : u64,
-  src_host : *const i8,
-  src_device : u64,
-  src_array : *mut i8,
-  src_pitch : u64,
-  dst_x_bytes : u64,
-  dst_y : u64,
-  dst_type : u64,
-  dst_host : *mut i8,
-  dst_device : u64,
-  dst_array : *mut i8,
-  dst_pitch : u64,
-  width_bytes : u64,
-  height : u64,
+pub struct Memcpy2D {
+  pub src_x_bytes : u64,
+  pub src_y : u64,
+  pub src_type : u64,
+  pub src_host : *const i8,
+  pub src_device : u64,
+  pub src_array : *mut i8,
+  pub src_pitch : u64,
+  pub dst_x_bytes : u64,
+  pub dst_y : u64,
+  pub dst_type : u64,
+  pub dst_host : *mut i8,
+  pub dst_device : u64,
+  pub dst_array : *mut i8,
+  pub dst_pitch : u64,
+  pub width_bytes : u64,
+  pub height : u64,
 }

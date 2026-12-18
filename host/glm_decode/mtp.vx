@@ -941,7 +941,7 @@ fn layers_many(e : &mut Engine, start : i64, count : i64) -> Result<i32, Vec<u8>
 }
 
 /// A verify step's results: each row's greedy token, and the round's drafts as the device holds them.
-struct Verify {
+pub struct Verify {
   tokens : Vec<i64>,
   drafts : Vec<i64>,
 }
@@ -1117,7 +1117,7 @@ fn verify_one_rank(e : &mut Engine, head : Bf16, norm : i32, count : i64, drafts
 /// - once started, the hidden state at `position`: row `row` of _many_buffers[norm] (the verify step's), or
 ///   with `host` not empty those bytes (the prompt's last token's, downloaded);
 /// - the counts of the steps that drafted.
-struct Speculation {
+pub struct Speculation {
   drafts : i64,
   share : bool,
   tokens : Vec<i64>,
@@ -1127,9 +1127,9 @@ struct Speculation {
   position : i64,
   row : i64,
   host : Vec<u8>,
-  rounds : i64,
-  drafted : i64,
-  accepted : i64,
+  pub get rounds : i64,
+  pub get drafted : i64,
+  pub get accepted : i64,
 }
 
 /// A sequence's state for `drafts` drafts a step, before its prompt.

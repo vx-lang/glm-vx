@@ -119,7 +119,7 @@ flowchart TB
 
 ## Run
 
-**Prerequisites (8x H200):** Linux, an NVIDIA driver and CUDA `ptxas` (tested with CUDA 13.0, driver 580), LLVM 22 with MLIR and clang, and Vx `a450a22f9` (Vx main of 15 Dec), built with `cargo build --release` and then `scripts/build_solver_library.sh target/release/vxc`: `vxc` proves with that library. Later Vx needs `pub` on what glm-vx's files share, which glm-vx does not have yet, and Vx v0.0.7 never finishes compiling `gpu/matvec_rows.vx`. The 2 and 10 Dec numbers, and `v0.6.0`, were built with Vx `8b955de6e`. The build is bash and awk: no Python. Python 3.10+ runs the tests and the reference engine.
+**Prerequisites (8x H200):** Linux, an NVIDIA driver and CUDA `ptxas` (tested with CUDA 13.0, driver 580), LLVM 22 with MLIR and clang, and Vx `baf1aa9ec` (Vx main of 18 Dec), built with `cargo build --release` and then `scripts/build_solver_library.sh target/release/vxc`: `vxc` proves with that library. glm-vx's files give the types and fields they share a `pub` level, which Vx before 16 Dec cannot read; that includes the release v0.0.7. The 2 and 10 Dec numbers, and `v0.6.0`, were built with Vx `8b955de6e`. The build is bash and awk: no Python. Python 3.10+ runs the tests and the reference engine.
 
 ### 8x H200 (`glm-vx-serve`)
 

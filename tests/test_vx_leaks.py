@@ -1,5 +1,5 @@
-"""No Vx source has a temporary that Vx before a450a22f9 never frees. glm-vx builds with a450a22f9, which frees all
-three forms below; the check stays so that glm-vx built by v0.6.0's Vx (8b955de6e) does not leak either.
+"""No Vx source has a temporary that Vx before 0f2d71c31 never frees. glm-vx builds with baf1aa9ec, which frees all
+three forms below; the check stays, as securl's does, because every Vx release up to v0.0.7 leaks forms 1 and 3.
 
 1. An argument `&f(...)?`, which lends the value that unwraps a call's `Result`. Inside an `if`, vxc never frees it
    (vx-lang/Vx#4814; it frees it since 0f2d71c31, vx-lang/Vx#5019), so a loop that does it keeps each one: securl's

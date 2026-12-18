@@ -71,23 +71,23 @@ pub fn message(e : &CuError) -> Vec<u8> {
 
 // The engine's device memory, by name. In a dry run only the names and sizes; live, one
 // DeviceMemory each, in the same order.
-struct Bufs {
-  names : Vec<Vec<u8>>,
-  bytes : Vec<i64>,
-  mems : Vec<DeviceMemory>,
+pub struct Bufs {
+  pub get names : Vec<Vec<u8>>,
+  pub get bytes : Vec<i64>,
+  pub get mems : Vec<DeviceMemory>,
   live : bool,
   // Tensor maps (prefill's grouped GEMM): each one's name, the two buffers it reads, and live, its
   // gpu_sys TensorMaps (256 bytes of device memory of its own).
-  map_names : Vec<Vec<u8>>,
+  pub get map_names : Vec<Vec<u8>>,
   map_a : Vec<i32>,
   map_b : Vec<i32>,
   maps : Vec<TensorMaps>,
   // A tensor-parallel job's peer buffers (gpu/tp.PeerSum's memory: the decode step's, and with MTP
   // forward_many's one for each row count): one name a rank's part, of `peer_bytes`, in peer buffer
   // `peer_set`; live, the gpu_sys PeerBuffers by set.
-  peer_names : Vec<Vec<u8>>,
-  peer_rank : Vec<i32>,
-  peer_bytes : Vec<i64>,
+  pub get peer_names : Vec<Vec<u8>>,
+  pub get peer_rank : Vec<i32>,
+  pub get peer_bytes : Vec<i64>,
   peer_set : Vec<i32>,
   peer_sets : i32,
   peers : Vec<PeerBuffer>,
@@ -253,18 +253,18 @@ impl Bufs {
 // 4 a device pointer (a hand kernel's; `bytes` from `offset`), 5 tensor maps (`buf`: Bufs' maps
 // handle), passed as the 256 bytes a kernel's `&Tensor<u8, [?]>` takes, 6 a rank-1 view of a peer
 // buffer's part (`buf`: Bufs' peer handle).
-struct Arg {
+pub struct Arg {
   kind : i32,
-  int : i64,
+  pub get int : i64,
   bits : u32,
-  buf : i32,
-  offset : i64,
-  dims : Vec<i64>,
+  pub get buf : i32,
+  pub get offset : i64,
+  pub get dims : Vec<i64>,
   bytes : i64,
 }
 
-struct Args {
-  list : Vec<Arg>,
+pub struct Args {
+  pub get list : Vec<Arg>,
 }
 
 impl Args {
@@ -333,9 +333,9 @@ impl Args {
 
 // ---- Kernels ----
 
-struct SpawnKernel {
+pub struct SpawnKernel {
   name : Vec<u8>,
-  manifest : Manifest,
+  pub get manifest : Manifest,
   kernel : Vec<Kernel>,
   // Its id in glm_decode/direct.vx when the engine calls it directly as a Vx function, or 0 on the
   // PTX path.
@@ -373,16 +373,16 @@ struct HandKernel {
   kernel : Vec<Kernel>,
 }
 
-struct Launcher {
-  spawns : Vec<SpawnKernel>,
+pub struct Launcher {
+  pub get spawns : Vec<SpawnKernel>,
   hands : Vec<HandKernel>,
   hand_ptx : Vec<u8>,
   // Other hand-written modules of gpu/build (fp8_quant.ptx), each read once.
   module_names : Vec<Vec<u8>>,
   module_ptx : Vec<Vec<u8>>,
-  log : Vec<u8>,
+  pub log : Vec<u8>,
   live : bool,
-  launches : i64,
+  pub get launches : i64,
   // Whether the kernels of glm_decode/direct.vx are called as Vx functions (else on the PTX path).
   direct_calls : bool,
 }
@@ -785,11 +785,11 @@ impl Launcher {
 
 /// A block-FP8 Linear as prefill's cuBLASLt matmul takes it: its codes, and its scales in
 /// gpu/cublaslt.py's pack_weight_scales layout (`:fp8:cublaslt-scales`).
-struct LtWeight {
-  codes : i32,
-  scales : i32,
-  rows : i64,
-  cols : i64,
+pub struct LtWeight {
+  pub codes : i32,
+  pub scales : i32,
+  pub rows : i64,
+  pub cols : i64,
 }
 
 impl Copy for LtWeight {}
@@ -798,20 +798,20 @@ impl Copy for LtWeight {}
 /// indexer's only with a full one), and with prefill_attention='mla_tc' kv_b_proj's two bfloat16
 /// absorbs (`uk`, `uv`; else -1). With prefill_wk='bf16' the indexer's wk is `wk16`, its bfloat16
 /// dequant (else -1), and `wk` has no cuBLASLt scales.
-struct LtLayer {
-  q_a : LtWeight,
-  q_b : LtWeight,
-  kv_a : LtWeight,
-  wk : LtWeight,
-  wq_b : LtWeight,
-  kv_b : LtWeight,
-  uk : i32,
-  uv : i32,
-  wk16 : i32,
-  o : LtWeight,
-  gate : LtWeight,
-  up : LtWeight,
-  down : LtWeight,
+pub struct LtLayer {
+  pub q_a : LtWeight,
+  pub q_b : LtWeight,
+  pub kv_a : LtWeight,
+  pub wk : LtWeight,
+  pub wq_b : LtWeight,
+  pub kv_b : LtWeight,
+  pub uk : i32,
+  pub uv : i32,
+  pub wk16 : i32,
+  pub o : LtWeight,
+  pub gate : LtWeight,
+  pub up : LtWeight,
+  pub down : LtWeight,
 }
 
 impl Copy for LtLayer {}
@@ -819,142 +819,142 @@ impl Copy for LtLayer {}
 /// gpu/resident.py's prefill_chunk under the README serve command's prefill options.
 // MTP speculative decoding (glm_decode/mtp.vx, #16), when on: forward_many's and mtp_step's kernels and
 // state (gpu/resident.py's MANY_TOKENS-row buffers are named and made on first use, as there).
-struct Mtp {
+pub struct Mtp {
   // forward_many's limit (MANY_TOKENS), and a token's block of _many_inputs (cos, sin, step: 256-byte aligned).
-  many : i64,
-  block : i64,
+  pub many : i64,
+  pub block : i64,
   // _many_inputs ([many, hidden] embedding rows, then each token's block) and the round's token list.
-  many_inputs : i32,
-  draft_tokens : i32,
+  pub many_inputs : i32,
+  pub draft_tokens : i32,
   // Kernels: gpu/spawn's, then hand-written.
-  rows_inputs : i32,
-  token_next : i32,
+  pub rows_inputs : i32,
+  pub token_next : i32,
   // fp8_matvec_cvt_tiles_m4 (fp8_matvec_cvt_tiles' bits a token, each weight word decoded once for up to four),
   // fp8_matvec_cvt_tiles3_m4 (q_a, kv_a and wk so in one launch), fp8_moe_cvt_gate_up_rows (the decode kernel's
   // blocks on every token's x) and bf16_matvec4_rows (bf16_matvec4's bits a token, the weight read once for up to four).
-  fp8_rows : i32,
-  fp8_rows3 : i32,
-  gate_up_rows : i32,
-  bf16_rows : i32,
-  kv_cache_rows : i32,
-  index_key_rows : i32,
+  pub fp8_rows : i32,
+  pub fp8_rows3 : i32,
+  pub gate_up_rows : i32,
+  pub bf16_rows : i32,
+  pub kv_cache_rows : i32,
+  pub index_key_rows : i32,
   // index_scores_mma_hist_rows_at and topk_select_bitmap_rows_at: a full indexer's scores and top-k once for the
   // verify step's tokens past index_topk (the decode kernels' blocks on each token's inputs).
-  index_scores_rows : i32,
-  topk_rows : i32,
-  iq_rows : i32,
-  cols_cvt_rows : i32,
-  heads_cvt_rows : i32,
-  q_rope_rows : i32,
-  mla_tc_rows : i32,
-  merge_rows : i32,
-  concat_rows : i32,
-  rmsnorm_rows : i32,
-  swiglu : i32,
+  pub index_scores_rows : i32,
+  pub topk_rows : i32,
+  pub iq_rows : i32,
+  pub cols_cvt_rows : i32,
+  pub heads_cvt_rows : i32,
+  pub q_rope_rows : i32,
+  pub mla_tc_rows : i32,
+  pub merge_rows : i32,
+  pub concat_rows : i32,
+  pub rmsnorm_rows : i32,
+  pub swiglu : i32,
   // forward_many's one-shot sum for `count` rows (gpu/tp.PeerSum, _tp_peers_many[count]): its first part's
   // handle (rank r's is that plus r) and its call counts, by count; -1 until made.
-  peers : Vec<i32>,
-  peer_epochs : Vec<i32>,
+  pub peers : Vec<i32>,
+  pub peer_epochs : Vec<i32>,
   // ResidentGLM.selected_count: the last step's selection count (an MTP step that reuses it attends to it).
-  selected_count : i64,
+  pub selected_count : i64,
   // One rank: argmax_rows (a verify step's tokens) and token_ids, its output (-1 under tensor parallelism).
-  argmax_rows : i32,
-  token_ids : i32,
+  pub argmax_rows : i32,
+  pub token_ids : i32,
   // many_moe='rows': a verify step's routed experts a token at a time, forward()'s kernels (its tokens are plain
   // greedy decoding's bit for bit); else grouped by expert over the tokens (e4m3 inputs, as SGLang's).
-  moe_rows : bool,
+  pub moe_rows : bool,
   // many_linear='tokens': a verify step's Linears and dense MLPs a token at a time with the decode step's kernels
   // (fp8_matvec_cvt_tiles, bf16_matvec4, fp8_moe_cvt_gate_up); else 'rows', one launch for all the tokens
   // (fp8_matvec_cvt_tiles_m4, fp8_moe_cvt_gate_up_rows, bf16_matvec4_rows). Both give the decode step's bits.
-  linear_tokens : bool,
+  pub linear_tokens : bool,
   // Live timing (glm_decode --mtp): events (indices into the engine's events, -1 none) recorded after a step's
   // drafts and after its verify step's launches, before the host reads its tokens.
-  draft_event : i32,
-  verify_event : i32,
+  pub draft_event : i32,
+  pub verify_event : i32,
 }
 
 // Batched decode (#82, glm_decode/prefill.vx's batched pass): the kernels of a pass over the rows of sequences in
 // different slots, and the most rows a pass takes (its buffers' rows).
-struct Batch {
-  rows : i64,
+pub struct Batch {
+  pub rows : i64,
   // Each pass's device work a CUDA graph a key (batch_graph_begin), or every pass eager.
-  graphs : bool,
-  kv : i32,
-  index_key : i32,
-  scores : i32,
-  topk : i32,
-  q_rope : i32,
-  mla : i32,
-  merge : i32,
-  argmax : i32,
-  combine : i32,
+  pub graphs : bool,
+  pub kv : i32,
+  pub index_key : i32,
+  pub scores : i32,
+  pub topk : i32,
+  pub q_rope : i32,
+  pub mla : i32,
+  pub merge : i32,
+  pub argmax : i32,
+  pub combine : i32,
   // The experts' GEMMs (--batch-moe): 0, fp8_gemm_grouped_m64 a launch each for gate, up and down, a CTA a 128-column
   // tile (grid); G > 0, fp8_gemm_grouped_loop_m64, gate and up in one launch with a CTA running all of a matrix's
   // column tiles, down's in G groups a CTA each (loop, the default with G 3), on moe_tile_plan's table.
-  moe_groups : i64,
+  pub moe_groups : i64,
   // glm_decode --batch-moe-gu-groups G: gate's and up's column tiles in G groups (default 2; 1 when G does not divide them).
-  gu_groups : i64,
-  tile_plan : i32,
-  grouped_loop : i32,
+  pub gu_groups : i64,
+  pub tile_plan : i32,
+  pub grouped_loop : i32,
 }
 
-struct Prefill {
+pub struct Prefill {
   // prefill_rows, _prefill_capacity(), _prefill_buffer_rows(), the key rows (_prefill_bucket of
   // max_tokens), and a token's words of _prefill_inputs.
-  rows : i64,
-  capacity : i64,
-  buffer_rows : i64,
-  key_rows : i64,
-  block : i64,
+  pub rows : i64,
+  pub capacity : i64,
+  pub buffer_rows : i64,
+  pub key_rows : i64,
+  pub block : i64,
   // Kernels: hand-written, then gpu/spawn's.
-  quant_groups : i32,
-  rmsnorm_rows : i32,
-  residual_rmsnorm : i32,
-  swiglu : i32,
-  kv_rows : i32,
-  index_key_rows : i32,
-  q_rows : i32,
-  rows_bf16_f32 : i32,
-  mha_tc : i32,
-  mha_sparse : i32,
+  pub quant_groups : i32,
+  pub rmsnorm_rows : i32,
+  pub residual_rmsnorm : i32,
+  pub swiglu : i32,
+  pub kv_rows : i32,
+  pub index_key_rows : i32,
+  pub q_rows : i32,
+  pub rows_bf16_f32 : i32,
+  pub mha_tc : i32,
+  pub mha_sparse : i32,
   // prefill_attention='mla_tc' where gpu/resident.py takes it (a bf16 cache, rank 512, rope 64 and
   // at most 16 heads a rank): past index_topk, the absorbed attention (mla_prefill_sparse_tc, -1 when
   // off) instead of kv_b_proj over every cached key and mha_prefill_sparse.
-  mla_tc : bool,
-  mla_sparse_tc : i32,
+  pub mla_tc : bool,
+  pub mla_sparse_tc : i32,
   // prefill_wk='bf16' (#90): the indexer's wk over the rows as SGLang runs it, the bf16 rows times wk
   // dequantized to bfloat16 (lt_bf16), instead of the e4m3 rows times its block-FP8 codes.
-  wk_bf16 : bool,
+  pub wk_bf16 : bool,
   // Batched decode (#82): its kernels and rows, made by enable_batch (else empty).
-  bt : Vec<Batch>,
+  pub bt : Vec<Batch>,
   // prefill_embed='device': embed_rows, the chunk's embedding rows gathered on the device from the decode step's
   // bfloat16 table instead of made on the host and uploaded (enable_device_embed; else -1).
-  embed_rows : i32,
-  iq_rows : i32,
-  q_bf16 : i32,
-  chunk_scores : i32,
-  topk_rows : i32,
-  bf16_rows : i32,
-  router_topk : i32,
-  group_count : i32,
-  group_offsets : i32,
-  group_place : i32,
-  group_finish : i32,
-  quant_rows : i32,
-  combine : i32,
-  grouped_plan : i32,
-  grouped_gemm : i32,
-  layers : Vec<LtLayer>,
+  pub embed_rows : i32,
+  pub iq_rows : i32,
+  pub q_bf16 : i32,
+  pub chunk_scores : i32,
+  pub topk_rows : i32,
+  pub bf16_rows : i32,
+  pub router_topk : i32,
+  pub group_count : i32,
+  pub group_offsets : i32,
+  pub group_place : i32,
+  pub group_finish : i32,
+  pub quant_rows : i32,
+  pub combine : i32,
+  pub grouped_plan : i32,
+  pub grouped_gemm : i32,
+  pub layers : Vec<LtLayer>,
   // The cuBLASLt matmuls made so far (live), by kind (0 block FP8, 1 bfloat16, 2 bfloat16 with a
   // batch and strides), shape and strides.
-  lt_kind : Vec<i32>,
-  lt_m : Vec<i64>,
-  lt_n : Vec<i64>,
-  lt_k : Vec<i64>,
-  lt_strides : Vec<LtStrides>,
-  lts : Vec<LtMatmul>,
+  pub lt_kind : Vec<i32>,
+  pub lt_m : Vec<i64>,
+  pub lt_n : Vec<i64>,
+  pub lt_k : Vec<i64>,
+  pub lt_strides : Vec<LtStrides>,
+  pub lts : Vec<LtMatmul>,
   // The layer whose full indexer chose this chunk's selection, or -1.
-  selected_layer : i64,
+  pub selected_layer : i64,
   // The bytes of each upload a chunk makes, in order (a dry run's, for check_decode.py to hash).
-  uploads : Vec<u8>,
+  pub uploads : Vec<u8>,
 }

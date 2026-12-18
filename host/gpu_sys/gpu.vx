@@ -30,7 +30,7 @@ import std::string;
 import std::vec;
 
 /// A CUresult other than CUDA_SUCCESS, with the call that gave it.
-struct CuError {
+pub struct CuError {
   code : i32,
   call : *const i8,
   // A CUresult (named by cuGetErrorName), or a cuBLASLt status.
@@ -197,7 +197,7 @@ fn refused_on_stream() -> CuError {
 /// so device memory from `alloc` can go straight to a kernel's Vx function. The context is never
 /// released: Vx's runtime holds it for the process too, and memory, streams and modules made from
 /// it may outlive this value.
-struct Gpu {
+pub struct Gpu {
   device : i32,
   context : *mut i8,
   state : *mut GpuState,
@@ -389,7 +389,7 @@ fn entry_params(ptx : &Vec<u8>, name : &Vec<u8>) -> i32 {
 
 /// Device memory from `Gpu::alloc`, freed when the value drops. Copies in and out are blocking
 /// copies on the legacy default stream.
-struct DeviceMemory {
+pub struct DeviceMemory {
   pointer : u64,
   bytes : u64,
   state : *mut GpuState,
@@ -592,7 +592,7 @@ impl DeviceMemory {
 /// capture of another `Gpu` value stops the program. So does a range past its memory, off `align`,
 /// or overlapping as above, and a claim given with other memory or as another type: these are the
 /// caller's bugs, and a view has no error to return.
-struct Views {
+pub struct Views {
   starts : Vec<u64>,
   ends : Vec<u64>,
   written : Vec<bool>,
@@ -602,7 +602,7 @@ struct Views {
 
 /// A range that `Views::claim` checked: the view of `rows` x `cols` elements (`rows` 1 for a vector)
 /// of `element_bytes` at `address`, in the memory at `memory`, to be written or not.
-struct ViewClaim {
+pub struct ViewClaim {
   address : u64,
   memory : u64,
   rows : i64,
@@ -728,7 +728,7 @@ impl Drop for DeviceMemory {
 /// Page-locked host memory (cuMemAllocHost), which a stream copies device memory into without
 /// waiting (`DeviceMemory::download_async`). Freed when the value drops; while a graph of its
 /// `Gpu` lives, the free waits as device memory's does.
-struct HostMemory {
+pub struct HostMemory {
   pointer : *mut i8,
   bytes : u64,
   state : *mut GpuState,
@@ -786,7 +786,7 @@ impl Drop for HostMemory {
 
 /// A CUDA stream, destroyed when the value drops (after the work on it ends: cuStreamDestroy
 /// does not wait, and the driver keeps the stream until its work is done).
-struct Stream {
+pub struct Stream {
   raw : *mut i8,
   state : *mut GpuState,
 
@@ -823,7 +823,8 @@ impl Stream {
   /// once before: its first call loads its image, which a capture cannot hold. One capture of a
   /// `Gpu` value's values runs at a time. Until the graph drops, the frees of these values wait.
   pub fn begin_capture(self : &Stream) -> Result<i32, CuError> {
-    let s = unsafe { &mut *self.state };
+    let state = self.state;  // a copy: Vx refuses `&mut *self.state` through `&self` (E4006)
+    let s = unsafe { &mut *state };
     if !is_null_mut(s.capturing) {
       return Result<i32, CuError>::Err(refused("gpu_sys: a capture of this Gpu value's values runs already" as *const i8));
     }
@@ -834,7 +835,8 @@ impl Stream {
 
   /// End the capture `begin_capture` started, and instantiate what it recorded.
   pub fn end_capture(self : &Stream) -> Result<Graph, CuError> {
-    let s = unsafe { &mut *self.state };
+    let state = self.state;  // a copy: Vx refuses `&mut *self.state` through `&self` (E4006)
+    let s = unsafe { &mut *state };
     if !eq(s.capturing as *const i8, self.raw as *const i8) {
       return Result<Graph, CuError>::Err(refused("gpu_sys: end_capture on a stream that begin_capture did not start" as *const i8));
     }
@@ -890,7 +892,7 @@ impl Drop for Stream {
 }
 
 /// While it lives, Vx's runtime launches on a `Stream` (`Stream::for_vx`).
-struct VxStream {
+pub struct VxStream {
   previous : *mut i8,
 
   invariant true,
@@ -903,7 +905,7 @@ impl Drop for VxStream {
 }
 
 /// A CUDA event that records a time, destroyed when the value drops.
-struct Event {
+pub struct Event {
   raw : *mut i8,
   state : *mut GpuState,
 
@@ -938,7 +940,7 @@ impl Drop for Event {
 /// An instantiated CUDA graph from `Stream::end_capture`. Replaying it reads and writes the
 /// memory its kernels were captured with. While it lives, the frees of its `Gpu` value's memory,
 /// kernels and events wait, so a replay never uses freed memory.
-struct Graph {
+pub struct Graph {
   graph : *mut i8,
   exec : *mut i8,
   state : *mut GpuState,
@@ -977,7 +979,7 @@ impl Drop for Graph {
 /// The parameters of one PTX launch, as the kernel's `.param` list takes them: a scalar is one
 /// word (its low 4 bytes for an i32 or f32), and a tensor of rank r its memref descriptor of
 /// 3 + 2r words (base and aligned pointer, offset 0, sizes, row-major strides; Vx abi.md 3.5).
-struct KernelArgs {
+pub struct KernelArgs {
   words : Vec<u64>,
   // The state of each tensor's memory, for the launch's capture check.
   states : Vec<*mut GpuState>,
@@ -1125,7 +1127,7 @@ impl KernelArgs {
 }
 
 /// A kernel loaded from PTX (`Gpu::load_kernel`), unloaded when the value drops.
-struct Kernel {
+pub struct Kernel {
   module : *mut i8,
   function : *mut i8,
   params : i32,
@@ -1208,22 +1210,22 @@ impl Drop for Kernel {
 /// `swizzle` is 0 (none), 1 (32 B), 2 (64 B) or 3 (128 B) and `l2_promotion` 0 (none), 1 (64 B),
 /// 2 (128 B) or 3 (256 B). Elements outside the matrix load as zero, with no interleave.
 /// gpu/runtime.py's encode_tensor_map_2d, with its checks.
-struct MatrixTiles {
-  rows : u64,
-  cols : u64,
-  row_stride : u64,
-  box_rows : u32,
-  box_cols : u32,
-  element_bytes : u32,
-  swizzle : i32,
-  l2_promotion : i32,
+pub struct MatrixTiles {
+  pub rows : u64,
+  pub cols : u64,
+  pub row_stride : u64,
+  pub box_rows : u32,
+  pub box_cols : u32,
+  pub element_bytes : u32,
+  pub swizzle : i32,
+  pub l2_promotion : i32,
 }
 
 impl Copy for MatrixTiles {}
 
 /// Two CUDA tensor maps in device memory, A's at byte 0 and B's at byte 128 (each 64-byte
 /// aligned), and the span of memory each one reads. `KernelArgs::tensor_maps` passes them.
-struct TensorMaps {
+pub struct TensorMaps {
   memory : DeviceMemory,
   a_address : u64,
   a_span : u64,
@@ -1343,7 +1345,7 @@ impl Gpu {
 /// until `leave_job`, which frees every peer buffer of the job: that free is a barrier of the
 /// ranks, so it cannot wait for a graph as other memory does. Call `leave_job` only once no graph
 /// that uses a peer buffer lives.
-struct PeerBuffer {
+pub struct PeerBuffer {
   raw : *mut i8,
   bytes : u64,
   parts : Vec<u64>,
@@ -1364,7 +1366,8 @@ impl Gpu {
     if bytes == 0u64 || bytes > 4611686018427387904u64 {
       return Result<PeerBuffer, CuError>::Err(refused("gpu_sys: a peer buffer of 0 bytes, or of 2^62 or more" as *const i8));
     }
-    let s = unsafe { &mut *self.state };
+    let state = self.state;  // a copy: Vx refuses `&mut *self.state` through `&self` (E4006)
+    let s = unsafe { &mut *state };
     if !is_null_mut(s.capturing) {
       return Result<PeerBuffer, CuError>::Err(refused("gpu_sys: a peer buffer during a capture" as *const i8));
     }
@@ -1472,7 +1475,7 @@ pub fn cublaslt_version() -> u64 {
 /// to a multiple of 4, as gpu/cublaslt.py's, so rows m .. mp - 1 of x are multiplied too and their
 /// outputs are not used. k must be a multiple of 8. It owns its cuBLASLt handle and its workspace,
 /// and the algorithm comes from cuBLASLt's heuristic for that workspace size, as in gpu/cublaslt.py.
-struct Bf16Matmul {
+pub struct Bf16Matmul {
   handle : *mut i8,
   desc : *mut i8,
   a : *mut i8,
@@ -1623,14 +1626,14 @@ const LAYOUT_STRIDED_BATCH_OFFSET : i32 = 6;
 /// x + b x_stride, W + b w_stride and out + b out_stride (elements), with row strides x_ld, w_ld and
 /// out_ld. MLA's per-head absorbs over prefill rows use it, each head's columns of a
 /// [rows, heads, width] matrix. `plain_strides(n, k)` is one matmul over packed rows.
-struct LtStrides {
-  batch : u64,
-  x_ld : u64,
-  w_ld : u64,
-  out_ld : u64,
-  x_stride : u64,
-  w_stride : u64,
-  out_stride : u64,
+pub struct LtStrides {
+  pub get batch : u64,
+  pub get x_ld : u64,
+  pub get w_ld : u64,
+  pub get out_ld : u64,
+  pub get x_stride : u64,
+  pub get w_stride : u64,
+  pub get out_stride : u64,
 }
 
 impl Copy for LtStrides {}
@@ -1678,7 +1681,7 @@ fn lt_set_batch(layout : *mut i8, batch : u64, stride : u64) -> Result<i32, CuEr
 /// mp (`padded_m`) is m rounded up to a multiple of 4, so rows m .. mp - 1 of x are multiplied too
 /// and their outputs are not used. It owns its handle, descriptor and layouts; the algorithm is
 /// cuBLASLt's heuristic for the workspace's size, as in gpu/cublaslt.py.
-struct LtMatmul {
+pub struct LtMatmul {
   handle : *mut i8,
   desc : *mut i8,
   a : *mut i8,

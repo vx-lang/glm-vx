@@ -98,12 +98,12 @@ fn load(gpu : &Gpu, files : &Files, dir : &String, name : &String, entry : &Stri
 
 /// gpu/fp8_gemm.py's Plan, for the m64 variant: C [m, n] in tiles of 64 x 128, K in `splits`
 /// parts of `split_blocks` 128-k blocks (the last may have fewer).
-struct Fp8Plan {
+pub struct Fp8Plan {
   m : i32,
   n : i32,
   k : i32,
-  splits : i32,
-  split_blocks : i32,
+  pub get splits : i32,
+  pub get split_blocks : i32,
 }
 
 impl Copy for Fp8Plan {}
@@ -182,7 +182,7 @@ pub fn fp8_plan(m : i32, n : i32, k : i32, sms : i32) -> Result<Fp8Plan, i32> {
 /// The kernels of gpu/build/spawn/fp8_gemm on one Gpu (gpu/spawn/fp8_gemm/build.sh's PTX), and
 /// the outputs that a launch does not write: gpu/fp8_gemm.py's `_scratch`, [1] for the dense
 /// GEMM and [1, 2] for the grouped one, f32 and u16.
-struct Fp8Kernels {
+pub struct Fp8Kernels {
   gemm : Kernel,
   reduce : Kernel,
   plan : Kernel,
