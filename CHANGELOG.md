@@ -14,6 +14,9 @@
   `host/find_cublaslt.c`, in `gpu/cublaslt.py`'s order. The kernel generators' `--check` moved from the build to the
   tests (`gpu/spawn/test_generated.py`). Python now runs only the tests and the reference engine.
 - A new README, designed by agy, with a banner (`docs/assets/banner.svg`).
+- `tests/test_vx_leaks.py` refuses `&f()?` in glm-vx's Vx: inside an `if`, vxc never frees the value it lends
+  (vx-lang/Vx#4814, open). securl refuses the form too (`tools/check-vx-leaks.sh`). glm-vx had one, where
+  `glm_decode` reads a kernel's manifest, not in an `if`, so it did not leak; it now binds the value to a name.
 
 ## 0.6.0 (2026-12-14)
 

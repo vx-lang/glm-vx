@@ -465,7 +465,8 @@ impl Launcher {
     let mut json = Vec<u8>::new();
     push_text(&mut json, &name);
     push_lit(&mut json, ".json" as *const u8, 5);
-    let manifest = parse_manifest(&read_in(dir, &json)?)?;
+    let text = read_in(dir, &json)?;
+    let manifest = parse_manifest(&text)?;
     let mut kernel = Vec<Kernel>::new();
     let listed = direct_id(&name);
     if listed > 0 && manifest.maxnreg > 0i64 {
