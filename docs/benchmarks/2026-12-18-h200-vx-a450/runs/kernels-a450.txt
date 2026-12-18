@@ -1,0 +1,50 @@
+d8f16: kernels 64 (8b95 64, a450 64); total kernel time 8b95 318.5/318.4 ms, a450 320.0/320.0 ms; median ratio a450/8b95 over 44 kernels 1.0000, min 0.991, max 1.052
+   glm_vx_gpu_residual_rmsnorm8                            n= 1495 8b95      3.00 us  a450      3.00 us  1.000
+   glm_vx_gpu_rmsnorm                                      n=  130 8b95      3.12 us  a450      3.12 us  1.000
+   glm_vx_gpu_swiglu                                       n=   48 8b95     27.71 us  a450     27.71 us  1.000
+   glm_vx_gpu_residual_rmsnorm                             n=   48 8b95     68.70 us  a450     68.73 us  1.000
+   glm_vx_gpu_rmsnorm_rows                                 n=   96 8b95     45.57 us  a450     45.76 us  1.004
+   glm_vx_gpu_index_key_at                                 n=  325 8b95      2.42 us  a450      2.43 us  1.006
+   glm_vx_gpu_rmsnorm_pair                                 n=  780 8b95      2.69 us  a450      2.75 us  1.022
+   glm_vx_spawn_fp8_quant_rows                             n=   72 8b95    495.75 us  a450    518.58 us  1.046
+   glm_vx_gpu_fp8_quant_groups                             n=  255 8b95     39.47 us  a450     41.52 us  1.052
+d8vx16: kernels 64 (8b95 64, a450 64); total kernel time 8b95 314.8/314.8 ms, a450 316.3/316.4 ms; median ratio a450/8b95 over 44 kernels 1.0000, min 0.987, max 1.051
+   glm_vx_gpu_rmsnorm                                      n=  130 8b95      3.12 us  a450      3.10 us  0.994
+   glm_vx_gpu_index_key_at                                 n=  325 8b95      2.43 us  a450      2.43 us  1.000
+   glm_vx_gpu_residual_rmsnorm8                            n= 1495 8b95      3.04 us  a450      3.04 us  1.000
+   glm_vx_gpu_swiglu                                       n=   48 8b95     27.73 us  a450     27.76 us  1.001
+   glm_vx_gpu_residual_rmsnorm                             n=   48 8b95     68.74 us  a450     68.91 us  1.003
+   glm_vx_gpu_rmsnorm_rows                                 n=   96 8b95     45.55 us  a450     45.83 us  1.006
+   glm_vx_gpu_rmsnorm_pair                                 n=  780 8b95      2.69 us  a450      2.75 us  1.022
+   glm_vx_spawn_fp8_quant_rows                             n=   72 8b95    495.53 us  a450    518.85 us  1.047
+   glm_vx_gpu_fp8_quant_groups                             n=  255 8b95     39.44 us  a450     41.46 us  1.051
+d30f16: kernels 63 (8b95 63, a450 63); total kernel time 8b95 1003.9/1004.2 ms, a450 1009.7/1009.9 ms; median ratio a450/8b95 over 50 kernels 1.0000, min 0.993, max 1.048
+   glm_vx_gpu_index_key_at                                 n=  325 8b95      2.43 us  a450      2.43 us  1.000
+   glm_vx_gpu_residual_rmsnorm8                            n= 1495 8b95      3.01 us  a450      3.01 us  1.000
+   glm_vx_gpu_add                                          n=  245 8b95     54.53 us  a450     54.55 us  1.000
+   glm_vx_spawn_topk_select_rows                           n=   70 8b95    391.48 us  a450    391.62 us  1.000
+   glm_vx_gpu_swiglu                                       n=  180 8b95     27.71 us  a450     27.73 us  1.001
+   glm_vx_gpu_residual_rmsnorm                             n=  180 8b95     69.23 us  a450     69.31 us  1.001
+   glm_vx_gpu_rmsnorm_rows                                 n=  360 8b95     35.83 us  a450     35.97 us  1.004
+   glm_vx_gpu_rmsnorm_pair                                 n=  780 8b95      2.69 us  a450      2.72 us  1.011
+   glm_vx_gpu_rmsnorm                                      n=  130 8b95      3.12 us  a450      3.16 us  1.011
+   glm_vx_spawn_fp8_quant_rows                             n=  270 8b95    353.62 us  a450    370.37 us  1.047
+   glm_vx_gpu_fp8_quant_groups                             n=  937 8b95     39.49 us  a450     41.41 us  1.048
+b16: kernels 59 (8b95 59, a450 59); total kernel time 8b95 3349.4/3350.5 ms, a450 3373.3/3373.7 ms; median ratio a450/8b95 over 56 kernels 1.0000, min 0.986, max 1.045
+   glm_vx_gpu_rmsnorm_rows                                 n= 2136 8b95     35.16 us  a450     35.10 us  0.998
+   glm_vx_gpu_residual_rmsnorm                             n= 1056 8b95     68.52 us  a450     68.45 us  0.999
+   glm_vx_gpu_add                                          n= 1056 8b95     54.72 us  a450     54.72 us  1.000
+   glm_vx_gpu_swiglu                                       n= 1056 8b95     25.13 us  a450     25.13 us  1.000
+   glm_vx_spawn_topk_select_rows                           n=  240 8b95    192.01 us  a450    192.37 us  1.002
+   glm_vx_spawn_fp8_quant_rows                             n= 1584 8b95    148.96 us  a450    151.10 us  1.014
+   glm_vx_gpu_fp8_quant_groups                             n= 5568 8b95     20.72 us  a450     21.66 us  1.045
+mtp3: kernels 82 (8b95 82, a450 82); total kernel time 8b95 710.9/711.2 ms, a450 713.2/713.2 ms; median ratio a450/8b95 over 57 kernels 1.0000, min 0.978, max 1.050
+   glm_vx_spawn_fp8_matvec_cvt_tiles_m4                    n= 2016 8b95      6.71 us  a450      6.56 us  0.978
+   glm_vx_gpu_residual_rmsnorm8                            n=  210 8b95      3.10 us  a450      3.10 us  1.000
+   glm_vx_gpu_rmsnorm                                      n=  746 8b95      3.17 us  a450      3.17 us  1.000
+   glm_vx_gpu_rmsnorm_rows                                 n= 2447 8b95      2.91 us  a450      2.91 us  1.000
+   glm_vx_gpu_residual_rmsnorm                             n=   52 8b95     68.55 us  a450     68.70 us  1.002
+   glm_vx_gpu_index_key_at                                 n=   71 8b95      2.43 us  a450      2.45 us  1.006
+   glm_vx_gpu_rmsnorm_pair                                 n=  199 8b95      2.69 us  a450      2.75 us  1.022
+   glm_vx_spawn_fp8_quant_rows                             n= 1196 8b95      5.54 us  a450      5.73 us  1.034
+   glm_vx_gpu_fp8_quant_groups                             n=  275 8b95     39.46 us  a450     41.42 us  1.050

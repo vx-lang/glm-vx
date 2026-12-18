@@ -1,0 +1,7 @@
+glm_decode: uploaded 15665466944 weight bytes
+glm_decode: 8064 steps, 1874 launches
+Collecting data...
+Generating '/tmp/nsys-report-aa7f.qdstrm'
+[1/1] [0%                          ] trace.nsys-rep[1/1] [0%                          ] trace.nsys-rep[1/1] [0%                          ] trace.nsys-rep[1/1] [12%                         ] trace.nsys-rep[1/1] [13%                         ] trace.nsys-rep[1/1] [9%                          ] trace.nsys-rep[1/1] [=====31%                    ] trace.nsys-rep[1/1] [===24%                      ] trace.nsys-rep[1/1] [=======39%                  ] trace.nsys-rep[1/1] [==============61%           ] trace.nsys-rep[1/1] [=================72%        ] trace.nsys-rep[1/1] [=================73%        ] trace.nsys-rep[1/1] [==================76%       ] trace.nsys-rep[1/1] [==================78%       ] trace.nsys-rep[1/1] [===================79%      ] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep
+Generated:
+	/home/ubuntu/vxup/out/d8f16-a450fix-c/trace.nsys-rep

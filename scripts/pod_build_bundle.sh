@@ -9,7 +9,7 @@
 # earlier vx-toolchain-*.tar.zst, whose llvm-22/ the new bundle reuses. It installs apt.llvm.org's
 # LLVM 22 and MLIR development packages and Rust (when missing), builds Vx, and writes
 # WORK/vx-toolchain-<commit>.tar.zst: bin/vxc, lib/ (libvx_std_core, libvx_cuda_dispatch,
-# libvx_mlir_shims), stdlib/ and llvm-22/. APT=0 skips the installs (they need root).
+# libvx_mlir_shims, and libvx_solver when the Vx has one), stdlib/ and llvm-22/. APT=0 skips the installs (they need root).
 set -euo pipefail
 src=$(realpath "${1:?usage: pod_build_bundle.sh VX_SRC.tar.gz OLD_BUNDLE.tar.zst [WORK]}")
 old=$(realpath "${2:?usage: pod_build_bundle.sh VX_SRC.tar.gz OLD_BUNDLE.tar.zst [WORK]}")
@@ -43,10 +43,18 @@ tar -xzf "$src" -C "$work/src"
 # vxc's build-script output: build/vxc-<hash>/out, or build/vxc/<hash>/out with cargo 1.100's layout.
 out=$(find "$work"/target/release/build -path '*vxc*/out/libvx_cuda_dispatch.so' -printf '%h\n' 2>/dev/null | head -1)
 [[ -n $out ]] || { echo "no libvx_cuda_dispatch.so in the build (is the CUDA toolkit installed?)" >&2; exit 3; }
+# A Vx with scripts/build_solver_library.sh proves with its own solver, libvx_solver.so, which vxc looks for in
+# ../lib beside it; without the library every proof fails (E8006). Older Vx runs z3 and has no such script.
+solver=()
+if [[ -f $work/src/scripts/build_solver_library.sh ]]; then
+  (cd "$work/src" && bash scripts/build_solver_library.sh "$work/target/release/vxc")
+  solver=("$work/target/release/libvx_solver.so")
+fi
 
 mkdir -p "$work/$name/bin" "$work/$name/lib"
 cp "$work/target/release/vxc" "$work/$name/bin/"
-cp "$work/target/release/libvx_std_core.so" "$out/libvx_cuda_dispatch.so" "$out/libvx_mlir_shims.so" "$work/$name/lib/"
+cp "$work/target/release/libvx_std_core.so" "$out/libvx_cuda_dispatch.so" "$out/libvx_mlir_shims.so" "${solver[@]}" \
+  "$work/$name/lib/"
 cp -r "$work/src/stdlib" "$work/$name/stdlib"
 tar --use-compress-program=unzstd -xf "$old" -C "$work/$name" --strip-components=1 --wildcards '*/llvm-22'
 

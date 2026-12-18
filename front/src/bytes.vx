@@ -3,9 +3,9 @@ import std::string;
 import std::vec;
 
 // The `n` bytes of the literal `p`, as `lit("text", 4)`. The prover checks at each call that the
-// literal has `n` bytes. A shorter `n` gives the first `n`. The literal is bare, with no `as`: the
-// Vx that glm-vx builds with (8b955de6e) never frees a borrowed temporary with an `as` in it, such as
-// `&lit("text" as *const u8, 4)` (Vx#4591, tests/test_vx_leaks.py).
+// literal has `n` bytes. A shorter `n` gives the first `n`. The literal is bare, with no `as`: Vx
+// before 599cfd035, such as v0.6.0's 8b955de6e, never frees a borrowed temporary with an `as` in it,
+// such as `&lit("text" as *const u8, 4)` (Vx#4591, tests/test_vx_leaks.py).
 pub fn lit(p : *const i8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)

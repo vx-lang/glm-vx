@@ -263,7 +263,7 @@
    "shfl.sync.up.b32": 10,
    "vote.sync.ballot.b32": 1
   },
-  "max_registers": 27,
+  "max_registers": 28,
   "max_stack_and_spill_bytes": 0,
   "ptxas_arch": "sm_80"
  }

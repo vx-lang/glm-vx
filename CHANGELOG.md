@@ -15,21 +15,31 @@
   tests (`gpu/spawn/test_generated.py`). Python now runs only the tests and the reference engine.
 - A new README, designed by agy, with a banner (`docs/assets/banner.svg`).
 - `tests/test_vx_leaks.py` refuses `&f()?` in glm-vx's Vx: inside an `if`, vxc never frees the value it lends
-  (vx-lang/Vx#4814, open). securl refuses the form too (`tools/check-vx-leaks.sh`). glm-vx had one, where
-  `glm_decode` reads a kernel's manifest, not in an `if`, so it did not leak; it now binds the value to a name.
+  (vx-lang/Vx#4814; Vx frees it since vx-lang/Vx#5019). securl refuses the form too (`tools/check-vx-leaks.sh`). glm-vx
+  had one, where `glm_decode` reads a kernel's manifest, not in an `if`, so it did not leak; it now binds the value to a
+  name.
 - **The front end leaked 784 bytes a request; it leaks none now** (`GET /v1/models`, built with the release's Vx). That
   Vx (8b955de6e) never frees a borrowed temporary with an `as` in or around it, such as `&lit("text" as *const u8, 4)`
   (fixed in Vx by vx-lang/Vx#4591, after 8b955de6e), nor one lent after an argument that borrows through an index,
-  `same(&a[i].key, &lit(...))` (open in Vx). glm-vx-serve's engine had such temporaries on its request path too: the
-  scheduler's `submit`, `/health`'s fields, the front end's frames. The 30 literal helpers (`lit`, `push_lit`,
-  `layer_name`, ...) now take a bare string literal, `lit("text", 4)`: 1232 calls lost their `as *const u8`, and 5 other
-  places bind the value to a name first. `tests/test_vx_leaks.py` refuses both forms.
+  `same(&a[i].key, &lit(...))` (fixed in Vx by vx-lang/Vx#5019). glm-vx-serve's engine had such temporaries on its
+  request path too: the scheduler's `submit`, `/health`'s fields, the front end's frames. The 30 literal helpers (`lit`,
+  `push_lit`, `layer_name`, ...) now take a bare string literal, `lit("text", 4)`: 1232 calls lost their `as *const u8`,
+  and 5 other places bind the value to a name first. `tests/test_vx_leaks.py` refuses both forms.
 - **The front end refuses a control byte in a request's head** with 400: a bare CR or LF, a NUL, or a tab in the request
   line (RFC 9110, 5.5). It took them before, so `X: a\nContent-Length: 5` was one header to it and two to a proxy that
   ends a line at a bare LF, as Python's `http.server` does.
 - **Fuzzing, as securl has:** `front/fuzz` has libFuzzer targets for HTTP heads, JSON, the request checks, the engine's
   frames and the tokenizer, built with AddressSanitizer (`front/fuzz/build.sh`, `front/fuzz/run.sh`). They found the two
   bugs above; `tests/test_front_libfuzzer.py` runs their corpus.
+- **glm-vx builds with Vx a450a22f9** (main of 15 Dec), not 8b955de6e. It frees the temporaries that 8b955de6e leaks
+  (vx-lang/Vx#4591, #5019), and it builds glm_decode and glm-vx-serve 10 to 15 times faster: Vx proves with its own
+  solver library, which `scripts/build_solver_library.sh` builds and `scripts/pod_build_bundle.sh` now puts in the
+  bundle. On one H200 ([docs/benchmarks/2026-12-18-h200-vx-a450](docs/benchmarks/2026-12-18-h200-vx-a450/README.md)),
+  glm_decode wrote the same tokens and logits with both compilers in the 12-layer proxy of one rank, and glm-vx-serve
+  gave the same replies. Three kernels were 2% to 5% slower with it; they give 8b955de6e's SASS again, and its times:
+  `fp8_quant_rows` and `fp8_quant_groups` convert a whole number with `llvm.fptosi`, as a float's `as` now saturates,
+  and `rmsnorm_pair` calls its row once. Vx v0.0.7 never finishes compiling `gpu/matvec_rows.vx`, and later main needs
+  `pub` levels that glm-vx does not have yet.
 
 ## 0.6.0 (2026-12-14)
 

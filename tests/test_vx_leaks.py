@@ -1,16 +1,19 @@
-"""No Vx source has a temporary that the Vx glm-vx builds with (8b955de6e) never frees. Three forms leak:
+"""No Vx source has a temporary that Vx before a450a22f9 never frees. glm-vx builds with a450a22f9, which frees all
+three forms below; the check stays so that glm-vx built by v0.6.0's Vx (8b955de6e) does not leak either.
 
 1. An argument `&f(...)?`, which lends the value that unwraps a call's `Result`. Inside an `if`, vxc never frees it
-   (vx-lang/Vx#4814, open), so a loop that does it keeps each one: securl's HTTP/2 upload kept every 16 KiB piece of
-   its file. securl refuses it with tools/check-vx-leaks.sh; here it is refused for every call, `if` or not, also
-   `&mut f()?` and a call over several lines.
+   (vx-lang/Vx#4814; it frees it since 0f2d71c31, vx-lang/Vx#5019), so a loop that does it keeps each one: securl's
+   HTTP/2 upload kept every 16 KiB piece of its file. securl refuses it with tools/check-vx-leaks.sh; here it is
+   refused for every call, `if` or not, also `&mut f()?` and a call over several lines.
 2. A borrowed temporary, `&f(...)` or the receiver in `f(...).g`, that an `as` conversion is in or around:
    `&lit("text" as *const u8, 4)`, `&make(n as i32)`, `size(&make(n)) as i64`. vxc's drops stop at an `as`, so the
    temporary is never dropped (fixed in Vx by 599cfd035, vx-lang/Vx#4591, after 8b955de6e).
 3. A borrowed temporary argument after one that borrows through an index: `same(&options[i].key, &lit("x", 1))`
-   leaks the `lit`, and `same(&lit("x", 1), &options[i].key)` does not (8b955de6e, and still 41cb269).
+   leaks the `lit`, and `same(&lit("x", 1), &options[i].key)` does not (8b955de6e, v0.0.7 and 41cb269; fixed by
+   0f2d71c31, vx-lang/Vx#5019).
 
-The front end leaked 784 bytes a request through forms 2 and 3; the fuzzers' LeakSanitizer found them (front/fuzz).
+With 8b955de6e the front end leaked 784 bytes a request through forms 2 and 3; the fuzzers' LeakSanitizer found them
+(front/fuzz).
 
 Bind the value to a name first, which frees it, or pass a string literal bare, with no `as` (`lit("text", 4)`):
 
@@ -223,16 +226,16 @@ def test_no_vx_source_lends_an_unwrapped_value():
         files += 1
         found += [f'{path.relative_to(ROOT)}:{line}: {text}' for line, text in lent_unwraps(path.read_text())]
     assert files > 200
-    assert not found, ('these lend the value of f()?, which vxc can leak (Vx#4814); bind it to a name first:\n'
-                       + '\n'.join(found))
+    assert not found, ('these lend the value of f()?, which Vx before 0f2d71c31 can leak (Vx#4814); bind it to a name '
+                       'first:\n' + '\n'.join(found))
 
 
 def test_no_vx_source_borrows_a_temporary_that_an_as_is_in_or_around():
     found = []
     for path in vx_files():
         found += [f'{path.relative_to(ROOT)}:{line}: {text}' for line, text in temporaries_by_as(path.read_text())]
-    assert not found, ('vxc 8b955de6e never drops these temporaries (Vx#4591): pass a string literal with no `as`, '
-                       'or bind the value to a name first:\n' + '\n'.join(found))
+    assert not found, ('Vx before 599cfd035, such as 8b955de6e, never drops these temporaries (Vx#4591): pass a '
+                       'string literal with no `as`, or bind the value to a name first:\n' + '\n'.join(found))
 
 
 def test_no_vx_source_borrows_a_temporary_after_an_index_borrow():
@@ -240,5 +243,5 @@ def test_no_vx_source_borrows_a_temporary_after_an_index_borrow():
     for path in vx_files():
         found += [f'{path.relative_to(ROOT)}:{line}: {text}'
                   for line, text in temporaries_after_index_borrows(path.read_text())]
-    assert not found, ('vxc never drops these temporaries, which follow an argument that borrows through an index '
-                       '(Vx 8b955de6e and 41cb269); bind each to a name first:\n' + '\n'.join(found))
+    assert not found, ('Vx before 0f2d71c31, such as 8b955de6e, never drops these temporaries, which follow an '
+                       'argument that borrows through an index; bind each to a name first:\n' + '\n'.join(found))

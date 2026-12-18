@@ -68,11 +68,12 @@ Each link goes to the GHSA advisory; the number is its CVSS 3.1 score.
   - A memory bug there is not excluded.
   - The front end's tests and fuzzing also run under AddressSanitizer (`FRONT_PRELOAD`).
   - Vx issues found this way, both fixed in the Vx the front end needs (6322eb757): vx-lang/Vx#4142, a double free (fixed by vx-lang/Vx#4149), and vx-lang/Vx#4144, `--no-trusted-code` let an exported `extern fn` through (fixed by vx-lang/Vx#4151).
-  - The fuzzers' LeakSanitizer found temporaries that the Vx glm-vx builds with (8b955de6e) never frees: one with an `as`
-    in or around it, such as `&lit("text" as *const u8, 4)` (fixed in Vx by vx-lang/Vx#4591, after 8b955de6e), and one
-    lent after an argument that borrows through an index, `same(&a[i].key, &lit(...))` (open). The front end leaked
-    784 bytes a request; it leaks none now. `tests/test_vx_leaks.py` refuses both forms in all of glm-vx's Vx, and
-    vx-lang/Vx#4814's `&f()?`, as securl does.
+  - The fuzzers' LeakSanitizer found temporaries that Vx 8b955de6e (v0.6.0's) never frees: one with an `as` in or
+    around it, such as `&lit("text" as *const u8, 4)` (fixed in Vx by vx-lang/Vx#4591), and one lent after an argument
+    that borrows through an index, `same(&a[i].key, &lit(...))` (fixed by vx-lang/Vx#5019, which also fixed
+    vx-lang/Vx#4814's `&f()?` in an `if`). The front end leaked 784 bytes a request; it leaks none now, with either Vx.
+    glm-vx builds with Vx a450a22f9, which has both fixes, and `tests/test_vx_leaks.py` still refuses the three forms in
+    all of glm-vx's Vx, as securl does, so a build by 8b955de6e does not leak either.
 - **Denial of service.**
   - A panic, such as an index out of range, ends the front end. The engine cancels its requests and starts a new one (`tests/test_front_restart.py`).
   - The front end's limits:

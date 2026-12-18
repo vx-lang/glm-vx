@@ -841,11 +841,19 @@ pub extern fn glm_vx_gpu_residual_rmsnorm8(out: *mut f32, residual_out: *mut f32
 // The attention's q_a and kv_a norms, which both read only q_a + kv_a's projection.
 pub extern fn glm_vx_gpu_rmsnorm_pair(out_a: *mut f32, x_a: *const f32, weight_a: *const f32, dim_a: i32, out_b: *mut f32, x_b: *const f32, weight_b: *const f32, dim_b: i32, eps: f32) -> void {
   unsafe {
-    if vx_gpu_block_idx_x() == 0 {
-      vxk_rmsnorm_row(out_a, x_a, weight_a, 0, dim_a, eps);
-    } else {
-      vxk_rmsnorm_row(out_b, x_b, weight_b, 0, dim_b, eps);
+    // One call with this block's arguments: with a call in each branch, Vx a450a22f9 keeps two copies of the
+    // row's code, and the kernel took 2% longer on an H200.
+    let mut out: *mut f32 = out_a;
+    let mut x: *const f32 = x_a;
+    let mut weight: *const f32 = weight_a;
+    let mut dim: i32 = dim_a;
+    if vx_gpu_block_idx_x() != 0 {
+      out = out_b;
+      x = x_b;
+      weight = weight_b;
+      dim = dim_b;
     }
+    vxk_rmsnorm_row(out, x, weight, 0, dim, eps);
     return;
   }
 }

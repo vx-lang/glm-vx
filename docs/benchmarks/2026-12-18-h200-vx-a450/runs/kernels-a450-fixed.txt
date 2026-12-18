@@ -1,0 +1,11 @@
+d8f16: total kernel time 8b95 [318.6, 318.5] ms, a450+fix [318.8, 318.5] ms; median ratio over 44 kernels 1.0000 (min 0.993, max 1.010)
+   spawn_fp8_quant_rows         8b95   495.57 us  a450+fix   495.99 us  1.001
+   gpu_fp8_quant_groups         8b95    39.60 us  a450+fix    39.63 us  1.001
+   gpu_rmsnorm_pair             8b95     2.69 us  a450+fix     2.69 us  1.000
+b16: total kernel time 8b95 [3350.2, 3350.2] ms, a450+fix [3350.0, 3349.4] ms; median ratio over 56 kernels 1.0000 (min 0.970, max 1.015)
+   spawn_fp8_quant_rows         8b95   148.94 us  a450+fix   148.96 us  1.000
+   gpu_fp8_quant_groups         8b95    20.74 us  a450+fix    20.72 us  0.999
+mtp3: total kernel time 8b95 [711.4, 711.4] ms, a450+fix [711.1, 711.3] ms; median ratio over 57 kernels 1.0000 (min 0.995, max 1.018)
+   spawn_fp8_quant_rows         8b95     5.54 us  a450+fix     5.54 us  1.000
+   gpu_fp8_quant_groups         8b95    39.59 us  a450+fix    39.48 us  0.997
+   gpu_rmsnorm_pair             8b95     2.66 us  a450+fix     2.69 us  1.011

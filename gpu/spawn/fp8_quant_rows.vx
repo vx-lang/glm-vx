@@ -26,7 +26,13 @@ macro_rules! fp8_encode {
           }
           let dv_t: f32 = dv_a * dv_s;
           let dv_r: f32 = (dv_t + 8388608.0) - 8388608.0;
-          let mut dv_code: i32 = (dv_e + 7) * 8 + (dv_r as i32) - 8;
+          // A whole number from 0 to 16: llvm.fptosi converts it exactly, with none of the NaN and range tests
+          // of `dv_r as i32` (a float cast saturates since Vx 31953a676), 5% of this kernel's time on an H200.
+          let dv_ri: i32 = mlir!( inputs : (%f = dv_r : f32), returns : i32, dialects : ["llvm"], ensures : [writes_only()]) {
+            %i = llvm.fptosi %f : f32 to i32
+            macro.yield %i : i32
+          };
+          let mut dv_code: i32 = (dv_e + 7) * 8 + dv_ri - 8;
           if dv_v < 0.0 { dv_code = dv_code + 128; }
           if dv_v != dv_v { dv_code = 127; }
           dv_code

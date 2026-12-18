@@ -1,0 +1,7 @@
+glm_decode: uploaded 17108245888 weight bytes
+glm_decode: MTP 64 tokens in 63 steps of up to 3 drafts (62 that drafted): 0 of 183 drafts accepted, 1 tokens a step; steps 522.19934 ms in all (8.288878 ms a token after the first); steps that drafted: median drafts 2.069984 ms, verify 5.84736 ms
+Collecting data...
+Generating '/tmp/nsys-report-48c5.qdstrm'
+[1/1] [0%                          ] trace.nsys-rep[1/1] [0%                          ] trace.nsys-rep[1/1] [=15%                        ] trace.nsys-rep[1/1] [=====31%                    ] trace.nsys-rep[1/1] [========40%                 ] trace.nsys-rep[1/1] [======34%                   ] trace.nsys-rep[1/1] [=====30%                    ] trace.nsys-rep[1/1] [====28%                     ] trace.nsys-rep[1/1] [=======39%                  ] trace.nsys-rep[1/1] [===========50%              ] trace.nsys-rep[1/1] [=============58%            ] trace.nsys-rep[1/1] [===============66%          ] trace.nsys-rep[1/1] [================70%         ] trace.nsys-rep[1/1] [================71%         ] trace.nsys-rep[1/1] [=================73%        ] trace.nsys-rep[1/1] [==================75%       ] trace.nsys-rep[1/1] [==================77%       ] trace.nsys-rep[1/1] [===================79%      ] trace.nsys-rep[1/1] [===================80%      ] trace.nsys-rep[1/1] [===================82%      ] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep
+Generated:
+	/home/ubuntu/vxup/out/mtp3-8b95-a/trace.nsys-rep

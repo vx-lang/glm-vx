@@ -1,0 +1,7 @@
+glm_decode: uploaded 15665466944 weight bytes
+glm_decode: 30064 steps, 5878 launches
+Collecting data...
+Generating '/tmp/nsys-report-9ebb.qdstrm'
+[1/1] [0%                          ] trace.nsys-rep[1/1] [0%                          ] trace.nsys-rep[1/1] [9%                          ] trace.nsys-rep[1/1] [=====31%                    ] trace.nsys-rep[1/1] [===24%                      ] trace.nsys-rep[1/1] [==20%                       ] trace.nsys-rep[1/1] [=====32%                    ] trace.nsys-rep[1/1] [====27%                     ] trace.nsys-rep[1/1] [====26%                     ] trace.nsys-rep[1/1] [========40%                 ] trace.nsys-rep[1/1] [============54%             ] trace.nsys-rep[1/1] [===============67%          ] trace.nsys-rep[1/1] [==================77%       ] trace.nsys-rep[1/1] [===================79%      ] trace.nsys-rep[1/1] [===================81%      ] trace.nsys-rep[1/1] [====================83%     ] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep
+Generated:
+	/home/ubuntu/vxup/out/d30f16-a450-a/trace.nsys-rep

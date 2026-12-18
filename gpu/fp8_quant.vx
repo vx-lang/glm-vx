@@ -32,7 +32,15 @@ fn vxk_fp8_encode(v: f32) -> i32 {
   }
   let t: f32 = a * s;
   let r: f32 = (t + 8388608.0) - 8388608.0;
-  let mut code: i32 = (e + 7) * 8 + (r as i32) - 8;
+  // r is a whole number from 0 to 16, so llvm.fptosi converts it exactly. `r as i32` would also test for NaN and for
+  // a value outside i32 (a float cast saturates since Vx 31953a676): 5% of this kernel's time on an H200.
+  let ri: i32 = unsafe {
+    mlir!( inputs : (%f = r : f32), returns : i32, dialects : ["llvm"], ensures : [writes_only()]) {
+      %i = llvm.fptosi %f : f32 to i32
+      macro.yield %i : i32
+    }
+  };
+  let mut code: i32 = (e + 7) * 8 + ri - 8;
   if v < 0.0 { code = code + 128; }
   return code;
 }
