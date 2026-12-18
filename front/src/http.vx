@@ -42,8 +42,8 @@ enum HttpError {
   Refused(u32, Vec<u8>),
 }
 
-fn refuse(status : u32, message : Vec<u8>) -> Result<HttpRequest, HttpError> {
-  return Result<HttpRequest, HttpError>::Err(HttpError::Refused(status, message));
+fn refuse<T>(status : u32, message : Vec<u8>) -> Result<T, HttpError> {
+  return Result<T, HttpError>::Err(HttpError::Refused(status, message));
 }
 
 fn lower(b : u8) -> u8 {
@@ -67,7 +67,7 @@ fn is_word(bytes : &Vec<u8>, from : i32, to : i32, word : &Vec<u8>) -> bool {
 }
 
 // The index of "\r\n\r\n" in `bytes`, or -1.
-fn head_end(bytes : &Vec<u8>) -> i32 {
+pub fn head_end(bytes : &Vec<u8>) -> i32 {
   let mut i = 0;
   while i + 3 < bytes.len() {
     if bytes[i] == 13u8 && bytes[i + 1] == 10u8 && bytes[i + 2] == 13u8 && bytes[i + 3] == 10u8 {
@@ -107,7 +107,7 @@ pub fn read_more(s : &mut TcpStream, pending : &mut Vec<u8>, seconds : u64) -> i
 }
 
 // Remove the first `n` bytes of `pending`.
-fn drop_front(pending : &mut Vec<u8>, n : i32) -> void {
+pub fn drop_front(pending : &mut Vec<u8>, n : i32) -> void {
   let mut rest = Vec<u8>::with_capacity(pending.len() - n);
   for i in n..pending.len() {
     rest.push(pending[i]);
@@ -123,24 +123,30 @@ fn slice(bytes : &Vec<u8>, from : i32, to : i32) -> Vec<u8> {
   return out;
 }
 
-// The next request on the connection. `pending` holds the bytes read past the last one.
-pub fn read_request(s : &mut TcpStream, pending : &mut Vec<u8>) -> Result<HttpRequest, HttpError> {
-  let mut end = head_end(pending);
-  while end < 0 {
-    if pending.len() > max_head() {
-      return refuse(431u32, lit("request header fields too large" as *const u8, 31));
-    }
-    let got = read_more(s, pending, 30u64);
-    if got == 0 && pending.len() == 0 {
-      return Result<HttpRequest, HttpError>::Err(HttpError::Closed);
-    }
-    if got <= 0 {
-      return Result<HttpRequest, HttpError>::Err(HttpError::Broken);
-    }
-    end = head_end(pending);
-  }
+// The request whose head is `pending[..end + 4]`, where `end` is the index of its "\r\n\r\n" (head_end),
+// with no body yet, and the length of its body (-1 for no Content-Length); or the reply that refuses it.
+pub fn parse_head(pending : &Vec<u8>, end : i32) -> Result<(HttpRequest, i32), HttpError> {
   if end > max_head() {
-    return refuse(431u32, lit("request header fields too large" as *const u8, 31));
+    return refuse<(HttpRequest, i32)>(431u32, lit("request header fields too large", 31));
+  }
+  // Each line ends in CRLF, and no other control byte comes but a tab in a header: RFC 9110, 5.5 has a
+  // recipient refuse a CR, LF or NUL in a field, and RFC 9112, 3 a request line with one. A proxy in
+  // front that took a bare LF for a line's end would see other requests than these.
+  let mut first_line = true;
+  for i in 0..end + 2 {
+    let b = pending[i];
+    let bare_cr = b == 13u8 && pending[i + 1] != 10u8;
+    let bare_lf = b == 10u8 && (i == 0 || pending[i - 1] != 13u8);
+    let control = b < 32u8 && b != 13u8 && b != 10u8 && (b != 9u8 || first_line);
+    if bare_cr || bare_lf || control || b == 127u8 {
+      if first_line {
+        return refuse<(HttpRequest, i32)>(400u32, lit("bad request line", 16));
+      }
+      return refuse<(HttpRequest, i32)>(400u32, lit("bad header", 10));
+    }
+    if b == 13u8 {
+      first_line = false;
+    }
   }
   // The request line: METHOD SP PATH SP HTTP/1.x
   let mut line_end = 0;
@@ -156,16 +162,16 @@ pub fn read_request(s : &mut TcpStream, pending : &mut Vec<u8>) -> Result<HttpRe
       } else if sp2 < 0 {
         sp2 = i;
       } else {
-        return refuse(400u32, lit("bad request line" as *const u8, 16));
+        return refuse<(HttpRequest, i32)>(400u32, lit("bad request line", 16));
       }
     }
   }
   if sp1 <= 0 || sp2 <= sp1 + 1 || line_end - sp2 != 9 {
-    return refuse(400u32, lit("bad request line" as *const u8, 16));
+    return refuse<(HttpRequest, i32)>(400u32, lit("bad request line", 16));
   }
-  let http10 = is_word(pending, sp2 + 1, line_end, &lit("HTTP/1.0" as *const u8, 8));
-  if !http10 && !is_word(pending, sp2 + 1, line_end, &lit("HTTP/1.1" as *const u8, 8)) {
-    return refuse(505u32, lit("HTTP version not supported" as *const u8, 26));
+  let http10 = is_word(pending, sp2 + 1, line_end, &lit("HTTP/1.0", 8));
+  if !http10 && !is_word(pending, sp2 + 1, line_end, &lit("HTTP/1.1", 8)) {
+    return refuse<(HttpRequest, i32)>(505u32, lit("HTTP version not supported", 26));
   }
   let method = slice(pending, 0, sp1);
   let path = slice(pending, sp1 + 1, sp2);
@@ -184,7 +190,7 @@ pub fn read_request(s : &mut TcpStream, pending : &mut Vec<u8>) -> Result<HttpRe
     }
     count = count + 1;
     if count > max_headers() {
-      return refuse(431u32, lit("too many headers" as *const u8, 16));
+      return refuse<(HttpRequest, i32)>(431u32, lit("too many headers", 16));
     }
     let mut colon = -1;
     for i in at..stop {
@@ -195,7 +201,7 @@ pub fn read_request(s : &mut TcpStream, pending : &mut Vec<u8>) -> Result<HttpRe
     // A name has no space before its colon (RFC 9112, 5.1), and no line folding.
     if colon <= at || pending[colon - 1] == 32u8 || pending[colon - 1] == 9u8 || pending[at] == 32u8
        || pending[at] == 9u8 {
-      return refuse(400u32, lit("bad header" as *const u8, 10));
+      return refuse<(HttpRequest, i32)>(400u32, lit("bad header", 10));
     }
     let mut v0 = colon + 1;
     while v0 < stop && (pending[v0] == 32u8 || pending[v0] == 9u8) {
@@ -205,105 +211,125 @@ pub fn read_request(s : &mut TcpStream, pending : &mut Vec<u8>) -> Result<HttpRe
     while v1 > v0 && (pending[v1 - 1] == 32u8 || pending[v1 - 1] == 9u8) {
       v1 = v1 - 1;
     }
-    if is_word(pending, at, colon, &lit("content-length" as *const u8, 14)) {
+    if is_word(pending, at, colon, &lit("content-length", 14)) {
       if v1 == v0 || v1 - v0 > 9 {
-        return refuse(400u32, lit("bad Content-Length" as *const u8, 18));
+        return refuse<(HttpRequest, i32)>(400u32, lit("bad Content-Length", 18));
       }
       let mut n = 0;
       for i in v0..v1 {
         if pending[i] < 48u8 || pending[i] > 57u8 {
-          return refuse(400u32, lit("bad Content-Length" as *const u8, 18));
+          return refuse<(HttpRequest, i32)>(400u32, lit("bad Content-Length", 18));
         }
         n = n * 10 + ((pending[i] - 48u8) as i32);
       }
       if length >= 0 && length != n {
-        return refuse(400u32, lit("bad Content-Length" as *const u8, 18));
+        return refuse<(HttpRequest, i32)>(400u32, lit("bad Content-Length", 18));
       }
       length = n;
-    } else if is_word(pending, at, colon, &lit("transfer-encoding" as *const u8, 17)) {
-      return refuse(400u32, lit("chunked request bodies unsupported" as *const u8, 34));
-    } else if is_word(pending, at, colon, &lit("connection" as *const u8, 10)) {
-      if is_word(pending, v0, v1, &lit("close" as *const u8, 5)) {
+    } else if is_word(pending, at, colon, &lit("transfer-encoding", 17)) {
+      return refuse<(HttpRequest, i32)>(400u32, lit("chunked request bodies unsupported", 34));
+    } else if is_word(pending, at, colon, &lit("connection", 10)) {
+      if is_word(pending, v0, v1, &lit("close", 5)) {
         close = true;
-      } else if is_word(pending, v0, v1, &lit("keep-alive" as *const u8, 10)) {
+      } else if is_word(pending, v0, v1, &lit("keep-alive", 10)) {
         close = false;
       }
     }
     at = stop + 2;
   }
+  let request = HttpRequest { method : method, path : path, body : Vec<u8>::new(), close : close };
+  return Result<(HttpRequest, i32), HttpError>::Ok((request, length));
+}
+
+// The next request on the connection. `pending` holds the bytes read past the last one.
+pub fn read_request(s : &mut TcpStream, pending : &mut Vec<u8>) -> Result<HttpRequest, HttpError> {
+  let mut end = head_end(pending);
+  while end < 0 {
+    if pending.len() > max_head() {
+      return refuse<HttpRequest>(431u32, lit("request header fields too large", 31));
+    }
+    let got = read_more(s, pending, 30u64);
+    if got == 0 && pending.len() == 0 {
+      return Result<HttpRequest, HttpError>::Err(HttpError::Closed);
+    }
+    if got <= 0 {
+      return Result<HttpRequest, HttpError>::Err(HttpError::Broken);
+    }
+    end = head_end(pending);
+  }
+  let (mut request, length) = parse_head(pending, end)?;
   drop_front(pending, end + 4);
-  let mut body = Vec<u8>::new();
   if length > 0 {
     if length > max_body() {
-      return refuse(400u32, lit("body must be 1..1048576 bytes" as *const u8, 29));
+      return refuse<HttpRequest>(400u32, lit("body must be 1..1048576 bytes", 29));
     }
     while pending.len() < length {
       if read_more(s, pending, 30u64) <= 0 {
         return Result<HttpRequest, HttpError>::Err(HttpError::Broken);
       }
     }
-    body = slice(pending, 0, length);
+    request.body = slice(pending, 0, length);
     drop_front(pending, length);
   }
-  return Result<HttpRequest, HttpError>::Ok(HttpRequest { method : method, path : path, body : body, close : close });
+  return Result<HttpRequest, HttpError>::Ok(request);
 }
 
 fn reason(status : u32) -> Vec<u8> {
   if status == 200u32 {
-    return lit("OK" as *const u8, 2);
+    return lit("OK", 2);
   }
   if status == 400u32 {
-    return lit("Bad Request" as *const u8, 11);
+    return lit("Bad Request", 11);
   }
   if status == 404u32 {
-    return lit("Not Found" as *const u8, 9);
+    return lit("Not Found", 9);
   }
   if status == 429u32 {
-    return lit("Too Many Requests" as *const u8, 17);
+    return lit("Too Many Requests", 17);
   }
   if status == 431u32 {
-    return lit("Request Header Fields Too Large" as *const u8, 31);
+    return lit("Request Header Fields Too Large", 31);
   }
   if status == 501u32 {
-    return lit("Not Implemented" as *const u8, 15);
+    return lit("Not Implemented", 15);
   }
   if status == 505u32 {
-    return lit("HTTP Version Not Supported" as *const u8, 26);
+    return lit("HTTP Version Not Supported", 26);
   }
-  return lit("Internal Server Error" as *const u8, 21);
+  return lit("Internal Server Error", 21);
 }
 
 // The status line and the common headers, without the blank line that ends them.
 pub fn head(status : u32, content_type : Vec<u8>) -> Vec<u8> {
-  let mut out = lit("HTTP/1.1 " as *const u8, 9);
+  let mut out = lit("HTTP/1.1 ", 9);
   put_int(&mut out, status as u64);
   out.push(32u8);
   put_bytes(&mut out, &reason(status));
-  put_bytes(&mut out, &lit("\r\nServer: glm-vx-front\r\nContent-Type: " as *const u8, 38));
+  put_bytes(&mut out, &lit("\r\nServer: glm-vx-front\r\nContent-Type: ", 38));
   put_bytes(&mut out, &content_type);
-  put_bytes(&mut out, &lit("\r\n" as *const u8, 2));
+  put_bytes(&mut out, &lit("\r\n", 2));
   return out;
 }
 
 // A JSON reply: the headers, Content-Length and the body.
 pub fn json_reply(status : u32, body : &Vec<u8>, close : bool) -> Vec<u8> {
-  let mut out = head(status, lit("application/json" as *const u8, 16));
+  let mut out = head(status, lit("application/json", 16));
   if status == 429u32 {
-    put_bytes(&mut out, &lit("Retry-After: 1\r\n" as *const u8, 16));
+    put_bytes(&mut out, &lit("Retry-After: 1\r\n", 16));
   }
   if close {
-    put_bytes(&mut out, &lit("Connection: close\r\n" as *const u8, 19));
+    put_bytes(&mut out, &lit("Connection: close\r\n", 19));
   }
-  put_bytes(&mut out, &lit("Content-Length: " as *const u8, 16));
+  put_bytes(&mut out, &lit("Content-Length: ", 16));
   put_int(&mut out, body.len() as u64);
-  put_bytes(&mut out, &lit("\r\n\r\n" as *const u8, 4));
+  put_bytes(&mut out, &lit("\r\n\r\n", 4));
   put_bytes(&mut out, body);
   return out;
 }
 
 // {"error": message}
 pub fn error_body(message : &Vec<u8>) -> Vec<u8> {
-  let mut out = lit("{\"error\": " as *const u8, 10);
+  let mut out = lit("{\"error\": ", 10);
   put_string(&mut out, message);
   out.push(125u8);
   return out;

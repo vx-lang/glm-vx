@@ -298,17 +298,17 @@ fn file_size(f : &mut File) -> i64 {
 fn open_in(folder : &Folder, name : &Vec<u8>) -> Result<File, Vec<u8>> {
   let path = match String::from_utf8(name) {
     Result<String, Utf8Error>::Ok(s) => { s }
-    Result<String, Utf8Error>::Err(_e) => { return fail<File>(about(lit("a file name is not UTF-8:" as *const u8, 25), name)); }
+    Result<String, Utf8Error>::Err(_e) => { return fail<File>(about(lit("a file name is not UTF-8:", 25), name)); }
   };
   match folder.open_file(&path) {
     Result<File, FileError>::Ok(f) => { return Result<File, Vec<u8>>::Ok(f); }
     Result<File, FileError>::Err(e) => {
       match e {
-        FileError::NotFound => { return fail<File>(about(lit("no file" as *const u8, 7), name)); }
+        FileError::NotFound => { return fail<File>(about(lit("no file", 7), name)); }
         FileError::NotInFolder => {
-          return fail<File>(about(lit("not a plain file in the folder (a symbolic link?):" as *const u8, 50), name));
+          return fail<File>(about(lit("not a plain file in the folder (a symbolic link?):", 50), name));
         }
-        _ => { return fail<File>(about(lit("cannot open" as *const u8, 11), name)); }
+        _ => { return fail<File>(about(lit("cannot open", 11), name)); }
       }
     }
   }
@@ -318,11 +318,11 @@ fn open_in(folder : &Folder, name : &Vec<u8>) -> Result<File, Vec<u8>> {
 fn read_json(f : &mut File, name : &Vec<u8>) -> Result<Json, Vec<u8>> {
   let size = file_size(f);
   if size < 0i64 || size > (max_json() as i64) {
-    return fail<Json>(about(lit("too big or unreadable:" as *const u8, 22), name));
+    return fail<Json>(about(lit("too big or unreadable:", 22), name));
   }
   let bytes = match read_bytes(f, size as i32) {
     Result<Vec<u8>, FileError>::Ok(b) => { b }
-    Result<Vec<u8>, FileError>::Err(_e) => { return fail<Json>(about(lit("cannot read" as *const u8, 11), name)); }
+    Result<Vec<u8>, FileError>::Err(_e) => { return fail<Json>(about(lit("cannot read", 11), name)); }
   };
   return parse_unique(bytes, name);
 }
@@ -336,10 +336,10 @@ struct Json {
 fn parse_unique(bytes : Vec<u8>, name : &Vec<u8>) -> Result<Json, Vec<u8>> {
   let value = match parse(&bytes) {
     Result<Value, JsonError>::Ok(v) => { v }
-    Result<Value, JsonError>::Err(_e) => { return fail<Json>(about(lit("not JSON:" as *const u8, 9), name)); }
+    Result<Value, JsonError>::Err(_e) => { return fail<Json>(about(lit("not JSON:", 9), name)); }
   };
   if !unique_keys(&value) {
-    return fail<Json>(about(lit("a key twice in an object:" as *const u8, 25), name));
+    return fail<Json>(about(lit("a key twice in an object:", 25), name));
   }
   return Result<Json, Vec<u8>>::Ok(Json { value: value, input: bytes });
 }
@@ -360,7 +360,7 @@ struct Shard {
 
 // checkpoint.py's DTYPE_BYTES, in the table's order (0 F32 .. 6 I64), as names and sizes.
 fn dtype_code(t : &Vec<u8>) -> i32 {
-  let names = lit("F32 F16 BF16 F8_E4M3 F8_E4M3FN I32 I64" as *const u8, 38);
+  let names = lit("F32 F16 BF16 F8_E4M3 F8_E4M3FN I32 I64", 38);
   let mut code = 0;
   let mut start = 0;
   for i in 0..(names.len() + 1) {
@@ -484,12 +484,12 @@ fn is_metadata(v : &Value) -> bool {
 
 // Add the tensor `name` with entry `spec` to `s`, or say what is wrong with it.
 fn add_tensor(s : &mut Shard, name : &Vec<u8>, spec : &Value, input : &Vec<u8>, data_size : i64) -> Result<i32, Vec<u8>> {
-  let bad = about(lit("an invalid tensor entry" as *const u8, 23), name);
+  let bad = about(lit("an invalid tensor entry", 23), name);
   match spec {
     Value::Object(fields) => {
-      let d = member(fields, &lit("dtype" as *const u8, 5));
-      let sh = member(fields, &lit("shape" as *const u8, 5));
-      let o = member(fields, &lit("data_offsets" as *const u8, 12));
+      let d = member(fields, &lit("dtype", 5));
+      let sh = member(fields, &lit("shape", 5));
+      let o = member(fields, &lit("data_offsets", 12));
       if name.len() == 0 || fields.len() != 3 || d < 0 || sh < 0 || o < 0 {
         return fail<i32>(bad);
       }
@@ -498,25 +498,25 @@ fn add_tensor(s : &mut Shard, name : &Vec<u8>, spec : &Value, input : &Vec<u8>, 
         _ => { -1 }
       };
       if code < 0 {
-        return fail<i32>(about(lit("an unsupported dtype for" as *const u8, 24), name));
+        return fail<i32>(about(lit("an unsupported dtype for", 24), name));
       }
       let shape = shape_of(&fields[sh].value, input);
       if !shape.ok {
-        return fail<i32>(about(lit("an invalid shape for" as *const u8, 20), name));
+        return fail<i32>(about(lit("an invalid shape for", 20), name));
       }
       let offsets = offsets_of(&fields[o].value, input);
       if !offsets.ok {
-        return fail<i32>(about(lit("invalid offsets for" as *const u8, 19), name));
+        return fail<i32>(about(lit("invalid offsets for", 19), name));
       }
       let start = offsets.dims[0];
       let end = offsets.dims[1];
       if start < 0i64 || end < start || end > data_size {
-        return fail<i32>(about(lit("out-of-bounds offsets for" as *const u8, 25), name));
+        return fail<i32>(about(lit("out-of-bounds offsets for", 25), name));
       }
       let n = elements(&shape.dims);
       let size = dtype_bytes(code);
       if n < 0i64 || (end - start) % size != 0i64 || (end - start) / size != n {
-        return fail<i32>(about(lit("a byte count that does not match the shape and dtype for" as *const u8, 56), name));
+        return fail<i32>(about(lit("a byte count that does not match the shape and dtype for", 56), name));
       }
       if add_name(&mut s.tensors, name) < 0 {
         return fail<i32>(bad);
@@ -576,11 +576,11 @@ fn header_members(s : &mut Shard, v : &Value, input : &Vec<u8>, data_size : i64)
   match v {
     Value::Object(members) => {
       s.tensors = new_names(members.len());
-      let meta = lit("__metadata__" as *const u8, 12);
+      let meta = lit("__metadata__", 12);
       for i in 0..members.len() {
         if same(&members[i].key, &meta) {
           if !is_metadata(&members[i].value) {
-            return fail<i32>(about(lit("metadata that is not strings in" as *const u8, 31), &s.name));
+            return fail<i32>(about(lit("metadata that is not strings in", 31), &s.name));
           }
         } else {
           let _added = add_tensor(s, &members[i].key, &members[i].value, input, data_size)?;
@@ -588,7 +588,7 @@ fn header_members(s : &mut Shard, v : &Value, input : &Vec<u8>, data_size : i64)
       }
       return Result<i32, Vec<u8>>::Ok(0);
     }
-    _ => { return fail<i32>(about(lit("a header that is not an object in" as *const u8, 33), &s.name)); }
+    _ => { return fail<i32>(about(lit("a header that is not an object in", 33), &s.name)); }
   }
 }
 
@@ -597,22 +597,22 @@ fn read_shard(folder : &Folder, name : &Vec<u8>) -> Result<Shard, Vec<u8>> {
   let mut f = open_in(folder, name)?;
   let size = file_size(&mut f);
   if size < 8i64 {
-    return fail<Shard>(about(lit("a truncated length prefix in" as *const u8, 28), name));
+    return fail<Shard>(about(lit("a truncated length prefix in", 28), name));
   }
   let prefix = match read_bytes(&mut f, 8) {
     Result<Vec<u8>, FileError>::Ok(b) => { b }
-    Result<Vec<u8>, FileError>::Err(_e) => { return fail<Shard>(about(lit("cannot read" as *const u8, 11), name)); }
+    Result<Vec<u8>, FileError>::Err(_e) => { return fail<Shard>(about(lit("cannot read", 11), name)); }
   };
   let length = get_u64(&prefix, 0);
   if prefix.len() != 8 || length < 2u64 || length > (max_header() as u64) || length > ((size - 8i64) as u64) {
-    return fail<Shard>(about(lit("an invalid header length in" as *const u8, 27), name));
+    return fail<Shard>(about(lit("an invalid header length in", 27), name));
   }
   let header = match read_bytes(&mut f, length as i32) {
     Result<Vec<u8>, FileError>::Ok(b) => { b }
-    Result<Vec<u8>, FileError>::Err(_e) => { return fail<Shard>(about(lit("cannot read" as *const u8, 11), name)); }
+    Result<Vec<u8>, FileError>::Err(_e) => { return fail<Shard>(about(lit("cannot read", 11), name)); }
   };
   if header.len() != (length as i32) || header[0] != 123u8 {
-    return fail<Shard>(about(lit("a header that does not begin with '{' in" as *const u8, 40), name));
+    return fail<Shard>(about(lit("a header that does not begin with '{' in", 40), name));
   }
   let json = parse_unique(header, name)?;
   let data_start = 8i64 + (length as i64);
@@ -624,12 +624,12 @@ fn read_shard(folder : &Folder, name : &Vec<u8>) -> Result<Shard, Vec<u8>> {
   let mut cursor = 0i64;
   for k in 0..order.len() {
     if s.starts[order[k]] != cursor {
-      return fail<Shard>(about(lit("an overlap or a gap before" as *const u8, 26), &s.tensors.names[order[k]]));
+      return fail<Shard>(about(lit("an overlap or a gap before", 26), &s.tensors.names[order[k]]));
     }
     cursor = s.ends[order[k]];
   }
   if cursor != size - data_start {
-    return fail<Shard>(about(lit("unclaimed bytes at the end of" as *const u8, 29), name));
+    return fail<Shard>(about(lit("unclaimed bytes at the end of", 29), name));
   }
   return Result<Shard, Vec<u8>>::Ok(s);
 }
@@ -638,7 +638,7 @@ fn read_shard(folder : &Folder, name : &Vec<u8>) -> Result<Shard, Vec<u8>> {
 
 // A shard's name as checkpoint.py's _shard_path takes it: a plain file name ending in .safetensors.
 fn safe_shard_name(name : &Vec<u8>) -> bool {
-  let ending = lit(".safetensors" as *const u8, 12);
+  let ending = lit(".safetensors", 12);
   if name.len() < ending.len() {
     return false;
   }
@@ -665,7 +665,7 @@ struct WeightMap {
 fn check_metadata(v : &Value, input : &Vec<u8>) -> bool {
   match v {
     Value::Object(meta) => {
-      let total = member(meta, &lit("total_size" as *const u8, 10));
+      let total = member(meta, &lit("total_size", 10));
       if total < 0 {
         return true;
       }
@@ -684,7 +684,7 @@ fn weight_map(v : &Value) -> Result<WeightMap, Vec<u8>> {
   match v {
     Value::Object(entries) => {
       if entries.len() == 0 {
-        return fail<WeightMap>(lit("the index's weight_map is empty" as *const u8, 31));
+        return fail<WeightMap>(lit("the index's weight_map is empty", 31));
       }
       let mut map = WeightMap { names: Vec<Vec<u8>>::with_capacity(entries.len()), shard_of: Vec<i32>::with_capacity(entries.len()),
                                 shards: new_names(entries.len()) };
@@ -692,10 +692,10 @@ fn weight_map(v : &Value) -> Result<WeightMap, Vec<u8>> {
         let name = &entries[i].key;
         let shard = match &entries[i].value {
           Value::Text(t) => { copy(t) }
-          _ => { return fail<WeightMap>(about(lit("the index names no shard file for" as *const u8, 33), name)); }
+          _ => { return fail<WeightMap>(about(lit("the index names no shard file for", 33), name)); }
         };
         if name.len() == 0 || !safe_shard_name(&shard) {
-          return fail<WeightMap>(about(lit("an unsafe shard file name:" as *const u8, 26), &shard));
+          return fail<WeightMap>(about(lit("an unsafe shard file name:", 26), &shard));
         }
         let mut s = find_name(&map.shards, &shard);
         if s < 0 {
@@ -706,15 +706,15 @@ fn weight_map(v : &Value) -> Result<WeightMap, Vec<u8>> {
       }
       return Result<WeightMap, Vec<u8>>::Ok(map);
     }
-    _ => { return fail<WeightMap>(lit("the index has no weight_map object" as *const u8, 34)); }
+    _ => { return fail<WeightMap>(lit("the index has no weight_map object", 34)); }
   }
 }
 
 fn index_map(v : &Value, input : &Vec<u8>) -> Result<WeightMap, Vec<u8>> {
   match v {
     Value::Object(top) => {
-      let w = member(top, &lit("weight_map" as *const u8, 10));
-      let m = member(top, &lit("metadata" as *const u8, 8));
+      let w = member(top, &lit("weight_map", 10));
+      let m = member(top, &lit("metadata", 8));
       let mut known = 0;
       if w >= 0 {
         known = known + 1;
@@ -723,14 +723,14 @@ fn index_map(v : &Value, input : &Vec<u8>) -> Result<WeightMap, Vec<u8>> {
         known = known + 1;
       }
       if w < 0 || top.len() != known {
-        return fail<WeightMap>(lit("the index has fields other than weight_map and metadata, or no weight_map" as *const u8, 73));
+        return fail<WeightMap>(lit("the index has fields other than weight_map and metadata, or no weight_map", 73));
       }
       if m >= 0 && !check_metadata(&top[m].value, input) {
-        return fail<WeightMap>(lit("the index's metadata is not an object with a nonnegative integer total_size" as *const u8, 75));
+        return fail<WeightMap>(lit("the index's metadata is not an object with a nonnegative integer total_size", 75));
       }
       return weight_map(&top[w].value);
     }
-    _ => { return fail<WeightMap>(lit("the index is not an object" as *const u8, 26)); }
+    _ => { return fail<WeightMap>(lit("the index is not an object", 26)); }
   }
 }
 
@@ -739,10 +739,10 @@ fn index_map(v : &Value, input : &Vec<u8>) -> Result<WeightMap, Vec<u8>> {
 fn config_tree(out : &mut Vec<u8>, json : &Json) -> Result<i32, Vec<u8>> {
   match &json.value {
     Value::Object(_members) => {}
-    _ => { return fail<i32>(lit("config.json is not an object" as *const u8, 28)); }
+    _ => { return fail<i32>(lit("config.json is not an object", 28)); }
   }
   if !put_tree(out, &json.value, &json.input) {
-    return fail<i32>(lit("config.json has an integer past 64 bits" as *const u8, 39));
+    return fail<i32>(lit("config.json has an integer past 64 bits", 39));
   }
   return Result<i32, Vec<u8>>::Ok(0);
 }
@@ -767,13 +767,13 @@ fn put_tensor(out : &mut Vec<u8>, name : &Vec<u8>, shard : i32, s : &Shard, t : 
 
 // The folder's table (docs/MODEL-TABLE.md), or what is wrong with the folder.
 pub fn read_model(folder : &Folder) -> Result<Vec<u8>, Vec<u8>> {
-  let mut out = lit("glm-vx-table 1\n" as *const u8, 15);
-  let config_name = lit("config.json" as *const u8, 11);
+  let mut out = lit("glm-vx-table 1\n", 15);
+  let config_name = lit("config.json", 11);
   let mut config_file = open_in(folder, &config_name)?;
   let config = read_json(&mut config_file, &config_name)?;
   let _c = config_tree(&mut out, &config)?;
-  let index_name = lit("model.safetensors.index.json" as *const u8, 28);
-  let single = lit("model.safetensors" as *const u8, 17);
+  let index_name = lit("model.safetensors.index.json", 28);
+  let single = lit("model.safetensors", 17);
   let mut shards = Vec<Shard>::new();
   let mut names = Vec<Vec<u8>>::new();
   let mut shard_of = Vec<i32>::new();
@@ -820,7 +820,7 @@ pub fn read_model(folder : &Folder) -> Result<Vec<u8>, Vec<u8>> {
     let k = shard_of[i];
     let t = find_name(&shards[k].tensors, &names[i]);
     if t < 0 {
-      return fail<Vec<u8>>(about(about(lit("the index puts a tensor in a shard that lacks it:" as *const u8, 49), &names[i]),
+      return fail<Vec<u8>>(about(about(lit("the index puts a tensor in a shard that lacks it:", 49), &names[i]),
                                  &shards[k].name));
     }
     put_tensor(&mut out, &names[i], k, &shards[k], t);

@@ -51,7 +51,7 @@ fn bad<T>(what : Vec<u8>) -> Result<T, Vec<u8>> {
 }
 
 fn short_table<T>() -> Result<T, Vec<u8>> {
-  return bad<T>(lit("the model table is cut short" as *const u8, 28));
+  return bad<T>(lit("the model table is cut short", 28));
 }
 
 fn take_u8(b : &Vec<u8>, c : &mut Cursor) -> Result<u8, Vec<u8>> {
@@ -108,7 +108,7 @@ fn take_text(b : &Vec<u8>, c : &mut Cursor) -> Result<Vec<u8>, Vec<u8>> {
 
 fn take_tree(b : &Vec<u8>, c : &mut Cursor, depth : i32) -> Result<Tree, Vec<u8>> {
   if depth > 64 {
-    return bad<Tree>(lit("the model table nests too deep" as *const u8, 30));
+    return bad<Tree>(lit("the model table nests too deep", 30));
   }
   let tag = take_u8(b, c)?;
   if tag == 0u8 {
@@ -151,18 +151,18 @@ fn take_tree(b : &Vec<u8>, c : &mut Cursor, depth : i32) -> Result<Tree, Vec<u8>
     }
     return Result<Tree, Vec<u8>>::Ok(Tree::Object(entries));
   }
-  return bad<Tree>(lit("the model table has an unknown tag" as *const u8, 34));
+  return bad<Tree>(lit("the model table has an unknown tag", 34));
 }
 
 // The table that read_model wrote, or what is wrong with it.
 pub fn decode_table(b : &Vec<u8>) -> Result<Table, Vec<u8>> {
-  let magic = lit("glm-vx-table 1\n" as *const u8, 15);
+  let magic = lit("glm-vx-table 1\n", 15);
   if b.len() < 15 {
     return short_table<Table>();
   }
   for k in 0..15 {
     if b[k] != magic[k] {
-      return bad<Table>(lit("not a model table" as *const u8, 17));
+      return bad<Table>(lit("not a model table", 17));
     }
   }
   let mut c = Cursor { at : 15 };
@@ -190,13 +190,13 @@ pub fn decode_table(b : &Vec<u8>) -> Result<Table, Vec<u8>> {
     let start = take_u64(b, &mut c)?;
     let end = take_u64(b, &mut c)?;
     if shard as i32 >= shard_count || shard as i64 >= 2147483647i64 {
-      return bad<Table>(lit("a tensor names a shard the table lacks" as *const u8, 38));
+      return bad<Table>(lit("a tensor names a shard the table lacks", 38));
     }
     tensors.push(TensorInfo { name : name, shard : shard as i32, dtype : dtype as i32, dims : dims,
                               start : start as i64, end : end as i64 });
   }
   if c.at != b.len() {
-    return bad<Table>(lit("the model table has bytes after its end" as *const u8, 39));
+    return bad<Table>(lit("the model table has bytes after its end", 39));
   }
   return Result<Table, Vec<u8>>::Ok(Table { config : config, shards : shards, tensors : tensors });
 }
@@ -226,7 +226,7 @@ impl Table {
 }
 
 fn missing(key : &Vec<u8>) -> Vec<u8> {
-  let mut what = lit("config.json lacks or mistypes " as *const u8, 30);
+  let mut what = lit("config.json lacks or mistypes ", 30);
   for i in 0..key.len() {
     what.push(key[i]);
   }
@@ -264,7 +264,7 @@ fn float_value(tree : &Tree) -> Result<f64, i32> {
 
 impl Table {
   /// config.json's integer at `key`.
-  pub fn config_int(self : &Table, p : *const u8, n : i32) -> Result<i64, Vec<u8>>
+  pub fn config_int(self : &Table, p : *const i8, n : i32) -> Result<i64, Vec<u8>>
   requires valid(p, n)
   requires initialized(p, n)
   {
@@ -285,7 +285,7 @@ impl Table {
   }
 
   /// config.json's `key` as a bool: true only when it holds `true` (absent or anything else: false).
-  pub fn config_bool(self : &Table, p : *const u8, n : i32) -> bool
+  pub fn config_bool(self : &Table, p : *const i8, n : i32) -> bool
   requires valid(p, n)
   requires initialized(p, n)
   {
@@ -306,7 +306,7 @@ impl Table {
   }
 
   /// config.json's number at `key` (an integer or not).
-  pub fn config_float(self : &Table, p : *const u8, n : i32) -> Result<f64, Vec<u8>>
+  pub fn config_float(self : &Table, p : *const i8, n : i32) -> Result<f64, Vec<u8>>
   requires valid(p, n)
   requires initialized(p, n)
   {
@@ -328,8 +328,8 @@ impl Table {
 
   /// rope_parameters.rope_theta, else rope_theta, else 10000 (glm_vx/model.py's order).
   pub fn rope_theta(self : &Table) -> f64 {
-    let params = lit("rope_parameters" as *const u8, 15);
-    let theta = lit("rope_theta" as *const u8, 10);
+    let params = lit("rope_parameters", 15);
+    let theta = lit("rope_theta", 10);
     let i = entry_of(&self.config, &params);
     match &self.config {
       Tree::Object(entries) => {
@@ -361,7 +361,7 @@ impl Table {
   }
 
   /// config.json's integer or list of integers at `key`, as a list (eos_token_id; absent: empty).
-  pub fn config_int_list(self : &Table, p : *const u8, n : i32) -> Result<Vec<i64>, Vec<u8>>
+  pub fn config_int_list(self : &Table, p : *const i8, n : i32) -> Result<Vec<i64>, Vec<u8>>
   requires valid(p, n)
   requires initialized(p, n)
   {
@@ -396,7 +396,7 @@ impl Table {
   }
 
   /// config.json's list of texts at `key` (indexer_types, mlp_layer_types).
-  pub fn config_texts(self : &Table, p : *const u8, n : i32) -> Result<Vec<Vec<u8>>, Vec<u8>>
+  pub fn config_texts(self : &Table, p : *const i8, n : i32) -> Result<Vec<Vec<u8>>, Vec<u8>>
   requires valid(p, n)
   requires initialized(p, n)
   {

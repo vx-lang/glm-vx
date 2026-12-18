@@ -1,0 +1,44 @@
+// What the fuzz targets share: libFuzzer's input as bytes, and the bytes of small-tokenizer.json, which
+// the shim that front/fuzz/build.sh writes carries. Trusted code: the targets are not in `front`.
+import std::vec;
+
+extern "C" {
+  fn fuzz_fixture_size() -> i64;
+  fn fuzz_fixture_data() -> *const u8;
+}
+
+/// The `len` bytes at `data`: libFuzzer's input.
+pub fn input_of(data : *const u8, len : i64) -> Vec<u8> {
+  let mut bytes = Vec<u8>::new();
+  let mut i = 0i64;
+  while i < len {
+    bytes.push(unsafe { data[i] });
+    i = i + 1i64;
+  }
+  return bytes;
+}
+
+/// The bytes of front/fuzz/small-tokenizer.json.
+pub fn fixture() -> Vec<u8> {
+  let size = unsafe { fuzz_fixture_size() };
+  let data = unsafe { fuzz_fixture_data() };
+  return input_of(data, size);
+}
+
+pub fn same(a : &Vec<u8>, b : &Vec<u8>) -> bool {
+  if a.len() != b.len() {
+    return false;
+  }
+  for i in 0..a.len() {
+    if a[i] != b[i] {
+      return false;
+    }
+  }
+  return true;
+}
+
+pub fn append(out : &mut Vec<u8>, more : &Vec<u8>) -> void {
+  for i in 0..more.len() {
+    out.push(more[i]);
+  }
+}

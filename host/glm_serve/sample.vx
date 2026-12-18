@@ -243,5 +243,5 @@ pub fn sample(logits : &Vec<f32>, temperature : f64, rng : &mut Pcg64) -> Result
 
 // scheduler.py's message.
 fn nonfinite() -> Vec<u8> {
-  return lit("nonfinite or invalid logits" as *const u8, 27);
+  return lit("nonfinite or invalid logits", 27);
 }

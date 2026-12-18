@@ -80,7 +80,7 @@ pub fn lifetimes_check(files : &Files, scale_ptx : &String) -> Result<i32, i32> 
   println!("lifetimes: free memory rose by {} bytes", (free_after as i64) - (free_before as i64));
 
   // 2. A kernel from PTX that drops after its capture.
-  let kernel = load_ptx(&gpu, files, scale_ptx, &text("glm_vx_spawn_scale" as *const u8, 18))?;
+  let kernel = load_ptx(&gpu, files, scale_ptx, &text("glm_vx_spawn_scale", 18))?;
   let mut y = filled(&gpu, bytes, 4294967295u32, &stream)?;
   let args = scale_args(&y, &x, n)?;
   let grid = ((n - 1) / 256 + 1) as u32;
@@ -105,14 +105,14 @@ pub fn lifetimes_check(files : &Files, scale_ptx : &String) -> Result<i32, i32> 
   // 3. Another Gpu value's memory and kernel in this Gpu value's capture.
   let other = cu(Gpu::primary(0))?;
   let mut theirs = filled(&other, 4096u64, 0u32, &stream)?;
-  let their_kernel = load_ptx(&other, files, scale_ptx, &text("glm_vx_spawn_scale" as *const u8, 18))?;
-  let ours = load_ptx(&gpu, files, scale_ptx, &text("glm_vx_spawn_scale" as *const u8, 18))?;
+  let their_kernel = load_ptx(&other, files, scale_ptx, &text("glm_vx_spawn_scale", 18))?;
+  let ours = load_ptx(&gpu, files, scale_ptx, &text("glm_vx_spawn_scale", 18))?;
   let their_args = scale_args(&theirs, &x, 1024)?;
   let our_args = scale_args(&y, &x, n)?;
   cu(stream.begin_capture())?;
-  refusal(&text("another Gpu value's memory in fill_words" as *const u8, 40), theirs.fill_words(0u32, &stream));
-  refusal(&text("another Gpu value's memory in a PTX launch" as *const u8, 42), ours.launch(&stream, 4u32, 1u32, 1u32, 256u32, 0u32, &their_args));
-  refusal(&text("another Gpu value's kernel" as *const u8, 26), their_kernel.launch(&stream, grid, 1u32, 1u32, 256u32, 0u32, &our_args));
+  refusal(&text("another Gpu value's memory in fill_words", 40), theirs.fill_words(0u32, &stream));
+  refusal(&text("another Gpu value's memory in a PTX launch", 42), ours.launch(&stream, 4u32, 1u32, 1u32, 256u32, 0u32, &their_args));
+  refusal(&text("another Gpu value's kernel", 26), their_kernel.launch(&stream, grid, 1u32, 1u32, 256u32, 0u32, &our_args));
   let empty = cu(stream.end_capture())?;
   println!("mixed: the capture recorded {} nodes", cu(empty.nodes())?);
   return Result<i32, i32>::Ok(0);

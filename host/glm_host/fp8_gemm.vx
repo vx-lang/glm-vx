@@ -42,11 +42,11 @@ fn lift<T>(r : Result<T, CuError>) -> Result<T, i32> {
   }
 }
 
-fn lit(s : *const u8, n : i32) -> String
+fn lit(s : *const i8, n : i32) -> String
 requires valid(s, n)
 requires initialized(s, n)
 {
-  match String::from_bytes(s, n) {
+  match String::from_bytes(s as *const u8, n) {
     Result<String, Utf8Error>::Ok(t) => { return t; }
     Result<String, Utf8Error>::Err(_e) => { return String::new(); }
   }
@@ -201,10 +201,10 @@ impl Fp8Kernels {
 
 /// The four kernels from the PTX files in `dir`, on `gpu`.
 pub fn load_fp8_kernels(gpu : &Gpu, files : &Files, dir : &String, stream : &Stream) -> Result<Fp8Kernels, i32> {
-  let gemm = load(gpu, files, dir, &lit("fp8_gemm_m64.ptx" as *const u8, 16), &lit("glm_vx_fp8_gemm_m64" as *const u8, 19), SHARED_BYTES)?;
-  let reduce = load(gpu, files, dir, &lit("fp8_gemm_reduce.ptx" as *const u8, 19), &lit("glm_vx_fp8_gemm_reduce" as *const u8, 22), 0)?;
-  let plan = load(gpu, files, dir, &lit("fp8_gemm_grouped_plan.ptx" as *const u8, 25), &lit("glm_vx_fp8_gemm_grouped_plan" as *const u8, 28), 0)?;
-  let grouped = load(gpu, files, dir, &lit("fp8_gemm_grouped_m64.ptx" as *const u8, 24), &lit("glm_vx_fp8_gemm_grouped_m64" as *const u8, 27), SHARED_BYTES)?;
+  let gemm = load(gpu, files, dir, &lit("fp8_gemm_m64.ptx", 16), &lit("glm_vx_fp8_gemm_m64", 19), SHARED_BYTES)?;
+  let reduce = load(gpu, files, dir, &lit("fp8_gemm_reduce.ptx", 19), &lit("glm_vx_fp8_gemm_reduce", 22), 0)?;
+  let plan = load(gpu, files, dir, &lit("fp8_gemm_grouped_plan.ptx", 25), &lit("glm_vx_fp8_gemm_grouped_plan", 28), 0)?;
+  let grouped = load(gpu, files, dir, &lit("fp8_gemm_grouped_m64.ptx", 24), &lit("glm_vx_fp8_gemm_grouped_m64", 27), SHARED_BYTES)?;
   let sms = lift(gpu.multiprocessors())?;
   let mut scratch_f32 = lift(gpu.alloc(256u64))?;
   let mut scratch_u16 = lift(gpu.alloc(256u64))?;

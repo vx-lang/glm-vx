@@ -32,7 +32,7 @@ fn lo(a : i64, b : i64) -> i64 {
   return if a < b { a } else { b };
 }
 
-fn kernel(e : &mut Engine, dir : &Folder, p : *const u8, n : i32) -> Result<i32, Vec<u8>>
+fn kernel(e : &mut Engine, dir : &Folder, p : *const i8, n : i32) -> Result<i32, Vec<u8>>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -44,36 +44,36 @@ requires initialized(p, n)
 /// and enable_prefill.
 pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
   if !e.mtp || e.pf.len() == 0 || e.mt.len() > 0 {
-    return err<i32>(lit("--mtp needs the MTP layer and prefill, once" as *const u8, 43));
+    return err<i32>(lit("--mtp needs the MTP layer and prefill, once", 43));
   }
-  let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn" as *const u8, 5)).unwrap_or(String::new())) {
+  let spawn_dir = match build.open_folder(&String::from_utf8(&lit("spawn", 5)).unwrap_or(String::new())) {
     Result<Folder, FileError>::Ok(f) => { f }
-    Result<Folder, FileError>::Err(_e) => { return err<i32>(lit("no spawn folder in the build folder" as *const u8, 35)); }
+    Result<Folder, FileError>::Err(_e) => { return err<i32>(lit("no spawn folder in the build folder", 35)); }
   };
   let block = ceil_div(e.rot + 4i64, 64i64) * 64i64;
   let hidden = e.hidden;
-  let many_inputs = e.buf(lit("_many_inputs" as *const u8, 12), MANY * (hidden + block) * 4i64)?;
-  let rows_inputs_k = kernel(e, &spawn_dir, "rows_inputs" as *const u8, 11)?;
-  let token_next_k = kernel(e, &spawn_dir, "token_next" as *const u8, 10)?;
-  let fp8_rows_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles_m4" as *const u8, 23)?;
-  let fp8_rows3_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles3_m4" as *const u8, 24)?;
-  let gate_up_rows_k = kernel(e, &spawn_dir, "fp8_moe_cvt_gate_up_rows" as *const u8, 24)?;
-  let bf16_rows_k = kernel(e, &spawn_dir, "bf16_matvec4_rows" as *const u8, 17)?;
-  let kv_k = kernel(e, &spawn_dir, "kv_cache_rows_at" as *const u8, 16)?;
-  let key_k = kernel(e, &spawn_dir, "index_key_rows_at" as *const u8, 17)?;
-  let scores_rows_k = kernel(e, &spawn_dir, "index_mma/index_scores_mma_hist_rows_at" as *const u8, 39)?;
-  let topk_rows_k = kernel(e, &spawn_dir, "topk_select_bitmap_rows_at" as *const u8, 26)?;
-  let cols_k = kernel(e, &spawn_dir, "fp8_matvec_cols_cvt_rows" as *const u8, 24)?;
-  let heads_k = kernel(e, &spawn_dir, "fp8_matvec_heads_cvt_rows" as *const u8, 25)?;
-  let rope_k = kernel(e, &spawn_dir, "mla_q_rope_bf16_rows_at" as *const u8, 23)?;
-  let tc_k = kernel(e, &spawn_dir, "mla_tc_rows_at" as *const u8, 14)?;
-  let merge_k = kernel(e, &spawn_dir, "mla_flash_merge_rows_at" as *const u8, 23)?;
-  let concat_k = kernel(e, &spawn_dir, "concat_rows" as *const u8, 11)?;
+  let many_inputs = e.buf(lit("_many_inputs", 12), MANY * (hidden + block) * 4i64)?;
+  let rows_inputs_k = kernel(e, &spawn_dir, "rows_inputs", 11)?;
+  let token_next_k = kernel(e, &spawn_dir, "token_next", 10)?;
+  let fp8_rows_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles_m4", 23)?;
+  let fp8_rows3_k = kernel(e, &spawn_dir, "fp8_matvec_cvt_tiles3_m4", 24)?;
+  let gate_up_rows_k = kernel(e, &spawn_dir, "fp8_moe_cvt_gate_up_rows", 24)?;
+  let bf16_rows_k = kernel(e, &spawn_dir, "bf16_matvec4_rows", 17)?;
+  let kv_k = kernel(e, &spawn_dir, "kv_cache_rows_at", 16)?;
+  let key_k = kernel(e, &spawn_dir, "index_key_rows_at", 17)?;
+  let scores_rows_k = kernel(e, &spawn_dir, "index_mma/index_scores_mma_hist_rows_at", 39)?;
+  let topk_rows_k = kernel(e, &spawn_dir, "topk_select_bitmap_rows_at", 26)?;
+  let cols_k = kernel(e, &spawn_dir, "fp8_matvec_cols_cvt_rows", 24)?;
+  let heads_k = kernel(e, &spawn_dir, "fp8_matvec_heads_cvt_rows", 25)?;
+  let rope_k = kernel(e, &spawn_dir, "mla_q_rope_bf16_rows_at", 23)?;
+  let tc_k = kernel(e, &spawn_dir, "mla_tc_rows_at", 14)?;
+  let merge_k = kernel(e, &spawn_dir, "mla_flash_merge_rows_at", 23)?;
+  let concat_k = kernel(e, &spawn_dir, "concat_rows", 11)?;
   let iq_k = e.pf[0].iq_rows;
   let norm_k = e.pf[0].rmsnorm_rows;
   let swiglu_k = e.pf[0].swiglu;
-  let argmax_rows_k = if e.tp_ranks == 1i64 { kernel(e, &spawn_dir, "argmax_rows" as *const u8, 11)? } else { -1 };
-  let token_ids = if e.tp_ranks == 1i64 { e.buf(lit("token_ids" as *const u8, 9), MANY * 4i64)? } else { -1 };
+  let argmax_rows_k = if e.tp_ranks == 1i64 { kernel(e, &spawn_dir, "argmax_rows", 11)? } else { -1 };
+  let token_ids = if e.tp_ranks == 1i64 { e.buf(lit("token_ids", 9), MANY * 4i64)? } else { -1 };
   let m = Mtp {
     many : MANY, block : block, many_inputs : many_inputs, draft_tokens : -1,
     rows_inputs : rows_inputs_k, token_next : token_next_k, fp8_rows : fp8_rows_k, fp8_rows3 : fp8_rows3_k, gate_up_rows : gate_up_rows_k, bf16_rows : bf16_rows_k,
@@ -94,12 +94,12 @@ pub fn enable_mtp(e : &mut Engine, build : &Folder) -> Result<i32, Vec<u8>> {
 
 // _many(name, width): a [MANY, width] float32 matrix, `_many_buffers[name:width]`; ('x', hidden) is
 // _many_inputs' embedding rows.
-fn many_of(e : &mut Engine, p : *const u8, n : i32, width : i64) -> Result<i32, Vec<u8>>
+fn many_of(e : &mut Engine, p : *const i8, n : i32, width : i64) -> Result<i32, Vec<u8>>
 requires valid(p, n)
 requires initialized(p, n)
 {
   let name = lit(p, n);
-  let mut full = lit("_many_buffers[" as *const u8, 14);
+  let mut full = lit("_many_buffers[", 14);
   push_text(&mut full, &name);
   full.push(58u8);
   push_dec(&mut full, width);
@@ -108,28 +108,28 @@ requires initialized(p, n)
 }
 
 // _many_tensor(name, shape, dtype): `_many_tensors[name:(d0, d1[, d2]):dtype]` (d2 < 0: two dimensions).
-fn many_tensor(e : &mut Engine, p : *const u8, n : i32, d0 : i64, d1 : i64, d2 : i64, u16 : bool) -> Result<i32, Vec<u8>>
+fn many_tensor(e : &mut Engine, p : *const i8, n : i32, d0 : i64, d1 : i64, d2 : i64, u16 : bool) -> Result<i32, Vec<u8>>
 requires valid(p, n)
 requires initialized(p, n)
 {
   let name = lit(p, n);
-  let mut full = lit("_many_tensors[" as *const u8, 14);
+  let mut full = lit("_many_tensors[", 14);
   push_text(&mut full, &name);
-  push_lit(&mut full, ":(" as *const u8, 2);
+  push_lit(&mut full, ":(", 2);
   push_dec(&mut full, d0);
-  push_lit(&mut full, ", " as *const u8, 2);
+  push_lit(&mut full, ", ", 2);
   push_dec(&mut full, d1);
   let mut elements = d0 * d1;
   if d2 >= 0i64 {
-    push_lit(&mut full, ", " as *const u8, 2);
+    push_lit(&mut full, ", ", 2);
     push_dec(&mut full, d2);
     elements = elements * d2;
   }
   if u16 {
-    push_lit(&mut full, "):uint16]" as *const u8, 9);
+    push_lit(&mut full, "):uint16]", 9);
     return named(e, full, elements * 2i64);
   }
-  push_lit(&mut full, "):float32]" as *const u8, 10);
+  push_lit(&mut full, "):float32]", 10);
   return named(e, full, elements * 4i64);
 }
 
@@ -141,14 +141,14 @@ fn selected_width(e : &Engine) -> i64 {
 // _many_selected(): [MANY, width] int32 selections, and with them _many_short (each row 0, 1, ..),
 // uploaded when made.
 fn many_selected(e : &mut Engine) -> Result<i32, Vec<u8>> {
-  let name = lit("_many_selected_rows" as *const u8, 19);
+  let name = lit("_many_selected_rows", 19);
   let b = e.bufs.find(&name);
   if b >= 0 {
     return Result<i32, Vec<u8>>::Ok(b);
   }
   let width = selected_width(e);
   let rows = e.buf(name, MANY * width * 4i64)?;
-  let short = e.buf(lit("_many_short" as *const u8, 11), MANY * width * 4i64)?;
+  let short = e.buf(lit("_many_short", 11), MANY * width * 4i64)?;
   let mut data = Vec<u8>::new();
   for _r in 0..MANY {
     for i in 0..width {
@@ -163,13 +163,13 @@ fn many_selected(e : &mut Engine) -> Result<i32, Vec<u8>> {
 // [MANY, 4096] uint32 (`_many_score_bins`), uploaded as zeros when made: topk_select_bitmap_rows_at leaves a row's
 // bins zero after use.
 fn many_index_scores(e : &mut Engine, stride : i64) -> Result<i32, Vec<u8>> {
-  let name = lit("_many_scores" as *const u8, 12);
+  let name = lit("_many_scores", 12);
   let b = e.bufs.find(&name);
   if b >= 0 {
     return Result<i32, Vec<u8>>::Ok(b);
   }
   let scores = e.buf(name, MANY * stride * 4i64)?;
-  let bins = e.buf(lit("_many_score_bins" as *const u8, 16), MANY * 4096i64 * 4i64)?;
+  let bins = e.buf(lit("_many_score_bins", 16), MANY * 4096i64 * 4i64)?;
   upload(e, bins, 0i64, zeros(MANY * 4096i64 * 4i64))?;
   return Result<i32, Vec<u8>>::Ok(scores);
 }
@@ -179,7 +179,7 @@ fn draft_tokens(e : &mut Engine) -> Result<i32, Vec<u8>> {
   if e.mt[0].draft_tokens >= 0 {
     return Result<i32, Vec<u8>>::Ok(e.mt[0].draft_tokens);
   }
-  let b = e.buf(lit("_draft_tokens_buffer" as *const u8, 20), MANY * 4i64)?;
+  let b = e.buf(lit("_draft_tokens_buffer", 20), MANY * 4i64)?;
   upload(e, b, 0i64, zeros(MANY * 4i64))?;
   e.mt[0].draft_tokens = b;
   return Result<i32, Vec<u8>>::Ok(b);
@@ -354,7 +354,7 @@ fn bf16_many(e : &mut Engine, w : Bf16, x : i32, out : i32, count : i64) -> Resu
 fn graph_begin(e : &mut Engine, key : i32) -> Result<i32, Vec<u8>> {
   for i in 0..e.graph_keys.len() {
     if e.graph_keys[i] == key {
-      e.lk.note(&lit("G replay" as *const u8, 8));
+      e.lk.note(&lit("G replay", 8));
       if e.live {
         cu<i32>(e.graphs[i].launch(&e.stream[0]))?;
       }
@@ -363,7 +363,7 @@ fn graph_begin(e : &mut Engine, key : i32) -> Result<i32, Vec<u8>> {
   }
   for i in 0..e.warmed.len() {
     if e.warmed[i] == key {
-      e.lk.note(&lit("C capture" as *const u8, 9));
+      e.lk.note(&lit("C capture", 9));
       if e.live {
         cu<i32>(e.stream[0].begin_capture())?;
       }
@@ -379,7 +379,7 @@ fn graph_end(e : &mut Engine, key : i32, mode : i32) -> Result<i32, Vec<u8>> {
   if mode == -1 {
     e.warmed.push(key);
   } else if mode == -2 {
-    e.lk.note(&lit("G replay" as *const u8, 8));
+    e.lk.note(&lit("G replay", 8));
     if e.live {
       let graph = cu<Graph>(e.stream[0].end_capture())?;
       cu<i32>(graph.launch(&e.stream[0]))?;
@@ -471,7 +471,7 @@ pub fn mtp_step(e : &mut Engine, token : i64, token_slot : i64, hidden_buf : i32
   let first = position == 0i64;
   if e.mt.len() == 0 || position < 0i64 || position >= e.cap
      || (first && (hidden_buf >= 0 || token_slot > 0i64 || draft_slot > 0i64 || reuse)) {
-    return err<i32>(lit("mtp_step: MTP off, a position out of range, or at 0 device inputs" as *const u8, 65));
+    return err<i32>(lit("mtp_step: MTP off, a position out of range, or at 0 device inputs", 65));
   }
   let hidden = e.hidden;
   let inputs = e.inputs;
@@ -521,34 +521,35 @@ fn many_peers(e : &mut Engine, count : i64) -> Result<i32, Vec<u8>> {
   let data = ceil_div(2i64 * n * 4i64, 256i64) * 256i64;
   let inbox = data + ceil_div(blocks * 4i64, 256i64) * 256i64;
   let total = inbox + 2i64 * 8i64 * n * 8i64;
-  let mut base = lit("_tp_peers_many[" as *const u8, 15);
+  let mut base = lit("_tp_peers_many[", 15);
   push_dec(&mut base, count);
   base.push(93u8);
   let mut data_name = dup(&base);
-  push_lit(&mut data_name, ".data" as *const u8, 5);
+  push_lit(&mut data_name, ".data", 5);
   let first = e.bufs.add_peers(&e.gpu, &data_name, total, e.tp_ranks as i32)?;
   // This rank's part, zero (a peer buffer is made zero; the line and bytes as PeerSum's upload).
-  let mut line = lit("U " as *const u8, 2);
+  let mut line = lit("U ", 2);
   push_text(&mut line, &e.bufs.peer_names[first + e.tp_rank as i32]);
-  push_lit(&mut line, "@0+" as *const u8, 3);
+  push_lit(&mut line, "@0+", 3);
   push_dec(&mut line, total);
   e.lk.note(&line);
   if !e.live {
-    push_text(&mut e.pf[0].uploads, &zeros(total));
+    let empty = zeros(total);
+    push_text(&mut e.pf[0].uploads, &empty);
   }
   let mut epochs_name = dup(&base);
-  push_lit(&mut epochs_name, ".epochs" as *const u8, 7);
+  push_lit(&mut epochs_name, ".epochs", 7);
   let epochs = e.buf(epochs_name, blocks * 4i64)?;
   upload(e, epochs, 0i64, zeros(blocks * 4i64))?;
   let mut norm_epochs_name = dup(&base);
-  push_lit(&mut norm_epochs_name, ".norm_epochs" as *const u8, 12);
+  push_lit(&mut norm_epochs_name, ".norm_epochs", 12);
   let norm_epochs = e.buf(norm_epochs_name, 32i64)?;
   upload(e, norm_epochs, 0i64, zeros(32i64))?;
   let mut squares_name = dup(&base);
-  push_lit(&mut squares_name, ".squares" as *const u8, 8);
+  push_lit(&mut squares_name, ".squares", 8);
   e.buf(squares_name, 4096i64)?;
   let mut arrivals_name = dup(&base);
-  push_lit(&mut arrivals_name, ".norm_arrivals" as *const u8, 14);
+  push_lit(&mut arrivals_name, ".norm_arrivals", 14);
   let arrivals = e.buf(arrivals_name, 4i64)?;
   upload(e, arrivals, 0i64, zeros(4i64))?;
   e.mt[0].peers[count as i32] = first;
@@ -570,7 +571,7 @@ fn tp_sum_rows(e : &mut Engine, x : i32, count : i64) -> Result<i32, Vec<u8>> {
   let flags = ceil_div(2i64 * n * 4i64, 256i64) * 256i64;
   let first = e.mt[0].peers[count as i32];
   if first < 0 {
-    return err<i32>(lit("a verify step's sum before its peer buffer" as *const u8, 42));
+    return err<i32>(lit("a verify step's sum before its peer buffer", 42));
   }
   let me = first + e.tp_rank as i32;
   let mut a = Args::new();
@@ -629,7 +630,7 @@ fn index_rows(e : &mut Engine, l : i32, start : i64, count : i64, iq : i32, ik :
     }
   }
   if short > 0i64 {
-    let shorts = e.bufs.find(&lit("_many_short" as *const u8, 11));
+    let shorts = e.bufs.find(&lit("_many_short", 11));
     copy_at(e, selected, 0i64, shorts, 0i64, short * width)?;
   }
   if short == count {
@@ -637,7 +638,7 @@ fn index_rows(e : &mut Engine, l : i32, start : i64, count : i64, iq : i32, ik :
   }
   let heads = e.index_heads;
   let dim = e.index_dim;
-  let q = many_of(e, "iq_rot" as *const u8, 6, heads * dim)?;
+  let q = many_of(e, "iq_rot", 6, heads * dim)?;
   let mut b = Args::new();
   b.t3(q, 0i64, MANY, heads, dim);
   b.t2(iq, 0i64, MANY, heads * dim);
@@ -648,7 +649,7 @@ fn index_rows(e : &mut Engine, l : i32, start : i64, count : i64, iq : i32, ik :
   b.i(e.rot as i32);
   let iq_k = e.mt[0].iq_rows;
   e.spawn_args(iq_k, &b)?;
-  let weights = many_of(e, "head_weights_scaled" as *const u8, 19, heads)?;
+  let weights = many_of(e, "head_weights_scaled", 19, heads)?;
   let mut s = Args::new();
   s.p(weights, 0i64, count * heads * 4i64);
   s.p(head_weights, 0i64, count * heads * 4i64);
@@ -659,7 +660,7 @@ fn index_rows(e : &mut Engine, l : i32, start : i64, count : i64, iq : i32, ik :
   let n = count - short;
   let stride = ceil_div(e.cap, 128i64) * 128i64;
   let scores = many_index_scores(e, stride)?;
-  let bins = e.bufs.find(&lit("_many_score_bins" as *const u8, 16));
+  let bins = e.bufs.find(&lit("_many_score_bins", 16));
   let at = steps_at + short * block * 4i64;
   let half = e.rot / 2i64;
   let mut c = Args::new();
@@ -731,7 +732,7 @@ fn attention_rows(e : &mut Engine, l : i32, start : i64, count : i64, query : i3
     index_rows(e, l, start, count, iq, ik, head_weights)?;
   }
   // 3. The absorbed queries, then bf16 in mla_tc_at's tiles with the rope rotated.
-  let latent_q = many_of(e, "latent_q" as *const u8, 8, e.heads * rank)?;
+  let latent_q = many_of(e, "latent_q", 8, e.heads * rank)?;
   let mut c = Args::new();
   c.t1(latent_q, 0i64, MANY * e.heads * rank);
   c.t1(la.kv_b.codes, 0i64, la.kv_b.rows * la.kv_b.cols / 4i64);
@@ -748,8 +749,8 @@ fn attention_rows(e : &mut Engine, l : i32, start : i64, count : i64, query : i3
   let cols_k = e.mt[0].cols_cvt_rows;
   e.spawn_args(cols_k, &c)?;
   let groups = hp / 16i64;
-  let q_t = many_tensor(e, "q_t" as *const u8, 3, MANY * groups, 1024i64, 8i64, true)?;
-  let qr_t = many_tensor(e, "qr_t" as *const u8, 4, MANY * groups, 128i64, 8i64, true)?;
+  let q_t = many_tensor(e, "q_t", 3, MANY * groups, 1024i64, 8i64, true)?;
+  let qr_t = many_tensor(e, "qr_t", 4, MANY * groups, 128i64, 8i64, true)?;
   let mut d = Args::new();
   d.t3(q_t, 0i64, MANY * groups, 1024i64, 8i64);
   d.t3(qr_t, 0i64, MANY * groups, 128i64, 8i64);
@@ -768,8 +769,8 @@ fn attention_rows(e : &mut Engine, l : i32, start : i64, count : i64, query : i3
   // 4. MLA over each token's selection on the tensor cores, its splits merged.
   let splits = e.splits_max;
   let nb = groups * splits;
-  let numerator = many_tensor(e, "numerator" as *const u8, 9, MANY * nb * 16i64, rank, -1i64, false)?;
-  let stats = many_tensor(e, "stats" as *const u8, 5, MANY * nb, 32i64, -1i64, false)?;
+  let numerator = many_tensor(e, "numerator", 9, MANY * nb * 16i64, rank, -1i64, false)?;
+  let stats = many_tensor(e, "stats", 5, MANY * nb, 32i64, -1i64, false)?;
   let width = selected_width(e);
   let mut m = Args::new();
   m.t2(numerator, 0i64, MANY * nb * 16i64, rank);
@@ -790,7 +791,7 @@ fn attention_rows(e : &mut Engine, l : i32, start : i64, count : i64, query : i3
   m.f(as_bits_f32((qk as f64).powf(-0.5f64)));
   let tc_k = e.mt[0].mla_tc_rows;
   e.spawn_args(tc_k, &m)?;
-  let attended = many_tensor(e, "attended" as *const u8, 8, MANY * hp, rank, -1i64, false)?;
+  let attended = many_tensor(e, "attended", 8, MANY * hp, rank, -1i64, false)?;
   let mut g = Args::new();
   g.t2(attended, 0i64, MANY * hp, rank);
   g.t3(numerator, 0i64, MANY * groups, splits, 16i64 * rank);
@@ -827,17 +828,17 @@ fn attention_rows(e : &mut Engine, l : i32, start : i64, count : i64, query : i3
 fn attention_many(e : &mut Engine, l : i32, norm : i32, start : i64, count : i64) -> Result<i32, Vec<u8>> {
   let la = e.layers[l];
   let qk = e.nope + e.rot;
-  let q_a = many_of(e, "q_a" as *const u8, 3, e.q_rank)?;
-  let q_res = many_of(e, "q_res" as *const u8, 5, e.q_rank)?;
-  let query = many_of(e, "query" as *const u8, 5, e.heads * qk)?;
-  let compressed = many_of(e, "compressed" as *const u8, 10, e.rank + e.rot)?;
+  let q_a = many_of(e, "q_a", 3, e.q_rank)?;
+  let q_res = many_of(e, "q_res", 5, e.q_rank)?;
+  let query = many_of(e, "query", 5, e.heads * qk)?;
+  let compressed = many_of(e, "compressed", 10, e.rank + e.rot)?;
   let mut iq = -1;
   let mut ik = -1;
   let mut head_weights = -1;
   if la.full {
-    iq = many_of(e, "iq" as *const u8, 2, e.index_heads * e.index_dim)?;
-    ik = many_of(e, "ik" as *const u8, 2, e.index_dim)?;
-    head_weights = many_of(e, "head_weights" as *const u8, 12, e.index_heads)?;
+    iq = many_of(e, "iq", 2, e.index_heads * e.index_dim)?;
+    ik = many_of(e, "ik", 2, e.index_dim)?;
+    head_weights = many_of(e, "head_weights", 12, e.index_heads)?;
   }
   // q_a, kv_a and (a full indexer's) wk in one launch a slab, as the decode step runs them
   let fused = qkv_a_many(e, l, norm, q_a, compressed, ik, q_res, count)?;
@@ -857,9 +858,9 @@ fn attention_many(e : &mut Engine, l : i32, norm : i32, start : i64, count : i64
     }
     bf16_many(e, la.wproj, norm, head_weights, count)?;
   }
-  let heads_out = many_of(e, "heads_out" as *const u8, 9, e.heads * e.value)?;
+  let heads_out = many_of(e, "heads_out", 9, e.heads * e.value)?;
   attention_rows(e, l, start, count, query, compressed, iq, ik, head_weights, heads_out)?;
-  let attended = many_of(e, "attn_out" as *const u8, 8, e.hidden)?;
+  let attended = many_of(e, "attn_out", 8, e.hidden)?;
   fp8_many(e, la.o, heads_out, attended, count)?;
   return Result<i32, Vec<u8>>::Ok(attended);
 }
@@ -870,7 +871,7 @@ fn attention_many(e : &mut Engine, l : i32, norm : i32, start : i64, count : i64
 fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Result<i32, Vec<u8>> {
   let la = e.layers[l];
   let hidden = e.hidden;
-  let out = many_of(e, "ffn_out" as *const u8, 7, hidden)?;
+  let out = many_of(e, "ffn_out", 7, hidden)?;
   let tokens = e.mt[0].linear_tokens;
   if la.dense && (tokens || la.gate.rows % 4i64 != 0i64) {
     // _mlp_many with many_linear='tokens' (or a width fp8_moe_cvt_gate_up_rows does not take): the decode step's
@@ -883,9 +884,9 @@ fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Resul
   if la.dense {
     // _gate_up_rows: the decode step's fp8_moe_cvt_gate_up (one expert) on every row in one launch, then down.
     let width = la.gate.rows;
-    let gate = many_of(e, "gate" as *const u8, 4, width)?;
-    let up = many_of(e, "up" as *const u8, 2, width)?;
-    let act = many_of(e, "act" as *const u8, 3, width)?;
+    let gate = many_of(e, "gate", 4, width)?;
+    let up = many_of(e, "up", 2, width)?;
+    let act = many_of(e, "act", 3, width)?;
     let mut a = Args::new();
     a.t1(act, 0i64, count * width);
     a.t1(la.gate.codes, 0i64, la.gate.rows * la.gate.cols / 4i64);
@@ -901,7 +902,7 @@ fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Resul
     fp8_many(e, la.down, act, out, count)?;
     return Result<i32, Vec<u8>>::Ok(out);
   }
-  let moe = many_of(e, "moe_sum" as *const u8, 7, hidden)?;
+  let moe = many_of(e, "moe_sum", 7, hidden)?;
   let by_rows = e.mt[0].moe_rows;
   if count > 1i64 && !by_rows {
     // _many_grouped_capacity: MANY tokens' slots (k and the shared expert's), rounded up to 64.
@@ -921,8 +922,8 @@ fn feed_forward_many(e : &mut Engine, l : i32, norm : i32, count : i64) -> Resul
 fn layers_many(e : &mut Engine, start : i64, count : i64) -> Result<i32, Vec<u8>> {
   let hidden = e.hidden;
   let x = e.mt[0].many_inputs;
-  let x_next = many_of(e, "x_next" as *const u8, 6, hidden)?;
-  let norm = many_of(e, "norm" as *const u8, 4, hidden)?;
+  let x_next = many_of(e, "x_next", 6, hidden)?;
+  let norm = many_of(e, "norm", 4, hidden)?;
   let n = e.n_layers as i32;
   let eps = e.eps;
   for l in 0..n {
@@ -953,7 +954,7 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
   let count = 1i64 + drafts;
   let start = e.position;
   if e.mt.len() == 0 || drafts < 0i64 || count > MANY || start + count > e.cap || token < 0i64 || token >= e.vocab {
-    return err<Verify>(lit("forward_many: MTP off, 1 to 8 tokens of the vocabulary within max_tokens" as *const u8, 72));
+    return err<Verify>(lit("forward_many: MTP off, 1 to 8 tokens of the vocabulary within max_tokens", 72));
   }
   e.device_position = -1i64;
   let hidden = e.hidden;
@@ -975,7 +976,7 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
   }
   e.mt[0].selected_count = lo(e.index_topk, start + count);
   e.position = start + count;
-  let norm = many_of(e, "norm" as *const u8, 4, hidden)?;
+  let norm = many_of(e, "norm", 4, hidden)?;
   let w = e.final_norm;
   let eps = e.eps;
   norm_rows(e, norm, mi, w, count, hidden, eps)?;
@@ -985,11 +986,11 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
   if ranks == 1i64 {
     return verify_one_rank(e, head, norm, count, drafts);
   }
-  let logits = many_of(e, "logits_local" as *const u8, 12, local)?;
+  let logits = many_of(e, "logits_local", 12, local)?;
   bf16_many(e, head, norm, logits, count)?;
   // _greedy_many_tp: a row's pair in a 16-byte slot.
-  let pairs = named(e, lit("_many_pairs" as *const u8, 11), MANY * 4i64 * 4i64)?;
-  let gathered = named(e, lit("_many_pairs_gathered" as *const u8, 20), ranks * MANY * 4i64 * 4i64)?;
+  let pairs = named(e, lit("_many_pairs", 11), MANY * 4i64 * 4i64)?;
+  let gathered = named(e, lit("_many_pairs_gathered", 20), ranks * MANY * 4i64 * 4i64)?;
   for i in 0..count {
     let mut a = Args::new();
     a.t1(pairs, i * 16i64, 2i64);
@@ -1030,7 +1031,7 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
       }
     }
     if ((best_bits >> 23u32) & 255u32) == 255u32 {
-      return err<Verify>(lit("nonfinite logits" as *const u8, 16));
+      return err<Verify>(lit("nonfinite logits", 16));
     }
     let at = ((best * MANY + i) * 16i64 + 4i64) as i32;
     let id = (got[at] as u32 | ((got[at + 1] as u32) << 8u32) | ((got[at + 2] as u32) << 16u32) | ((got[at + 3] as u32) << 24u32)) as i32;
@@ -1043,7 +1044,7 @@ pub fn forward_many(e : &mut Engine, token : i64, drafts : i64) -> Result<Verify
       let at = ((1i64 + d) * 4i64) as i32;
       let id = (raw[at] as u32 | ((raw[at + 1] as u32) << 8u32) | ((raw[at + 2] as u32) << 16u32) | ((raw[at + 3] as u32) << 24u32)) as i32;
       if id < 0 {
-        return err<Verify>(lit("nonfinite logits" as *const u8, 16));
+        return err<Verify>(lit("nonfinite logits", 16));
       }
       v.drafts.push(id as i64);
     }
@@ -1063,7 +1064,7 @@ fn record_at(e : &mut Engine, at : i32) -> Result<i32, Vec<u8>> {
 // first largest logit) into token_ids, read back with the round's drafts.
 fn verify_one_rank(e : &mut Engine, head : Bf16, norm : i32, count : i64, drafts : i64) -> Result<Verify, Vec<u8>> {
   let vocab = head.rows;
-  let logits = many_of(e, "logits" as *const u8, 6, vocab)?;
+  let logits = many_of(e, "logits", 6, vocab)?;
   bf16_many(e, head, norm, logits, count)?;
   let ids = e.mt[0].token_ids;
   let mut a = Args::new();
@@ -1099,7 +1100,7 @@ fn verify_one_rank(e : &mut Engine, head : Bf16, norm : i32, count : i64, drafts
       let at = ((1i64 + d) * 4i64) as i32;
       let id = (raw[at] as u32 | ((raw[at + 1] as u32) << 8u32) | ((raw[at + 2] as u32) << 16u32) | ((raw[at + 3] as u32) << 24u32)) as i32;
       if id < 0 {
-        return err<Verify>(lit("nonfinite logits" as *const u8, 16));
+        return err<Verify>(lit("nonfinite logits", 16));
       }
       v.drafts.push(id as i64);
     }
@@ -1212,7 +1213,7 @@ pub fn spec_chunks(e : &mut Engine, model : &Folder, s : &mut Speculation, token
     for i in start..end {
       chunk.push(tokens[i as i32]);
     }
-    let mut note = lit("P chunk " as *const u8, 8);
+    let mut note = lit("P chunk ", 8);
     push_dec(&mut note, e.position);
     note.push(32u8);
     push_dec(&mut note, end - start);
@@ -1248,7 +1249,7 @@ pub fn spec_token(e : &mut Engine, s : &mut Speculation, token : i64) -> Result<
 // speculator starts from.
 fn spec_start(e : &mut Engine, s : &mut Speculation) -> Result<i32, Vec<u8>> {
   if s.pending_at.len() == 0 {
-    return err<i32>(lit("a speculative step before the prompt" as *const u8, 36));
+    return err<i32>(lit("a speculative step before the prompt", 36));
   }
   run_pending(e, s, true)?;
   s.position = s.pending_at[0];
@@ -1269,7 +1270,7 @@ fn spec_start(e : &mut Engine, s : &mut Speculation) -> Result<i32, Vec<u8>> {
 /// verify step. `force` >= 0 (a dry run's): accept that many drafts.
 pub fn spec_step(e : &mut Engine, s : &mut Speculation, token : i64, budget : i64, force : i64) -> Result<Vec<i64>, Vec<u8>> {
   if budget < 1i64 {
-    return err<Vec<i64>>(lit("a speculative step needs a budget of 1 or more" as *const u8, 46));
+    return err<Vec<i64>>(lit("a speculative step needs a budget of 1 or more", 46));
   }
   if !s.started {
     spec_start(e, s)?;
@@ -1291,7 +1292,7 @@ pub fn spec_step(e : &mut Engine, s : &mut Speculation, token : i64, budget : i6
     return Result<Vec<i64>, Vec<u8>>::Ok(out);
   }
   let start = e.position;
-  let norm_rows_buf = many_of(e, "norm" as *const u8, 4, hidden)?;
+  let norm_rows_buf = many_of(e, "norm", 4, hidden)?;
   let draft_hidden = e.norm;
   for j in 0..k {
     if j == 0i64 {
@@ -1347,14 +1348,14 @@ pub fn spec_step(e : &mut Engine, s : &mut Speculation, token : i64, budget : i6
 pub fn mtp_prompt(e : &mut Engine, model : &Folder, s : &mut Speculation, prompt : &Vec<i64>) -> Result<i64, Vec<u8>> {
   let n = prompt.len() as i64;
   if e.mt.len() == 0 || n < 1i64 || e.position != 0i64 {
-    return err<i64>(lit("MTP decoding needs a prompt, from position 0" as *const u8, 44));
+    return err<i64>(lit("MTP decoding needs a prompt, from position 0", 44));
   }
   let mut head = Vec<i64>::new();
   for i in 0..(n - 1i64) {
     head.push(prompt[i as i32]);
   }
   spec_chunks(e, model, s, &head)?;
-  let mut note = lit("R last " as *const u8, 7);
+  let mut note = lit("R last ", 7);
   push_dec(&mut note, e.position);
   e.lk.note(&note);
   return spec_token(e, s, prompt[(n - 1i64) as i32]);
@@ -1362,5 +1363,5 @@ pub fn mtp_prompt(e : &mut Engine, model : &Folder, s : &mut Speculation, prompt
 
 /// The config's index_share_for_mtp_iteration: draft steps after the first attend to the first's top-k.
 pub fn index_share(e : &Engine) -> bool {
-  return e.table.config_bool("index_share_for_mtp_iteration" as *const u8, 29);
+  return e.table.config_bool("index_share_for_mtp_iteration", 29);
 }

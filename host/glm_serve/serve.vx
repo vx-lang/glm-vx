@@ -84,7 +84,7 @@ fn text(v : &Vec<u8>) -> String {
   return String::from_utf8(v).unwrap_or(String::new());
 }
 
-fn flag_is(s : &String, p : *const u8, n : i32) -> bool
+fn flag_is(s : &String, p : *const i8, n : i32) -> bool
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -154,84 +154,84 @@ fn usage() -> void {
 fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
   let mut o = Options {
     follower : false, rank : 0i64, ranks : 1i64, checkpoint : String::new(), build : String::new(),
-    front : String::new(), tokenizer : String::new(), host : text(&lit("127.0.0.1" as *const u8, 9)),
+    front : String::new(), tokenizer : String::new(), host : text(&lit("127.0.0.1", 9)),
     port : 8000i64, heartbeat_ms : -1i64, max_context : 8192i64, token_budget : 8192i64, max_waiting : 32i64,
     max_pending_events : 64i64, prefill_chunk : 16i64, prefill_rows : 2048i64, mla_tc : false, wk_bf16 : true, embed_device : false, moe_vx16 : false,
     test_vocab : 0i64,
-    test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental" as *const u8, 23),
+    test_eos : Vec<i64>::new(), command_log : String::new(), name : lit("glm-5.3-vx-experimental", 23),
     mtp : 0i64, batch : 0i64, batch_graphs : true, batch_moe_loop : true, batch_moe_groups : 3i64,
   };
   let mut i = 1;
   while i < args.len() {
     let a = &args[i];
     let has = i + 1 < args.len();
-    if flag_is(a, "--follower" as *const u8, 10) {
+    if flag_is(a, "--follower", 10) {
       o.follower = true;
       i = i + 1;
       continue;
     }
     if !has {
-      let mut m = lit("a flag without its value: " as *const u8, 26);
+      let mut m = lit("a flag without its value: ", 26);
       append(&mut m, &a.to_bytes());
       return Result<Options, Vec<u8>>::Err(m);
     }
     let v = &args[i + 1];
-    if flag_is(a, "--checkpoint" as *const u8, 12) { o.checkpoint = text(&v.to_bytes()); }
-    else if flag_is(a, "--build" as *const u8, 7) { o.build = text(&v.to_bytes()); }
-    else if flag_is(a, "--front" as *const u8, 7) { o.front = text(&v.to_bytes()); }
-    else if flag_is(a, "--tokenizer" as *const u8, 11) { o.tokenizer = text(&v.to_bytes()); }
-    else if flag_is(a, "--host" as *const u8, 6) { o.host = text(&v.to_bytes()); }
-    else if flag_is(a, "--port" as *const u8, 6) { o.port = number(v); }
-    else if flag_is(a, "--heartbeat-ms" as *const u8, 14) { o.heartbeat_ms = number(v); }
-    else if flag_is(a, "--tp" as *const u8, 4) || flag_is(a, "--ranks" as *const u8, 7) { o.ranks = number(v); }
-    else if flag_is(a, "--rank" as *const u8, 6) { o.rank = number(v); }
-    else if flag_is(a, "--max-context" as *const u8, 13) { o.max_context = number(v); }
-    else if flag_is(a, "--token-budget" as *const u8, 14) { o.token_budget = number(v); }
-    else if flag_is(a, "--max-waiting" as *const u8, 13) { o.max_waiting = number(v); }
-    else if flag_is(a, "--max-pending-events" as *const u8, 20) { o.max_pending_events = number(v); }
-    else if flag_is(a, "--prefill-chunk" as *const u8, 15) { o.prefill_chunk = number(v); }
-    else if flag_is(a, "--prefill-rows" as *const u8, 14) { o.prefill_rows = number(v); }
-    else if flag_is(a, "--prefill-attention" as *const u8, 19) {
-      if flag_is(v, "mla_tc" as *const u8, 6) { o.mla_tc = true; }
-      else if flag_is(v, "mha_tc" as *const u8, 6) { o.mla_tc = false; }
-      else { return Result<Options, Vec<u8>>::Err(lit("--prefill-attention takes mha_tc or mla_tc" as *const u8, 42)); }
+    if flag_is(a, "--checkpoint", 12) { o.checkpoint = text(&v.to_bytes()); }
+    else if flag_is(a, "--build", 7) { o.build = text(&v.to_bytes()); }
+    else if flag_is(a, "--front", 7) { o.front = text(&v.to_bytes()); }
+    else if flag_is(a, "--tokenizer", 11) { o.tokenizer = text(&v.to_bytes()); }
+    else if flag_is(a, "--host", 6) { o.host = text(&v.to_bytes()); }
+    else if flag_is(a, "--port", 6) { o.port = number(v); }
+    else if flag_is(a, "--heartbeat-ms", 14) { o.heartbeat_ms = number(v); }
+    else if flag_is(a, "--tp", 4) || flag_is(a, "--ranks", 7) { o.ranks = number(v); }
+    else if flag_is(a, "--rank", 6) { o.rank = number(v); }
+    else if flag_is(a, "--max-context", 13) { o.max_context = number(v); }
+    else if flag_is(a, "--token-budget", 14) { o.token_budget = number(v); }
+    else if flag_is(a, "--max-waiting", 13) { o.max_waiting = number(v); }
+    else if flag_is(a, "--max-pending-events", 20) { o.max_pending_events = number(v); }
+    else if flag_is(a, "--prefill-chunk", 15) { o.prefill_chunk = number(v); }
+    else if flag_is(a, "--prefill-rows", 14) { o.prefill_rows = number(v); }
+    else if flag_is(a, "--prefill-attention", 19) {
+      if flag_is(v, "mla_tc", 6) { o.mla_tc = true; }
+      else if flag_is(v, "mha_tc", 6) { o.mla_tc = false; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--prefill-attention takes mha_tc or mla_tc", 42)); }
     }
-    else if flag_is(a, "--prefill-wk" as *const u8, 12) {
-      if flag_is(v, "bf16" as *const u8, 4) { o.wk_bf16 = true; }
-      else if flag_is(v, "fp8" as *const u8, 3) { o.wk_bf16 = false; }
-      else { return Result<Options, Vec<u8>>::Err(lit("--prefill-wk takes fp8 or bf16" as *const u8, 30)); }
+    else if flag_is(a, "--prefill-wk", 12) {
+      if flag_is(v, "bf16", 4) { o.wk_bf16 = true; }
+      else if flag_is(v, "fp8", 3) { o.wk_bf16 = false; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--prefill-wk takes fp8 or bf16", 30)); }
     }
-    else if flag_is(a, "--moe-mma" as *const u8, 9) {
-      if flag_is(v, "vx16" as *const u8, 4) { o.moe_vx16 = true; }
-      else if flag_is(v, "f16" as *const u8, 3) { o.moe_vx16 = false; }
-      else { return Result<Options, Vec<u8>>::Err(lit("--moe-mma takes f16 or vx16" as *const u8, 27)); }
+    else if flag_is(a, "--moe-mma", 9) {
+      if flag_is(v, "vx16", 4) { o.moe_vx16 = true; }
+      else if flag_is(v, "f16", 3) { o.moe_vx16 = false; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--moe-mma takes f16 or vx16", 27)); }
     }
-    else if flag_is(a, "--prefill-embed" as *const u8, 15) {
-      if flag_is(v, "device" as *const u8, 6) { o.embed_device = true; }
-      else if flag_is(v, "host" as *const u8, 4) { o.embed_device = false; }
-      else { return Result<Options, Vec<u8>>::Err(lit("--prefill-embed takes host or device" as *const u8, 36)); }
+    else if flag_is(a, "--prefill-embed", 15) {
+      if flag_is(v, "device", 6) { o.embed_device = true; }
+      else if flag_is(v, "host", 4) { o.embed_device = false; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--prefill-embed takes host or device", 36)); }
     }
-    else if flag_is(a, "--test-model" as *const u8, 12) { o.test_vocab = number(v); }
-    else if flag_is(a, "--test-eos" as *const u8, 10) { o.test_eos = numbers(v); }
-    else if flag_is(a, "--command-log" as *const u8, 13) { o.command_log = text(&v.to_bytes()); }
-    else if flag_is(a, "--mtp" as *const u8, 5) { o.mtp = number(v); }
-    else if flag_is(a, "--batch" as *const u8, 7) { o.batch = number(v); }
-    else if flag_is(a, "--batch-moe" as *const u8, 11) {
-      if flag_is(v, "loop" as *const u8, 4) { o.batch_moe_loop = true; }
-      else if flag_is(v, "grid" as *const u8, 4) { o.batch_moe_loop = false; }
-      else { return Result<Options, Vec<u8>>::Err(lit("--batch-moe takes grid or loop" as *const u8, 30)); }
+    else if flag_is(a, "--test-model", 12) { o.test_vocab = number(v); }
+    else if flag_is(a, "--test-eos", 10) { o.test_eos = numbers(v); }
+    else if flag_is(a, "--command-log", 13) { o.command_log = text(&v.to_bytes()); }
+    else if flag_is(a, "--mtp", 5) { o.mtp = number(v); }
+    else if flag_is(a, "--batch", 7) { o.batch = number(v); }
+    else if flag_is(a, "--batch-moe", 11) {
+      if flag_is(v, "loop", 4) { o.batch_moe_loop = true; }
+      else if flag_is(v, "grid", 4) { o.batch_moe_loop = false; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--batch-moe takes grid or loop", 30)); }
     }
-    else if flag_is(a, "--batch-moe-groups" as *const u8, 18) {
+    else if flag_is(a, "--batch-moe-groups", 18) {
       o.batch_moe_groups = number(v);
-      if o.batch_moe_groups < 1i64 { return Result<Options, Vec<u8>>::Err(lit("--batch-moe-groups takes a number above 0" as *const u8, 41)); }
+      if o.batch_moe_groups < 1i64 { return Result<Options, Vec<u8>>::Err(lit("--batch-moe-groups takes a number above 0", 41)); }
     }
-    else if flag_is(a, "--batch-graphs" as *const u8, 14) {
-      if flag_is(v, "off" as *const u8, 3) { o.batch_graphs = false; }
-      else if flag_is(v, "on" as *const u8, 2) { o.batch_graphs = true; }
-      else { return Result<Options, Vec<u8>>::Err(lit("--batch-graphs takes on or off" as *const u8, 30)); }
+    else if flag_is(a, "--batch-graphs", 14) {
+      if flag_is(v, "off", 3) { o.batch_graphs = false; }
+      else if flag_is(v, "on", 2) { o.batch_graphs = true; }
+      else { return Result<Options, Vec<u8>>::Err(lit("--batch-graphs takes on or off", 30)); }
     }
     else {
-      let mut m = lit("unknown argument " as *const u8, 17);
+      let mut m = lit("unknown argument ", 17);
       append(&mut m, &a.to_bytes());
       return Result<Options, Vec<u8>>::Err(m);
     }
@@ -241,25 +241,25 @@ fn options(args : &Vec<String>) -> Result<Options, Vec<u8>> {
      || o.max_waiting < 0i64 || o.max_pending_events < 2i64 || o.prefill_chunk < 1i64 || o.prefill_rows < 1i64
      || o.port < 0i64 || o.port > 65535i64 || o.test_vocab < 0i64 || o.mtp < 0i64 || o.mtp > 7i64
      || o.batch < 0i64 || o.batch > 64i64 {
-    return Result<Options, Vec<u8>>::Err(lit("a number out of range" as *const u8, 21));
+    return Result<Options, Vec<u8>>::Err(lit("a number out of range", 21));
   }
   if o.batch > 0i64 && o.mtp > 0i64 {
-    return Result<Options, Vec<u8>>::Err(lit("--batch does not take --mtp yet" as *const u8, 31));
+    return Result<Options, Vec<u8>>::Err(lit("--batch does not take --mtp yet", 31));
   }
   if o.batch > 0i64 && o.test_vocab == 0i64 && !o.mla_tc {
-    return Result<Options, Vec<u8>>::Err(lit("--batch needs --prefill-attention mla_tc" as *const u8, 40));
+    return Result<Options, Vec<u8>>::Err(lit("--batch needs --prefill-attention mla_tc", 40));
   }
   if o.test_vocab == 0i64 && (o.checkpoint.len() == 0 || o.build.len() == 0) {
-    return Result<Options, Vec<u8>>::Err(lit("--checkpoint and --build are needed (or --test-model)" as *const u8, 53));
+    return Result<Options, Vec<u8>>::Err(lit("--checkpoint and --build are needed (or --test-model)", 53));
   }
   if !o.follower && o.front.len() == 0 {
-    return Result<Options, Vec<u8>>::Err(lit("--front is needed: the engine serves HTTP through the Vx front end" as *const u8, 66));
+    return Result<Options, Vec<u8>>::Err(lit("--front is needed: the engine serves HTTP through the Vx front end", 66));
   }
   if !o.follower && o.port == 0i64 {
-    return Result<Options, Vec<u8>>::Err(lit("--front needs a fixed --port" as *const u8, 28));
+    return Result<Options, Vec<u8>>::Err(lit("--front needs a fixed --port", 28));
   }
   if o.test_vocab > 0i64 {
-    o.name = lit("glm-vx-test-hash" as *const u8, 16);
+    o.name = lit("glm-vx-test-hash", 16);
   }
   return Result<Options, Vec<u8>>::Ok(o);
 }
@@ -276,11 +276,11 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
   }
   let model = match Folder::open(files, &o.checkpoint) {
     Result<Folder, FileError>::Ok(f) => { f }
-    Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the model folder" as *const u8, 28)); }
+    Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the model folder", 28)); }
   };
   let build = match Folder::open(files, &o.build) {
     Result<Folder, FileError>::Ok(f) => { f }
-    Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the build folder" as *const u8, 28)); }
+    Result<Folder, FileError>::Err(_e) => { return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Err(lit("cannot open the build folder", 28)); }
   };
   // --batch N: N slots of max_context rows (rounded up to 32, the batched kernels' slots).
   let mut e = if o.batch > 0i64 {
@@ -304,11 +304,11 @@ fn device_of(o : &Options, files : &Files, network : &Network) -> Result<(Device
     enable_mtp(&mut e, &build)?;
   }
   let vocab = e.vocab;
-  let positions = match e.table.config_int("max_position_embeddings" as *const u8, 23) {
+  let positions = match e.table.config_int("max_position_embeddings", 23) {
     Result<i64, Vec<u8>>::Ok(v) => { v }
     Result<i64, Vec<u8>>::Err(_m) => { 0i64 }
   };
-  let eos = e.table.config_int_list("eos_token_id" as *const u8, 12)?;
+  let eos = e.table.config_int_list("eos_token_id", 12)?;
   return Result<(Device, i64, i64, Vec<i64>), Vec<u8>>::Ok((gpu_device(e, model, o.mtp), vocab, positions, eos));
 }
 
@@ -429,18 +429,18 @@ fn read_front(output : Pipe, gen : i64, inbox : Sender<Inbox>) -> void {
         }
       }
       Result<bool, i64>::Err(have) => {
-        let mut m = lit("the stream ended inside a frame (" as *const u8, 33);
+        let mut m = lit("the stream ended inside a frame (", 33);
         dec(&mut m, have);
-        append(&mut m, &lit(" of 4 bytes)" as *const u8, 12));
+        append(&mut m, &lit(" of 4 bytes)", 12));
         let _s = inbox.send(Inbox::Ended(gen, m));
         return;
       }
     }
     let n = u32_le(&head);
     if n < 1i64 || n > max_payload() {
-      let mut m = lit("payload length " as *const u8, 15);
+      let mut m = lit("payload length ", 15);
       dec(&mut m, n);
-      append(&mut m, &lit(" is not in 1..4194304" as *const u8, 21));
+      append(&mut m, &lit(" is not in 1..4194304", 21));
       let _s = inbox.send(Inbox::Ended(gen, m));
       return;
     }
@@ -448,19 +448,19 @@ fn read_front(output : Pipe, gen : i64, inbox : Sender<Inbox>) -> void {
     match read_exact(&mut p, &mut payload, n) {
       Result<bool, i64>::Ok(full) => {
         if !full {
-          let mut m = lit("the stream ended inside a frame (0 of " as *const u8, 38);
+          let mut m = lit("the stream ended inside a frame (0 of ", 38);
           dec(&mut m, n);
-          append(&mut m, &lit(" bytes)" as *const u8, 7));
+          append(&mut m, &lit(" bytes)", 7));
           let _s = inbox.send(Inbox::Ended(gen, m));
           return;
         }
       }
       Result<bool, i64>::Err(have) => {
-        let mut m = lit("the stream ended inside a frame (" as *const u8, 33);
+        let mut m = lit("the stream ended inside a frame (", 33);
         dec(&mut m, have);
-        append(&mut m, &lit(" of " as *const u8, 4));
+        append(&mut m, &lit(" of ", 4));
         dec(&mut m, n);
-        append(&mut m, &lit(" bytes)" as *const u8, 7));
+        append(&mut m, &lit(" bytes)", 7));
         let _s = inbox.send(Inbox::Ended(gen, m));
         return;
       }
@@ -525,7 +525,7 @@ fn json_text(out : &mut Vec<u8>, t : &Vec<u8>) -> void {
       out.push(92u8);
       out.push(c);
     } else if c < 32u8 {
-      append(out, &lit("\\u00" as *const u8, 4));
+      append(out, &lit("\\u00", 4));
       let h = c >> 4;
       let l = c & 15u8;
       out.push(48u8 + h);
@@ -557,13 +557,14 @@ fn front_args(o : &Options) -> Vec<String> {
 }
 
 fn nccl_id_path() -> String {
-  let mut r = Rng::seeded((Instant::now().as_nanos_i64() as u64) ^ unix_timestamp().to_bits());
-  let mut p = lit("/tmp/glm-vx-tp-" as *const u8, 15);
+  let now = Instant::now();
+  let mut r = Rng::seeded((now.as_nanos_i64() as u64) ^ unix_timestamp().to_bits());
+  let mut p = lit("/tmp/glm-vx-tp-", 15);
   for _k in 0..16 {
     let d = (r.next_u64() >> 60) as u8;
     p.push(if d < 10u8 { 48u8 + d } else { 87u8 + d });
   }
-  append(&mut p, &lit(".nccl-id" as *const u8, 8));
+  append(&mut p, &lit(".nccl-id", 8));
   return text(&p);
 }
 
@@ -579,28 +580,28 @@ pub fn serve(processes : &Processes, files : &Files, network : &Network, stdin :
   let mut follower_inputs = Vec<Pipe>::new();
   let mut follower_children = Vec<Child>::new();
   if o.ranks > 1i64 {
-    let _set = set_env(processes, &text(&lit("VX_NCCL_ID_FILE" as *const u8, 15)), &nccl_id_path());
+    let _set = set_env(processes, &text(&lit("VX_NCCL_ID_FILE", 15)), &nccl_id_path());
     for r in 1..o.ranks {
       let mut fa = Vec<String>::new();
-      fa.push(text(&lit("--follower" as *const u8, 10)));
+      fa.push(text(&lit("--follower", 10)));
       let mut skip = false;
       for i in 1..args.len() {
         if skip {
           skip = false;
           continue;
         }
-        if flag_is(&args[i], "--rank" as *const u8, 6) || flag_is(&args[i], "--command-log" as *const u8, 13) {
+        if flag_is(&args[i], "--rank", 6) || flag_is(&args[i], "--command-log", 13) {
           skip = true;
           continue;
         }
         fa.push(text(&args[i].to_bytes()));
       }
-      fa.push(text(&lit("--rank" as *const u8, 6)));
+      fa.push(text(&lit("--rank", 6)));
       let mut rb = Vec<u8>::new();
       dec(&mut rb, r);
       fa.push(text(&rb));
       if o.command_log.len() > 0 {
-        fa.push(text(&lit("--command-log" as *const u8, 13)));
+        fa.push(text(&lit("--command-log", 13)));
         let mut lb = o.command_log.to_bytes();
         lb.push(46u8);
         dec(&mut lb, r);
@@ -630,7 +631,7 @@ pub fn serve(processes : &Processes, files : &Files, network : &Network, stdin :
   let lim = Limits { max_pending_events : o.max_pending_events, max_waiting : o.max_waiting,
                      token_budget : o.token_budget, context : context, prefill_chunk : o.prefill_chunk,
                      prefill_rows : o.prefill_rows, vocab : vocab, eos : eos, mtp_drafts : o.mtp, slots : o.batch };
-  let stdio = flag_is(&o.front, "-" as *const u8, 1);
+  let stdio = flag_is(&o.front, "-", 1);
   let mut sched = new_scheduler(lim, new_resident(dev, follower_inputs, o.max_context));
   // Every layer and expert up front, as server.py's preloaded().
   let t0 = Instant::now();
@@ -690,13 +691,13 @@ pub fn serve(processes : &Processes, files : &Files, network : &Network, stdin :
           spawn {
             write_front(input, rx0, written0);
           };
-          let mut line = lit("{\"listening\": \"http://" as *const u8, 22);
+          let mut line = lit("{\"listening\": \"http://", 22);
           append(&mut line, &o.host.to_bytes());
           line.push(58u8);
           dec(&mut line, o.port);
-          append(&mut line, &lit("\", \"model\": " as *const u8, 12));
+          append(&mut line, &lit("\", \"model\": ", 12));
           json_text(&mut line, &o.name);
-          append(&mut line, &lit(", \"backend\": \"vx-gpu-resident\", \"front\": " as *const u8, 41));
+          append(&mut line, &lit(", \"backend\": \"vx-gpu-resident\", \"front\": ", 41));
           json_text(&mut line, &o.front.to_bytes());
           line.push(125u8);
           println!("{}", text(&line));
@@ -795,15 +796,15 @@ pub fn serve(processes : &Processes, files : &Files, network : &Network, stdin :
           continue;
         }
         restarts.push(Instant::now());
-        let mut line = lit("{\"front_end_stopped\": " as *const u8, 22);
+        let mut line = lit("{\"front_end_stopped\": ", 22);
         dec(&mut line, code as i64);
-        append(&mut line, &lit(", \"error\": " as *const u8, 11));
+        append(&mut line, &lit(", \"error\": ", 11));
         if error.len() > 0 {
           json_text(&mut line, &error);
         } else {
-          append(&mut line, &lit("null" as *const u8, 4));
+          append(&mut line, &lit("null", 4));
         }
-        append(&mut line, &lit(", \"restart\": " as *const u8, 13));
+        append(&mut line, &lit(", \"restart\": ", 13));
         dec(&mut line, restarts.len() as i64);
         line.push(125u8);
         eprintln!("{}", text(&line));
@@ -886,9 +887,9 @@ fn handle(sched : &mut Scheduler, out : &mut Out, gen : i64, m : Inbox, ended : 
           match f {
             FromFront::Submit(s) => {
               if sched.holds(gen, s.rid) {
-                let mut why = lit("request id " as *const u8, 11);
+                let mut why = lit("request id ", 11);
                 dec(&mut why, s.rid as i64);
-                append(&mut why, &lit(" is in use" as *const u8, 10));
+                append(&mut why, &lit(" is in use", 10));
                 *ended = true;
                 *error = why;
                 return;
@@ -898,11 +899,11 @@ fn handle(sched : &mut Scheduler, out : &mut Out, gen : i64, m : Inbox, ended : 
             FromFront::Cancel(rid) => { sched.cancel(out, gen, rid); }
             FromFront::Status(rid) => {
               // FrontEnd.health: server.py's /health with the restarts, then the scheduler's status.
-              let mut j = lit("{\"status\": \"ok\", \"model\": " as *const u8, 26);
+              let mut j = lit("{\"status\": \"ok\", \"model\": ", 26);
               json_text(&mut j, name);
-              append(&mut j, &lit(", \"backend\": \"vx-gpu-resident\", \"front_end_restarts\": " as *const u8, 54));
+              append(&mut j, &lit(", \"backend\": \"vx-gpu-resident\", \"front_end_restarts\": ", 54));
               dec(&mut j, restarts);
-              append(&mut j, &lit(", " as *const u8, 2));
+              append(&mut j, &lit(", ", 2));
               sched.status_fields(&mut j);
               j.push(125u8);
               let _n = out.send(gen, status_frame(rid, &j));
@@ -954,15 +955,15 @@ fn read_stdin(stdin : Stdin, inbox : Sender<Inbox>) -> void {
         }
       }
       Result<bool, i64>::Err(_have) => {
-        let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame" as *const u8, 31)));
+        let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame", 31)));
         return;
       }
     }
     let n = u32_le(&head);
     if n < 1i64 || n > max_payload() {
-      let mut m = lit("payload length " as *const u8, 15);
+      let mut m = lit("payload length ", 15);
       dec(&mut m, n);
-      append(&mut m, &lit(" is not in 1..4194304" as *const u8, 21));
+      append(&mut m, &lit(" is not in 1..4194304", 21));
       let _s = inbox.send(Inbox::Ended(0i64, m));
       return;
     }
@@ -970,12 +971,12 @@ fn read_stdin(stdin : Stdin, inbox : Sender<Inbox>) -> void {
     match stdin_exact(&mut p, &mut payload, n) {
       Result<bool, i64>::Ok(full) => {
         if !full {
-          let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame" as *const u8, 31)));
+          let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame", 31)));
           return;
         }
       }
       Result<bool, i64>::Err(_have) => {
-        let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame" as *const u8, 31)));
+        let _s = inbox.send(Inbox::Ended(0i64, lit("the stream ended inside a frame", 31)));
         return;
       }
     }

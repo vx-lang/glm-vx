@@ -1,0 +1,48 @@
+// libFuzzer target: front::http's parser of request heads, as a connection reads them: each request in
+// the input in turn, its head (parse_head) and then its body, until one is refused or the bytes run out.
+// A request that parses has a method and a path with no space and no control byte in them.
+// front/fuzz/build.sh builds it and front/fuzz/run.sh runs it. A panic stops the program: a crash for libFuzzer.
+import core::result;
+import std::vec;
+import front::http;
+import fuzz::input;
+
+fn clean(word : &Vec<u8>) -> bool {
+  if word.len() == 0 {
+    return false;
+  }
+  for i in 0..word.len() {
+    if word[i] <= 32u8 || word[i] == 127u8 {
+      return false;
+    }
+  }
+  return true;
+}
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let mut pending = input_of(data, len);
+  while pending.len() > 0 {
+    let end = head_end(&pending);
+    if end < 0 {
+      return 0;
+    }
+    let parsed = parse_head(&pending, end);
+    match parsed {
+      Result<(HttpRequest, i32), HttpError>::Ok(head) => {
+        let (request, length) = head;
+        if !clean(&request.method) || !clean(&request.path) || length < -1 {
+          panic("http: a parsed head has an empty or unclean method or path, or a bad length");
+        }
+        drop_front(&mut pending, end + 4);
+        if length > max_body() || length > pending.len() {
+          return 0;
+        }
+        if length > 0 {
+          drop_front(&mut pending, length);
+        }
+      }
+      Result<(HttpRequest, i32), HttpError>::Err(_e) => { return 0; }
+    }
+  }
+  return 0;
+}

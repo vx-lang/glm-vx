@@ -72,7 +72,7 @@ fn hex(out : &mut Vec<u8>, v : u64) -> void {
   }
 }
 
-fn text_of(p : *const u8, n : i32) -> Vec<u8>
+fn text_of(p : *const i8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -90,25 +90,25 @@ pub fn parse_request(p : &Vec<u8>) -> Result<FromFront, Vec<u8>> {
   if kind == 1u8 || kind == 2u8 {
     // kind, id, max_tokens, temperature, seed, flags, count: 1 + 8 + 4 + 8 + 8 + 1 + 4 = 34 bytes.
     if n < 34 {
-      let mut m = text_of("a submit payload of " as *const u8, 20);
+      let mut m = text_of("a submit payload of ", 20);
       dec(&mut m, n as i64);
-      append(&mut m, &text_of(" bytes is shorter than its fields" as *const u8, 33));
+      append(&mut m, &text_of(" bytes is shorter than its fields", 33));
       return protocol<FromFront>(m);
     }
     let flags = p[29];
     if (flags & 254u8) != 0u8 {
-      let mut m = text_of("unknown flag bits " as *const u8, 18);
+      let mut m = text_of("unknown flag bits ", 18);
       hex(&mut m, flags as u64);
       return protocol<FromFront>(m);
     }
     let count = u32_at(p, 30) as i64;
     let size = if kind == 1u8 { count * 4i64 } else { count };
     if n as i64 != 34i64 + size {
-      let mut m = text_of("a submit of " as *const u8, 12);
+      let mut m = text_of("a submit of ", 12);
       dec(&mut m, count);
-      append(&mut m, &text_of(" needs " as *const u8, 7));
+      append(&mut m, &text_of(" needs ", 7));
       dec(&mut m, 34i64 + size);
-      append(&mut m, &text_of(" bytes, not " as *const u8, 12));
+      append(&mut m, &text_of(" bytes, not ", 12));
       dec(&mut m, n as i64);
       return protocol<FromFront>(m);
     }
@@ -130,8 +130,8 @@ pub fn parse_request(p : &Vec<u8>) -> Result<FromFront, Vec<u8>> {
   }
   if kind == 3u8 || kind == 4u8 {
     if n != 9 {
-      let mut m = if kind == 3u8 { text_of("a cancel payload is 9 bytes, not " as *const u8, 33) }
-                  else { text_of("a status payload is 9 bytes, not " as *const u8, 33) };
+      let mut m = if kind == 3u8 { text_of("a cancel payload is 9 bytes, not ", 33) }
+                  else { text_of("a status payload is 9 bytes, not ", 33) };
       dec(&mut m, n as i64);
       return protocol<FromFront>(m);
     }
@@ -141,7 +141,7 @@ pub fn parse_request(p : &Vec<u8>) -> Result<FromFront, Vec<u8>> {
     }
     return Result<FromFront, Vec<u8>>::Ok(FromFront::Status(rid));
   }
-  let mut m = text_of("unknown kind " as *const u8, 13);
+  let mut m = text_of("unknown kind ", 13);
   hex(&mut m, kind as u64);
   return protocol<FromFront>(m);
 }

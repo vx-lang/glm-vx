@@ -32,34 +32,34 @@ fn index(r : Result<i32, SelectError>) -> i32 {
 
 fn reason_name(reason : u8) -> Vec<u8> {
   if reason == 1u8 {
-    return lit("length" as *const u8, 6);
+    return lit("length", 6);
   }
   if reason == 2u8 {
-    return lit("stop" as *const u8, 4);
+    return lit("stop", 4);
   }
-  return lit("cancelled" as *const u8, 9);
+  return lit("cancelled", 9);
 }
 
 // "key": with a comma before it unless it is the first.
 fn key(out : &mut Vec<u8>, name : Vec<u8>, first : bool) -> void {
   if !first {
-    put_bytes(out, &lit(", " as *const u8, 2));
+    put_bytes(out, &lit(", ", 2));
   }
   put_string(out, &name);
-  put_bytes(out, &lit(": " as *const u8, 2));
+  put_bytes(out, &lit(": ", 2));
 }
 
 // {"id": .., "object": "text_completion", "created": .., "model": .., without its closing brace.
 fn head_fields(name : &Vec<u8>, created : u64, model : &Vec<u8>) -> Vec<u8> {
   let mut out = Vec<u8>::new();
   out.push(123u8);
-  key(&mut out, lit("id" as *const u8, 2), true);
+  key(&mut out, lit("id", 2), true);
   put_string(&mut out, name);
-  key(&mut out, lit("object" as *const u8, 6), false);
-  put_string(&mut out, &lit("text_completion" as *const u8, 15));
-  key(&mut out, lit("created" as *const u8, 7), false);
+  key(&mut out, lit("object", 6), false);
+  put_string(&mut out, &lit("text_completion", 15));
+  key(&mut out, lit("created", 7), false);
   put_int(&mut out, created);
-  key(&mut out, lit("model" as *const u8, 5), false);
+  key(&mut out, lit("model", 5), false);
   put_string(&mut out, model);
   return out;
 }
@@ -67,29 +67,29 @@ fn head_fields(name : &Vec<u8>, created : u64, model : &Vec<u8>) -> Vec<u8> {
 fn usage(f : &Finish) -> Vec<u8> {
   let mut out = Vec<u8>::new();
   out.push(123u8);
-  key(&mut out, lit("prompt_tokens" as *const u8, 13), true);
+  key(&mut out, lit("prompt_tokens", 13), true);
   put_int(&mut out, f.prompt_tokens as u64);
-  key(&mut out, lit("completion_tokens" as *const u8, 17), false);
+  key(&mut out, lit("completion_tokens", 17), false);
   put_int(&mut out, f.completion_tokens as u64);
-  key(&mut out, lit("total_tokens" as *const u8, 12), false);
+  key(&mut out, lit("total_tokens", 12), false);
   put_int(&mut out, (f.prompt_tokens as u64) + (f.completion_tokens as u64));
-  key(&mut out, lit("prompt_tokens_details" as *const u8, 21), false);
-  put_bytes(&mut out, &lit("{\"cached_tokens\": " as *const u8, 18));
+  key(&mut out, lit("prompt_tokens_details", 21), false);
+  put_bytes(&mut out, &lit("{\"cached_tokens\": ", 18));
   put_int(&mut out, f.cached_prompt_tokens as u64);
-  put_bytes(&mut out, &lit("}}" as *const u8, 2));
+  put_bytes(&mut out, &lit("}}", 2));
   return out;
 }
 
 fn timings(f : &Finish) -> Vec<u8> {
   let mut out = Vec<u8>::new();
   out.push(123u8);
-  key(&mut out, lit("prefill_seconds" as *const u8, 15), true);
+  key(&mut out, lit("prefill_seconds", 15), true);
   put_float(&mut out, f.timings[0]);
-  key(&mut out, lit("decode_seconds" as *const u8, 14), false);
+  key(&mut out, lit("decode_seconds", 14), false);
   put_float(&mut out, f.timings[1]);
-  key(&mut out, lit("prefix_seconds" as *const u8, 14), false);
+  key(&mut out, lit("prefix_seconds", 14), false);
   put_float(&mut out, f.timings[2]);
-  key(&mut out, lit("queued_seconds" as *const u8, 14), false);
+  key(&mut out, lit("queued_seconds", 14), false);
   put_float(&mut out, f.timings[3]);
   out.push(125u8);
   return out;
@@ -99,7 +99,7 @@ fn token_ids(out : &mut Vec<u8>, ids : &Vec<u32>) -> void {
   out.push(91u8);
   for i in 0..ids.len() {
     if i > 0 {
-      put_bytes(out, &lit(", " as *const u8, 2));
+      put_bytes(out, &lit(", ", 2));
     }
     put_int(out, ids[i] as u64);
   }
@@ -108,18 +108,18 @@ fn token_ids(out : &mut Vec<u8>, ids : &Vec<u32>) -> void {
 
 // One choice: {"index": 0, "text": .., ["token_ids": ..,] "logprobs": null, "finish_reason": ..}
 fn choice(text : &Vec<u8>, ids : &Vec<u32>, with_ids : bool, finish : Vec<u8>) -> Vec<u8> {
-  let mut out = lit("[{\"index\": 0" as *const u8, 12);
-  key(&mut out, lit("text" as *const u8, 4), false);
+  let mut out = lit("[{\"index\": 0", 12);
+  key(&mut out, lit("text", 4), false);
   put_string(&mut out, text);
   if with_ids {
-    key(&mut out, lit("token_ids" as *const u8, 9), false);
+    key(&mut out, lit("token_ids", 9), false);
     token_ids(&mut out, ids);
   }
-  key(&mut out, lit("logprobs" as *const u8, 8), false);
-  put_bytes(&mut out, &lit("null" as *const u8, 4));
-  key(&mut out, lit("finish_reason" as *const u8, 13), false);
+  key(&mut out, lit("logprobs", 8), false);
+  put_bytes(&mut out, &lit("null", 4));
+  key(&mut out, lit("finish_reason", 13), false);
   put_bytes(&mut out, &finish);
-  put_bytes(&mut out, &lit("}]" as *const u8, 2));
+  put_bytes(&mut out, &lit("}]", 2));
   return out;
 }
 
@@ -130,9 +130,9 @@ fn quoted(bytes : Vec<u8>) -> Vec<u8> {
 }
 
 fn sse(s : &mut TcpStream, json : &Vec<u8>) -> bool {
-  let mut out = lit("data: " as *const u8, 6);
+  let mut out = lit("data: ", 6);
   put_bytes(&mut out, json);
-  put_bytes(&mut out, &lit("\n\n" as *const u8, 2));
+  put_bytes(&mut out, &lit("\n\n", 2));
   return send(s, &out);
 }
 
@@ -151,7 +151,7 @@ fn next_reply(s : &mut TcpStream, rx : &Receiver<Incoming>, pending : &mut Vec<u
             TryRecvError::Empty => { continue; }
             TryRecvError::Closed => {
               // The router dropped this request's channel without a Gone: the connection fell behind.
-              return Option<Reply>::Some(Reply::Failed(3u8, lit("client output queue is full" as *const u8, 27)));
+              return Option<Reply>::Some(Reply::Failed(3u8, lit("client output queue is full", 27)));
             }
           }
         }
@@ -167,7 +167,7 @@ fn next_reply(s : &mut TcpStream, rx : &Receiver<Incoming>, pending : &mut Vec<u
     if ready == 2 && streaming {
       // An SSE comment is the usual keepalive, but sglang.bench_serving feeds every nonblank line
       // to json.loads, so OpenAI-framed streams send a blank line (as server.py does).
-      let beat_bytes = if openai { lit("\n" as *const u8, 1) } else { lit(": keepalive\n\n" as *const u8, 13) };
+      let beat_bytes = if openai { lit("\n", 1) } else { lit(": keepalive\n\n", 13) };
       if !send(s, &beat_bytes) {
         return Option<Reply>::None;
       }
@@ -185,7 +185,7 @@ fn complete(s : &mut TcpStream, body : &Vec<u8>, asks : &Sender<Ask>, model : &V
   let parsed = match parse(body) {
     Result<Value, JsonError>::Ok(v) => { v }
     Result<Value, JsonError>::Err(e) => {
-      let mut message = lit("invalid JSON at byte " as *const u8, 21);
+      let mut message = lit("invalid JSON at byte ", 21);
       put_int(&mut message, e.at as u64);
       let _sent = send(s, &json_reply(400u32, &error_body(&message), true));
       return false;
@@ -260,8 +260,8 @@ fn complete(s : &mut TcpStream, body : &Vec<u8>, asks : &Sender<Ask>, model : &V
           one.push(token);
           let mut event = Vec<u8>::new();
           put_bytes(&mut event, &head);
-          key(&mut event, lit("choices" as *const u8, 7), false);
-          put_bytes(&mut event, &choice(&text, &one, true, lit("null" as *const u8, 4)));
+          key(&mut event, lit("choices", 7), false);
+          put_bytes(&mut event, &choice(&text, &one, true, lit("null", 4)));
           event.push(125u8);
           if !sse(s, &event) {
             let _c = asks.send(Ask::Cancel(id));
@@ -285,39 +285,39 @@ fn complete(s : &mut TcpStream, body : &Vec<u8>, asks : &Sender<Ask>, model : &V
           // completion and no client counts the text twice.
           let mut event = Vec<u8>::new();
           put_bytes(&mut event, &head);
-          key(&mut event, lit("choices" as *const u8, 7), false);
+          key(&mut event, lit("choices", 7), false);
           put_bytes(&mut event, &choice(&tail, &ids, false, finish));
-          key(&mut event, lit("usage" as *const u8, 5), false);
+          key(&mut event, lit("usage", 5), false);
           put_bytes(&mut event, &usage(&f));
-          key(&mut event, lit("timings" as *const u8, 7), false);
+          key(&mut event, lit("timings", 7), false);
           put_bytes(&mut event, &timings(&f));
           event.push(125u8);
           let mut ok = sse(s, &event);
           if include_usage {
             let mut last = Vec<u8>::new();
             put_bytes(&mut last, &head);
-            key(&mut last, lit("choices" as *const u8, 7), false);
-            put_bytes(&mut last, &lit("[]" as *const u8, 2));
-            key(&mut last, lit("usage" as *const u8, 5), false);
+            key(&mut last, lit("choices", 7), false);
+            put_bytes(&mut last, &lit("[]", 2));
+            key(&mut last, lit("usage", 5), false);
             put_bytes(&mut last, &usage(&f));
             last.push(125u8);
             ok = ok && sse(s, &last);
           }
-          let _d = send(s, &lit("data: [DONE]\n\n" as *const u8, 14));
+          let _d = send(s, &lit("data: [DONE]\n\n", 14));
           return false;
         }
         let mut result = Vec<u8>::new();
         put_bytes(&mut result, &head);
-        key(&mut result, lit("choices" as *const u8, 7), false);
+        key(&mut result, lit("choices", 7), false);
         put_bytes(&mut result, &choice(&text, &ids, true, finish));
-        key(&mut result, lit("usage" as *const u8, 5), false);
+        key(&mut result, lit("usage", 5), false);
         put_bytes(&mut result, &usage(&f));
-        key(&mut result, lit("timings" as *const u8, 7), false);
+        key(&mut result, lit("timings", 7), false);
         put_bytes(&mut result, &timings(&f));
         result.push(125u8);
         if streaming {
           let _e = sse(s, &result);
-          let _d = send(s, &lit("data: [DONE]\n\n" as *const u8, 14));
+          let _d = send(s, &lit("data: [DONE]\n\n", 14));
           return false;
         }
         return send(s, &json_reply(200u32, &result, false));
@@ -325,7 +325,7 @@ fn complete(s : &mut TcpStream, body : &Vec<u8>, asks : &Sender<Ask>, model : &V
       Reply::Failed(code, message) => {
         if streaming {
           let _e = sse(s, &error_body(&message));
-          let _d = send(s, &lit("data: [DONE]\n\n" as *const u8, 14));
+          let _d = send(s, &lit("data: [DONE]\n\n", 14));
           return false;
         }
         if code == 1u8 {
@@ -340,7 +340,7 @@ fn complete(s : &mut TcpStream, body : &Vec<u8>, asks : &Sender<Ask>, model : &V
       }
       Reply::Status(_json) => {}
       Reply::Gone => {
-        let _sent = send(s, &json_reply(500u32, &error_body(&lit("the engine is gone" as *const u8, 18)), true));
+        let _sent = send(s, &json_reply(500u32, &error_body(&lit("the engine is gone", 18)), true));
         return false;
       }
     }
@@ -349,8 +349,8 @@ fn complete(s : &mut TcpStream, body : &Vec<u8>, asks : &Sender<Ask>, model : &V
 }
 
 fn http_head_sse() -> Vec<u8> {
-  let mut h = head(200u32, lit("text/event-stream" as *const u8, 17));
-  put_bytes(&mut h, &lit("Cache-Control: no-cache\r\nConnection: close\r\n\r\n" as *const u8, 46));
+  let mut h = head(200u32, lit("text/event-stream", 17));
+  put_bytes(&mut h, &lit("Cache-Control: no-cache\r\nConnection: close\r\n\r\n", 46));
   return h;
 }
 
@@ -389,9 +389,9 @@ fn health(s : &mut TcpStream, asks : &Sender<Ask>, close : bool) -> bool {
 }
 
 fn models(s : &mut TcpStream, model : &Vec<u8>, close : bool) -> bool {
-  let mut body = lit("{\"object\": \"list\", \"data\": [{\"id\": " as *const u8, 35);
+  let mut body = lit("{\"object\": \"list\", \"data\": [{\"id\": ", 35);
   put_string(&mut body, model);
-  put_bytes(&mut body, &lit(", \"object\": \"model\", \"owned_by\": \"local\"}]}" as *const u8, 43));
+  put_bytes(&mut body, &lit(", \"object\": \"model\", \"owned_by\": \"local\"}]}", 43));
   return send(s, &json_reply(200u32, &body, close)) && !close;
 }
 
@@ -399,8 +399,8 @@ fn models(s : &mut TcpStream, model : &Vec<u8>, close : bool) -> bool {
 pub fn serve(stream : TcpStream, asks : Sender<Ask>, model : Vec<u8>, beat_ms : u64, tok : &Tokenizer) -> void {
   let mut s = stream;
   let mut pending = Vec<u8>::new();
-  let get = lit("GET" as *const u8, 3);
-  let post = lit("POST" as *const u8, 4);
+  let get = lit("GET", 3);
+  let post = lit("POST", 4);
   while true {
     let req = match read_request(&mut s, &mut pending) {
       Result<HttpRequest, HttpError>::Ok(r) => { r }
@@ -416,28 +416,28 @@ pub fn serve(stream : TcpStream, asks : Sender<Ask>, model : Vec<u8>, beat_ms : 
     };
     let mut keep = false;
     if same(&req.method, &get) {
-      if same(&req.path, &lit("/health" as *const u8, 7)) {
+      if same(&req.path, &lit("/health", 7)) {
         keep = health(&mut s, &asks, req.close);
-      } else if same(&req.path, &lit("/v1/models" as *const u8, 10)) {
+      } else if same(&req.path, &lit("/v1/models", 10)) {
         keep = models(&mut s, &model, req.close);
       } else {
-        keep = send(&mut s, &json_reply(404u32, &error_body(&lit("not found" as *const u8, 9)), req.close))
+        keep = send(&mut s, &json_reply(404u32, &error_body(&lit("not found", 9)), req.close))
                && !req.close;
       }
     } else if same(&req.method, &post) {
-      if same(&req.path, &lit("/v1/completions" as *const u8, 15)) {
+      if same(&req.path, &lit("/v1/completions", 15)) {
         if req.body.len() == 0 {
-          let _sent = send(&mut s, &json_reply(400u32, &error_body(&lit("body must be 1..1048576 bytes" as *const u8,
+          let _sent = send(&mut s, &json_reply(400u32, &error_body(&lit("body must be 1..1048576 bytes",
                                                                          29)), true));
           return;
         }
         keep = complete(&mut s, &req.body, &asks, &model, &mut pending, beat_ms, tok) && !req.close;
       } else {
-        let _sent = send(&mut s, &json_reply(404u32, &error_body(&lit("not found" as *const u8, 9)), true));
+        let _sent = send(&mut s, &json_reply(404u32, &error_body(&lit("not found", 9)), true));
         return;
       }
     } else {
-      let _sent = send(&mut s, &json_reply(501u32, &error_body(&lit("unsupported method" as *const u8, 18)), true));
+      let _sent = send(&mut s, &json_reply(501u32, &error_body(&lit("unsupported method", 18)), true));
       return;
     }
     if !keep {

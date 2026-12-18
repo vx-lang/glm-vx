@@ -71,6 +71,7 @@ on every byte pair and on random ids, and checks that the engine sends no text. 
 | `Transfer-Encoding` | 400 | 400 |
 | a space before a header's colon | 400 | not read as a header, so the header is lost |
 | two different `Content-Length`s | 400 | the first one |
+| a control byte in the head: a bare CR or LF, a NUL, a tab in the request line | 400 (RFC 9110, 5.5) | a bare LF ends a line, so `X: a\nContent-Length: 5` is two headers; a NUL stays in the path |
 | JSON | RFC 8259, UTF-8, nesting at most 32 | `json.loads`, which also takes `NaN` and lone surrogates |
 | a read | 30 s, else the connection closes | 30 s for each `recv` |
 | connections | 32, and the 33rd is closed | 32 (`BoundedSemaphore`) |
@@ -80,6 +81,33 @@ The replies are `server.py`'s: the same JSON fields, SSE framing and heartbeats,
 `tests/test_front_fuzz.py` sends mutated HTTP requests, eight connections at a time (`FRONT_HTTP_FUZZ` cases, 300 by default).
 Each must get well-formed replies or a close, and the front end must not stop.
 Like `server.py`, the front end takes a client that half closes before its reply for one that has gone.
+
+## Fuzzing
+
+`front/fuzz` has a libFuzzer target for each parser that a client or the engine reaches, as securl has for curl's:
+- `http`: `parse_head`, request after request, as a connection reads them;
+- `json`: the parser, and `jsonw`'s writer of what it parsed, which must parse again to the same bytes;
+- `request`: the `/v1/completions` checks, and the SUBMIT frame of what they accept;
+- `link`: the engine's frames;
+- `tokenizer`: a tokenizer.json;
+- `encode` and `detok`: a prompt's text, and any token ids, with `small-tokenizer.json` (GLM-5.3's pre-tokenizer and
+  added tokens, 743 tokens; `make_small_tokenizer.py` makes it). Decoding a text's ids must give the text without its
+  special tokens, and `Detok`'s stream the same text.
+
+They are built with AddressSanitizer, so a leak stops them as a crash does.
+
+```
+front/fuzz/build.sh      # vxc, mlir-translate and clang with libFuzzer
+front/fuzz/run.sh 120    # each target for 2 minutes, from front/fuzz/corpus
+```
+
+With Vx 8b955de6e, 2 minutes of each target ran 82.6 million inputs with no crash, panic or leak (2026-12-18): from
+53 million frames of `link` to 28,000 id lists of `detok`, which loads the small tokenizer for each input.
+
+`tests/test_front_libfuzzer.py` runs each target's corpus once. The corpus keeps the inputs that found bugs:
+- `http/lf-and-nul-in-path`: a head with a bare LF and NULs was taken; a control byte is now a 400 (the table above);
+- `json/null-literal-leak` and `request/stream-options-leak`: temporaries that vxc never frees. Each request leaked
+  784 bytes. `tests/test_vx_leaks.py` refuses those forms in all of glm-vx's Vx.
 
 ## What this does not cover
 

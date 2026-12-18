@@ -68,6 +68,11 @@ Each link goes to the GHSA advisory; the number is its CVSS 3.1 score.
   - A memory bug there is not excluded.
   - The front end's tests and fuzzing also run under AddressSanitizer (`FRONT_PRELOAD`).
   - Vx issues found this way, both fixed in the Vx the front end needs (6322eb757): vx-lang/Vx#4142, a double free (fixed by vx-lang/Vx#4149), and vx-lang/Vx#4144, `--no-trusted-code` let an exported `extern fn` through (fixed by vx-lang/Vx#4151).
+  - The fuzzers' LeakSanitizer found temporaries that the Vx glm-vx builds with (8b955de6e) never frees: one with an `as`
+    in or around it, such as `&lit("text" as *const u8, 4)` (fixed in Vx by vx-lang/Vx#4591, after 8b955de6e), and one
+    lent after an argument that borrows through an index, `same(&a[i].key, &lit(...))` (open). The front end leaked
+    784 bytes a request; it leaks none now. `tests/test_vx_leaks.py` refuses both forms in all of glm-vx's Vx, and
+    vx-lang/Vx#4814's `&f()?`, as securl does.
 - **Denial of service.**
   - A panic, such as an index out of range, ends the front end. The engine cancels its requests and starts a new one (`tests/test_front_restart.py`).
   - The front end's limits:
@@ -76,6 +81,9 @@ Each link goes to the GHSA advisory; the number is its CVSS 3.1 score.
     - 32 connections;
     - a 30 s read timeout.
   - `tests/test_front_fuzz.py` sends random requests and expects no crash and no hang.
+  - `front/fuzz` has a libFuzzer target for each parser that a client or the engine reaches: HTTP heads, JSON, the
+    request checks, the engine's frames and the tokenizer ([front/README.md](../front/README.md#fuzzing)). A crash, a
+    panic or a leak stops them.
 - **The model folder's weights are trusted data.**
   - With `--model-reader`, `reader/` reads config.json, the index and the shards' headers. Without it, `glm_vx/checkpoint.py` does, with no pickle or remote code.
   - The weights' bytes themselves go to the GPUs as numbers, and `tokenizer.json` is read by the front end as data.
@@ -92,6 +100,7 @@ VXC=/path/to/vxc python -m pytest tests/test_front_confinement.py tests/test_ser
 GLM_TOKENIZER=/path/to/GLM-5.3/tokenizer.json python -m pytest tests/test_front_tokenizer.py
 host/serve/build.sh && python -m pytest tests/test_vx_engine.py   # glm-vx-serve: the Python engine's replies, its audit
 FRONT_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so) python -m pytest tests/test_front_*.py tests/test_model_reader.py
+front/fuzz/build.sh && front/fuzz/run.sh 120 && python -m pytest tests/test_front_libfuzzer.py tests/test_vx_leaks.py
 ```
 
 Served latency through the front end (TTFT and TPOT) is measured on the 8×H200 with InferenceX's client: the

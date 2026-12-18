@@ -22,18 +22,18 @@ fn named(name : &String, tail : &String) -> String {
 }
 
 fn result_name(name : &String) -> String {
-  let mut t = text("vx_" as *const u8, 3);
+  let mut t = text("vx_", 3);
   t.push_str(name);
-  t.push_str(&text(".bin" as *const u8, 4));
+  t.push_str(&text(".bin", 4));
   return t;
 }
 
 fn dense_case(gpu : &Gpu, files : &Files, dir : &String, kernels : &Fp8Kernels, stream : &Stream, name : &String, m : i32,
               n : i32, k : i32, bf16 : bool) -> Result<i32, i32> {
-  let a = uploaded(gpu, files, dir, &named(name, &text("_a.bin" as *const u8, 6)))?;
-  let a_scale = uploaded(gpu, files, dir, &named(name, &text("_as.bin" as *const u8, 7)))?;
-  let b = uploaded(gpu, files, dir, &named(name, &text("_b.bin" as *const u8, 6)))?;
-  let b_scale = uploaded(gpu, files, dir, &named(name, &text("_bs.bin" as *const u8, 7)))?;
+  let a = uploaded(gpu, files, dir, &named(name, &text("_a.bin", 6)))?;
+  let a_scale = uploaded(gpu, files, dir, &named(name, &text("_as.bin", 7)))?;
+  let b = uploaded(gpu, files, dir, &named(name, &text("_b.bin", 6)))?;
+  let b_scale = uploaded(gpu, files, dir, &named(name, &text("_bs.bin", 7)))?;
   let p = fp8_plan(m, n, k, kernels.sms())?;
   println!("fp8-gemm {}: plan m {} n {} k {} splits {} split_blocks {} grid {}", name, m, n, k, p.splits, p.split_blocks, p.grid());
   let maps = fp8_maps(gpu, &a, &b, m, n, k)?;
@@ -55,11 +55,11 @@ fn dense_case(gpu : &Gpu, files : &Files, dir : &String, kernels : &Fp8Kernels, 
 
 fn grouped_case(gpu : &Gpu, files : &Files, dir : &String, kernels : &Fp8Kernels, stream : &Stream, name : &String, rows : i32,
                 n : i32, k : i32, experts : i32, bf16 : bool) -> Result<i32, i32> {
-  let a = uploaded(gpu, files, dir, &named(name, &text("_a.bin" as *const u8, 6)))?;
-  let a_scale = uploaded(gpu, files, dir, &named(name, &text("_as.bin" as *const u8, 7)))?;
-  let b = uploaded(gpu, files, dir, &named(name, &text("_b.bin" as *const u8, 6)))?;
-  let b_scale = uploaded(gpu, files, dir, &named(name, &text("_bs.bin" as *const u8, 7)))?;
-  let offsets = uploaded(gpu, files, dir, &named(name, &text("_off.bin" as *const u8, 8)))?;
+  let a = uploaded(gpu, files, dir, &named(name, &text("_a.bin", 6)))?;
+  let a_scale = uploaded(gpu, files, dir, &named(name, &text("_as.bin", 7)))?;
+  let b = uploaded(gpu, files, dir, &named(name, &text("_b.bin", 6)))?;
+  let b_scale = uploaded(gpu, files, dir, &named(name, &text("_bs.bin", 7)))?;
+  let offsets = uploaded(gpu, files, dir, &named(name, &text("_off.bin", 8)))?;
   let tiles_max = grouped_tiles_max(rows, experts);
   println!("fp8-gemm {}: grouped rows {} n {} k {} experts {} tiles_max {}", name, rows, n, k, experts, tiles_max);
   let mut tiles = filled(gpu, 4u64 * (1u64 + 3u64 * (tiles_max as u64)), 0u32, stream)?;
@@ -74,7 +74,7 @@ fn grouped_case(gpu : &Gpu, files : &Files, dir : &String, kernels : &Fp8Kernels
   fp8_grouped_gemm(kernels, stream, &maps, &a, &a_scale, &b, &b_scale, &mut out, bf16, &tiles, &ranges, rows, n, k, experts)?;
   cu(stream.synchronize())?;
   saved(files, dir, &result_name(name), &out)?;
-  saved(files, dir, &result_name(&named(name, &text("_tiles" as *const u8, 6))), &tiles)?;
+  saved(files, dir, &result_name(&named(name, &text("_tiles", 6))), &tiles)?;
   return Result<i32, i32>::Ok(0);
 }
 
@@ -83,9 +83,9 @@ pub fn fp8_gemm_check(files : &Files, dir : &String, ptx_dir : &String) -> Resul
   let stream = cu(gpu.stream())?;
   let kernels = load_fp8_kernels(&gpu, files, ptx_dir, &stream)?;
   println!("fp8-gemm: {} SMs", kernels.sms());
-  dense_case(&gpu, files, dir, &kernels, &stream, &text("d1" as *const u8, 2), 200, 6144, 2048, false)?;
-  dense_case(&gpu, files, dir, &kernels, &stream, &text("d2" as *const u8, 2), 16, 2048, 6144, true)?;
-  grouped_case(&gpu, files, dir, &kernels, &stream, &text("g1" as *const u8, 2), 1152, 256, 6144, 257, false)?;
-  grouped_case(&gpu, files, dir, &kernels, &stream, &text("g2" as *const u8, 2), 1152, 6144, 256, 257, true)?;
+  dense_case(&gpu, files, dir, &kernels, &stream, &text("d1", 2), 200, 6144, 2048, false)?;
+  dense_case(&gpu, files, dir, &kernels, &stream, &text("d2", 2), 16, 2048, 6144, true)?;
+  grouped_case(&gpu, files, dir, &kernels, &stream, &text("g1", 2), 1152, 256, 6144, 257, false)?;
+  grouped_case(&gpu, files, dir, &kernels, &stream, &text("g2", 2), 1152, 6144, 256, 257, true)?;
   return Result<i32, i32>::Ok(0);
 }

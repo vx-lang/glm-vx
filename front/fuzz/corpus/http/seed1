@@ -1,0 +1,8 @@
+POST /v1/completions HTTP/1.1
+Host: x
+Content-Type: application/json
+Content-Length: 175
+
+{"model": "glm-5.3", "prompt": "Hello, world", "max_tokens": 16, "temperature": 0.7, "seed": 5, "stream": true, "stream_options": {"include_usage": true}, "ignore_eos": false}GET /health HTTP/1.1
+Host: x
+

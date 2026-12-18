@@ -97,13 +97,13 @@ pub fn put_value(out : &mut Vec<u8>, v : &Value, input : &Vec<u8>) -> void {
 }
 
 fn lit_null() -> Vec<u8> {
-  return lit("null" as *const u8, 4);
+  return lit("null", 4);
 }
 
 fn lit_true() -> Vec<u8> {
-  return lit("true" as *const u8, 4);
+  return lit("true", 4);
 }
 
 fn lit_false() -> Vec<u8> {
-  return lit("false" as *const u8, 5);
+  return lit("false", 5);
 }

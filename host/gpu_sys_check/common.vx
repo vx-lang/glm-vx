@@ -7,11 +7,11 @@ import std::string;
 import std::vec;
 
 // `dir` + "/" + the `n` bytes of the literal `name`.
-pub fn file_in(dir : &String, name : *const u8, n : i32) -> String
+pub fn file_in(dir : &String, name : *const i8, n : i32) -> String
 requires valid(name, n)
 requires initialized(name, n)
 {
-  let tail = match String::from_bytes(name, n) {
+  let tail = match String::from_bytes(name as *const u8, n) {
     Result<String, Utf8Error>::Ok(s) => { s.to_bytes() }
     Result<String, Utf8Error>::Err(_e) => { Vec<u8>::new() }
   };
@@ -26,11 +26,11 @@ requires initialized(name, n)
   }
 }
 
-pub fn say(text : *const u8, n : i32) -> void
+pub fn say(text : *const i8, n : i32) -> void
 requires valid(text, n)
 requires initialized(text, n)
 {
-  match String::from_bytes(text, n) {
+  match String::from_bytes(text as *const u8, n) {
     Result<String, Utf8Error>::Ok(s) => { println!("{}", s); }
     Result<String, Utf8Error>::Err(_e) => {}
   }
@@ -90,7 +90,7 @@ pub fn upload_file(gpu : &Gpu, files : &Files, path : &String) -> Result<DeviceM
   return Result<DeviceMemory, i32>::Ok(memory);
 }
 
-pub fn save(files : &Files, dir : &String, name : *const u8, n : i32, memory : &DeviceMemory) -> i32
+pub fn save(files : &Files, dir : &String, name : *const i8, n : i32, memory : &DeviceMemory) -> i32
 requires valid(name, n)
 requires initialized(name, n)
 {
@@ -130,11 +130,11 @@ pub fn cu<T>(r : Result<T, CuError>) -> Result<T, i32> {
 }
 
 /// The `n` bytes of a literal as a String.
-pub fn text(s : *const u8, n : i32) -> String
+pub fn text(s : *const i8, n : i32) -> String
 requires valid(s, n)
 requires initialized(s, n)
 {
-  match String::from_bytes(s, n) {
+  match String::from_bytes(s as *const u8, n) {
     Result<String, Utf8Error>::Ok(t) => { return t; }
     Result<String, Utf8Error>::Err(_e) => { return String::new(); }
   }

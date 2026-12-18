@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 FRONT = Path(__file__).resolve().parents[1] / 'front'
-LIT = re.compile(r'lit\(\s*"((?:[^"\\]|\\.)*)"\s+as\s+\*const\s+u8\s*,\s*(\d+)\s*\)', re.S)
+LIT = re.compile(r'lit\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*(\d+)\s*\)', re.S)
 ESCAPES = {'n': b'\n', 'r': b'\r', 't': b'\t', '\\': b'\\', '"': b'"', "'": b"'", '0': b'\0'}
 
 

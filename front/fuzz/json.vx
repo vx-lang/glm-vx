@@ -1,0 +1,30 @@
+// libFuzzer target: front::json's parser of request bodies, and front::jsonw's writer of what it parsed.
+// What jsonw writes must parse, and writing that again must give the same bytes.
+// front/fuzz/build.sh builds it and front/fuzz/run.sh runs it. A panic stops the program: a crash for libFuzzer.
+import core::result;
+import std::vec;
+import front::json;
+import front::jsonw;
+import fuzz::input;
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let input = input_of(data, len);
+  match parse(&input) {
+    Result<Value, JsonError>::Ok(v) => {
+      let mut out = Vec<u8>::new();
+      put_value(&mut out, &v, &input);
+      match parse(&out) {
+        Result<Value, JsonError>::Ok(w) => {
+          let mut again = Vec<u8>::new();
+          put_value(&mut again, &w, &out);
+          if !same(&out, &again) {
+            panic("jsonw: writing what it wrote gives other bytes");
+          }
+        }
+        Result<Value, JsonError>::Err(_e) => { panic("json: what jsonw wrote does not parse"); }
+      }
+    }
+    Result<Value, JsonError>::Err(_e) => {}
+  }
+  return 0;
+}

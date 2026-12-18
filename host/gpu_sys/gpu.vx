@@ -55,17 +55,17 @@ impl CuError {
     }
     let mut name : *const i8 = null<i8>();
     if !self.cuda {
-      text.push_str(&c_text(": cuBLAS status " as *const i8));
+      text.push_str(&c_text(": cuBLAS status "));
       self.code.append_to(&mut text);
       return text;
     }
     if unsafe { cuGetErrorName(self.code, &mut name) } == 0 {
-      text.push_str(&c_text(": " as *const i8));
+      text.push_str(&c_text(": "));
       text.push_str(&c_text(name));
     }
-    text.push_str(&c_text(" (" as *const i8));
+    text.push_str(&c_text(" ("));
     self.code.append_to(&mut text);
-    text.push_str(&c_text(")" as *const i8));
+    text.push_str(&c_text(")"));
     return text;
   }
 }

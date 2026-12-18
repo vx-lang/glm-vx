@@ -92,7 +92,7 @@ fn bytes_of(s : &String) -> Vec<u8> {
   return s.to_bytes();
 }
 
-fn is_flag(s : &String, p : *const u8, n : i32) -> bool
+fn is_flag(s : &String, p : *const i8, n : i32) -> bool
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -138,7 +138,7 @@ fn numbers(t : &Vec<u8>) -> Vec<i64> {
   return out;
 }
 
-fn path_in(dir : &String, p : *const u8, n : i32) -> String
+fn path_in(dir : &String, p : *const i8, n : i32) -> String
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -221,7 +221,7 @@ fn lines_of_numbers(t : &Vec<u8>) -> Vec<Vec<i64>> {
 }
 
 // OUT_DIR/head-S.txt.
-fn batch_file(dir : &String, head : *const u8, n : i32, s : i64) -> String
+fn batch_file(dir : &String, head : *const i8, n : i32, s : i64) -> String
 requires valid(head, n)
 requires initialized(head, n)
 {
@@ -230,7 +230,7 @@ requires initialized(head, n)
   b.push(47u8);
   push_text(&mut b, &name);
   push_dec(&mut b, s);
-  push_lit(&mut b, ".txt" as *const u8, 4);
+  push_lit(&mut b, ".txt", 4);
   return String::from_utf8(&b).unwrap_or(String::new());
 }
 
@@ -239,12 +239,12 @@ fn batch_logits_file(dir : &String, s : i64, prefill : bool) -> String {
   let mut b = dir.to_bytes();
   b.push(47u8);
   if prefill {
-    push_lit(&mut b, "logits-prefill-" as *const u8, 15);
+    push_lit(&mut b, "logits-prefill-", 15);
   } else {
-    push_lit(&mut b, "logits-batch-" as *const u8, 13);
+    push_lit(&mut b, "logits-batch-", 13);
   }
   push_dec(&mut b, s);
-  push_lit(&mut b, ".bin" as *const u8, 4);
+  push_lit(&mut b, ".bin", 4);
   return String::from_utf8(&b).unwrap_or(String::new());
 }
 
@@ -279,9 +279,9 @@ fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String
         Result<MtpBatchRun, Vec<u8>>::Ok(r) => { r }
         Result<MtpBatchRun, Vec<u8>>::Err(m) => { say(&m); return 1; }
       };
-      rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-mtp-" as *const u8, 17, s), &r.tokens);
+      rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-mtp-", 17, s), &r.tokens);
       if e.live {
-        rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-mtp-" as *const u8, 17, s), &r.timing);
+        rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-mtp-", 17, s), &r.timing);
         let per_round = (r.emitted as f32) / ((r.rounds * s) as f32);
         println!("glm_decode: --batch {} --mtp {}: {} rounds, {} tokens a slot a round; median round {} ms past the first two (drafts {}, verify {}, extend {}): {} tokens/s for the batch",
                  s, mtp, r.rounds, per_round, r.median_ms, r.drafts_ms, r.verify_ms, r.extend_ms,
@@ -292,7 +292,7 @@ fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String
         Result<BatchRun, Vec<u8>>::Ok(r) => { r }
         Result<BatchRun, Vec<u8>>::Err(m) => { say(&m); return 1; }
       };
-      rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-" as *const u8, 13, s), &r.tokens);
+      rc = rc + write_all(files, &batch_file(out_dir, "tokens-batch-", 13, s), &r.tokens);
       if r.logits.len() > 0 {
         rc = rc + write_all(files, &batch_logits_file(out_dir, s, false), &r.logits);
       }
@@ -300,15 +300,15 @@ fn run_batch(files : &Files, model : &Folder, build : &Folder, out_dir : &String
         rc = rc + write_all(files, &batch_logits_file(out_dir, s, true), &r.prefill_logits);
       }
       if e.live {
-        rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-" as *const u8, 13, s), &r.timing);
+        rc = rc + write_all(files, &batch_file(out_dir, "timing-batch-", 13, s), &r.timing);
         println!("glm_decode: --batch {}: {} steps, median {} ms a step past the first two ({} tokens/s for the batch)",
                  s, steps, r.median_ms, (s as f32) * 1000.0f32 / r.median_ms);
       }
     }
   }
   if !e.live {
-    rc = rc + write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
-         + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text());
+    rc = rc + write_all(files, &path_in(out_dir, "launches-vx.txt", 15), e.launch_log())
+         + write_all(files, &path_in(out_dir, "plan-vx.txt", 11), &e.plan_text());
     println!("glm_decode: dry run of --batch: {} steps (or --mtp rounds) each, {} launches", steps, e.lk.launches);
   }
   return rc;
@@ -436,8 +436,8 @@ fn run_mtp(files : &Files, e : &mut Engine, model : &Folder, prompt : &Vec<i64>,
   }
   let steps = if times.len() > 0 { times.len() } else { 1 };
   let after = if out.len() > 1 { out.len() as i64 - 1i64 } else { 1i64 };
-  let rc = write_all(files, &path_in(out_dir, "tokens-mtp.txt" as *const u8, 14), &lines)
-           + write_all(files, &path_in(out_dir, "rounds-mtp.txt" as *const u8, 14), &rounds);
+  let rc = write_all(files, &path_in(out_dir, "tokens-mtp.txt", 14), &lines)
+           + write_all(files, &path_in(out_dir, "rounds-mtp.txt", 14), &rounds);
   println!("glm_decode: MTP {} tokens in {} steps of up to {} drafts ({} that drafted): {} of {} drafts accepted, {} tokens a step; steps {} ms in all ({} ms a token after the first); steps that drafted: median drafts {} ms, verify {} ms",
            out.len(), times.len(), k, s.rounds, s.accepted, s.drafted, (after as f32) / (steps as f32), total,
            total / (after as f32), median_of(&draft_times), median_of(&verify_times));
@@ -482,25 +482,25 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   let mut accept = -1i64;
   let mut i = 4;
   while i < args.len() {
-    if is_flag(&args[i], "--dry-run" as *const u8, 9) {
+    if is_flag(&args[i], "--dry-run", 9) {
       dry = true;
       i = i + 1;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--max-tokens" as *const u8, 12) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--max-tokens", 12) {
       cap = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--positions" as *const u8, 11) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--positions", 11) {
       positions = numbers(&bytes_of(&args[i + 1]));
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--prompt" as *const u8, 8) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prompt", 8) {
       prompt_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--generate" as *const u8, 10) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--generate", 10) {
       generate = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--logits-from" as *const u8, 13) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--logits-from", 13) {
       logits_from = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--time" as *const u8, 6) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--time", 6) {
       let wn = numbers(&bytes_of(&args[i + 1]));
       if wn.len() != 2 {
         println!("glm_decode: --time takes W,N");
@@ -509,69 +509,69 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
       time_warm = wn[0];
       time_n = wn[1];
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-rows" as *const u8, 14) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-rows", 14) {
       prefill_rows = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-attention" as *const u8, 19) {
-      if is_flag(&args[i + 1], "mla_tc" as *const u8, 6) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-attention", 19) {
+      if is_flag(&args[i + 1], "mla_tc", 6) {
         mla_tc = true;
-      } else if !is_flag(&args[i + 1], "mha_tc" as *const u8, 6) {
+      } else if !is_flag(&args[i + 1], "mha_tc", 6) {
         println!("--prefill-attention takes mha_tc or mla_tc");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-wk" as *const u8, 12) {
-      if is_flag(&args[i + 1], "bf16" as *const u8, 4) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-wk", 12) {
+      if is_flag(&args[i + 1], "bf16", 4) {
         wk_bf16 = true;
-      } else if is_flag(&args[i + 1], "fp8" as *const u8, 3) {
+      } else if is_flag(&args[i + 1], "fp8", 3) {
         wk_bf16 = false;
       } else {
         println!("--prefill-wk takes fp8 or bf16");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--moe-mma" as *const u8, 9) {
-      if is_flag(&args[i + 1], "vx16" as *const u8, 4) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--moe-mma", 9) {
+      if is_flag(&args[i + 1], "vx16", 4) {
         moe_vx16 = true;
-      } else if !is_flag(&args[i + 1], "f16" as *const u8, 3) {
+      } else if !is_flag(&args[i + 1], "f16", 3) {
         println!("--moe-mma takes f16 or vx16");
         return 2;
       }
       i = i + 2;
-    } else if is_flag(&args[i], "--batch-logits" as *const u8, 14) {
+    } else if is_flag(&args[i], "--batch-logits", 14) {
       batch_logits = true;
       i = i + 1;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe" as *const u8, 11) {
-      if is_flag(&args[i + 1], "grid" as *const u8, 4) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe", 11) {
+      if is_flag(&args[i + 1], "grid", 4) {
         batch_moe_loop = false;
-      } else if !is_flag(&args[i + 1], "loop" as *const u8, 4) {
+      } else if !is_flag(&args[i + 1], "loop", 4) {
         println!("--batch-moe takes grid or loop");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe-gu-groups" as *const u8, 21) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe-gu-groups", 21) {
       batch_moe_gu_groups = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       if batch_moe_gu_groups < 1i64 {
         println!("--batch-moe-gu-groups takes a number above 0");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe-groups" as *const u8, 18) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-moe-groups", 18) {
       batch_moe_groups = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       if batch_moe_groups < 1i64 {
         println!("--batch-moe-groups takes a number above 0");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-graphs" as *const u8, 14) {
-      if is_flag(&args[i + 1], "off" as *const u8, 3) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch-graphs", 14) {
+      if is_flag(&args[i + 1], "off", 3) {
         batch_graphs = false;
-      } else if !is_flag(&args[i + 1], "on" as *const u8, 2) {
+      } else if !is_flag(&args[i + 1], "on", 2) {
         println!("--batch-graphs takes on or off");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--batch" as *const u8, 7) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--batch", 7) {
       batches = numbers(&bytes_of(&args[i + 1]));
       for b in 0..batches.len() {
         if batches[b] < 1i64 {
@@ -584,49 +584,49 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         batch = -1i64;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--prompts" as *const u8, 9) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prompts", 9) {
       prompts_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-embed" as *const u8, 15) {
-      if is_flag(&args[i + 1], "device" as *const u8, 6) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--prefill-embed", 15) {
+      if is_flag(&args[i + 1], "device", 6) {
         embed_device = true;
-      } else if !is_flag(&args[i + 1], "host" as *const u8, 4) {
+      } else if !is_flag(&args[i + 1], "host", 4) {
         println!("--prefill-embed takes host or device");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--rank" as *const u8, 6) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--rank", 6) {
       tp_rank = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--ranks" as *const u8, 7) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--ranks", 7) {
       tp_ranks = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--mtp" as *const u8, 5) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--mtp", 5) {
       mtp = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--mtp-moe" as *const u8, 9) {
-      if is_flag(&args[i + 1], "rows" as *const u8, 4) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--mtp-moe", 9) {
+      if is_flag(&args[i + 1], "rows", 4) {
         mtp_rows = true;
-      } else if !is_flag(&args[i + 1], "grouped" as *const u8, 7) {
+      } else if !is_flag(&args[i + 1], "grouped", 7) {
         println!("glm_decode: --mtp-moe takes grouped or rows");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--mtp-linear" as *const u8, 12) {
-      if is_flag(&args[i + 1], "tokens" as *const u8, 6) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--mtp-linear", 12) {
+      if is_flag(&args[i + 1], "tokens", 6) {
         mtp_linear_rows = false;
-      } else if !is_flag(&args[i + 1], "rows" as *const u8, 4) {
+      } else if !is_flag(&args[i + 1], "rows", 4) {
         println!("glm_decode: --mtp-linear takes tokens or rows");
         return 2;
       }
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--rounds" as *const u8, 8) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--rounds", 8) {
       rounds = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--accept" as *const u8, 8) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--accept", 8) {
       accept = parse_int(&bytes_of(&args[i + 1]), 0, args[i + 1].len());
       i = i + 2;
-    } else if i + 1 < args.len() && is_flag(&args[i], "--rope-table" as *const u8, 12) {
+    } else if i + 1 < args.len() && is_flag(&args[i], "--rope-table", 12) {
       rope_path = String::from_utf8(&bytes_of(&args[i + 1])).unwrap_or(String::new());
       i = i + 2;
     } else {
@@ -726,7 +726,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     let mut emitted = 1i64;
     let mut done = 0i64;
     while if generate > 0i64 { emitted < generate } else { done < rounds } {
-      let mut note = lit("R round " as *const u8, 8);
+      let mut note = lit("R round ", 8);
       push_dec(&mut note, e.position);
       e.lk.note(&note);
       let budget = if generate > 0i64 { generate - emitted } else { mtp + 1i64 };
@@ -740,10 +740,10 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
       done = done + 1i64;
     }
     rounds = done;
-    let rc = write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
-             + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text())
-             + write_all(files, &path_in(out_dir, "rope-vx.bin" as *const u8, 11), &e.rope_table_bytes())
-             + write_all(files, &path_in(out_dir, "uploads-vx.bin" as *const u8, 14), prefill_uploads(&e));
+    let rc = write_all(files, &path_in(out_dir, "launches-vx.txt", 15), e.launch_log())
+             + write_all(files, &path_in(out_dir, "plan-vx.txt", 11), &e.plan_text())
+             + write_all(files, &path_in(out_dir, "rope-vx.bin", 11), &e.rope_table_bytes())
+             + write_all(files, &path_in(out_dir, "uploads-vx.bin", 14), prefill_uploads(&e));
     println!("glm_decode: dry run of MTP decoding ({} drafts a round, {} rounds), {} launches", mtp, rounds, e.lk.launches);
     return rc;
   }
@@ -754,7 +754,7 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     }
     let last = prompt[prompt.len() - 1] as i32;
     for s in 0..2 {
-      let mut note = lit("S step " as *const u8, 7);
+      let mut note = lit("S step ", 7);
       push_dec(&mut note, e.position);
       e.lk.note(&note);
       match e.step(if s == 0 { last } else { -1 }) {
@@ -762,17 +762,17 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
       }
     }
-    let rc = write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
-             + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text())
-             + write_all(files, &path_in(out_dir, "rope-vx.bin" as *const u8, 11), &e.rope_table_bytes())
-             + write_all(files, &path_in(out_dir, "uploads-vx.bin" as *const u8, 14), prefill_uploads(&e));
+    let rc = write_all(files, &path_in(out_dir, "launches-vx.txt", 15), e.launch_log())
+             + write_all(files, &path_in(out_dir, "plan-vx.txt", 11), &e.plan_text())
+             + write_all(files, &path_in(out_dir, "rope-vx.bin", 11), &e.rope_table_bytes())
+             + write_all(files, &path_in(out_dir, "uploads-vx.bin", 14), prefill_uploads(&e));
     println!("glm_decode: dry run of a prefill of {} tokens and 2 steps, {} launches", head.len(), e.lk.launches);
     return rc;
   }
   if dry {
     for p in 0..positions.len() {
       e.seek(positions[p]);
-      let mut note = lit("S step " as *const u8, 7);
+      let mut note = lit("S step ", 7);
       push_dec(&mut note, positions[p]);
       e.lk.note(&note);
       match e.step(1) {
@@ -780,9 +780,9 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
         Result<i64, Vec<u8>>::Err(m) => { say(&m); return 1; }
       }
     }
-    let rc = write_all(files, &path_in(out_dir, "launches-vx.txt" as *const u8, 15), e.launch_log())
-             + write_all(files, &path_in(out_dir, "plan-vx.txt" as *const u8, 11), &e.plan_text())
-             + write_all(files, &path_in(out_dir, "rope-vx.bin" as *const u8, 11), &e.rope_table_bytes());
+    let rc = write_all(files, &path_in(out_dir, "launches-vx.txt", 15), e.launch_log())
+             + write_all(files, &path_in(out_dir, "plan-vx.txt", 11), &e.plan_text())
+             + write_all(files, &path_in(out_dir, "rope-vx.bin", 11), &e.rope_table_bytes());
     println!("glm_decode: dry run of {} steps, {} launches", positions.len(), e.lk.launches);
     return rc;
   }
@@ -858,10 +858,10 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
     println!("glm_decode: {} graph replays from position {} after {} untimed: median {} ms, fastest {}, slowest {} (one GPU, for diagnosis; not a served number)",
              n, at + time_warm, time_warm, times[n / 2], times[0], times[n - 1]);
   }
-  let rc = write_all(files, &path_in(out_dir, "tokens-vx.txt" as *const u8, 13), &tokens)
-           + write_all(files, &path_in(out_dir, "logits-vx.bin" as *const u8, 13), &logits)
-           + write_all(files, &path_in(out_dir, "launches-live-vx.txt" as *const u8, 20), e.launch_log())
-           + (if time_warm >= 0i64 { write_all(files, &path_in(out_dir, "timing-vx.txt" as *const u8, 13), &timing) } else { 0 });
+  let rc = write_all(files, &path_in(out_dir, "tokens-vx.txt", 13), &tokens)
+           + write_all(files, &path_in(out_dir, "logits-vx.bin", 13), &logits)
+           + write_all(files, &path_in(out_dir, "launches-live-vx.txt", 20), e.launch_log())
+           + (if time_warm >= 0i64 { write_all(files, &path_in(out_dir, "timing-vx.txt", 13), &timing) } else { 0 });
   println!("glm_decode: {} steps, {} launches", steps, e.lk.launches);
   return rc;
 }

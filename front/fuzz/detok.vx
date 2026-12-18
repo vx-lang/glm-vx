@@ -1,0 +1,48 @@
+// libFuzzer target: front::tokenizer's `decode_ids` and Detok's stream of any token ids, with
+// front/fuzz/small-tokenizer.json: each two input bytes are an id, up to 8 past the last token, so ids
+// that are no token come too. When the ids' text is UTF-8 with no U+FFFD, the stream must give it.
+// front/fuzz/build.sh builds it and front/fuzz/run.sh runs it. A panic stops the program: a crash for libFuzzer.
+import core::result;
+import std::vec;
+import front::tokenizer;
+import fuzz::input;
+
+fn has_replacement(a : &Vec<u8>) -> bool {
+  let mut i = 0;
+  while i + 2 < a.len() {
+    if a[i] == 239u8 && a[i + 1] == 191u8 && a[i + 2] == 189u8 {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let input = input_of(data, len);
+  let json = fixture();
+  let t = match load(&json) {
+    Result<Tokenizer, Vec<u8>>::Ok(t) => { t }
+    Result<Tokenizer, Vec<u8>>::Err(_message) => { panic("small-tokenizer.json does not load"); }
+  };
+  let span = (t.tokens.len() + t.added.len() + 8) as u32;
+  let mut ids = Vec<u32>::new();
+  let mut i = 0;
+  while i + 1 < input.len() {
+    ids.push(((input[i] as u32) | ((input[i + 1] as u32) << 8u32)) % span);
+    i = i + 2;
+  }
+  let text = decode_ids(&t, &ids);
+  let mut d = new_detok();
+  let mut streamed = Vec<u8>::new();
+  for k in 0..ids.len() {
+    let piece = detok_push(&mut d, &t, ids[k]);
+    append(&mut streamed, &piece);
+  }
+  let rest = detok_flush(&mut d, &t);
+  append(&mut streamed, &rest);
+  if !has_replacement(&text) && !same(&streamed, &text) {
+    panic("tokenizer: Detok's stream is not decode_ids's text");
+  }
+  return 0;
+}

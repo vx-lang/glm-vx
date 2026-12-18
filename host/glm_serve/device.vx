@@ -116,7 +116,7 @@ impl Device {
     match self {
       Device::Gpu(g) => {
         if g.spec.len() == 0 {
-          return Result<Vec<i64>, Vec<u8>>::Err(lit("a speculative step needs --mtp" as *const u8, 30));
+          return Result<Vec<i64>, Vec<u8>>::Err(lit("a speculative step needs --mtp", 30));
         }
         let mut s = take_spec(&mut g.spec);
         let r = spec_step(&mut g.e, &mut s, token as i64, budget, -1i64);
@@ -188,7 +188,7 @@ impl Device {
       Device::Gpu(g) => {
         if g.e.pf.len() == 0 || g.e.pf[0].bt.len() == 0 || slot < 0i64 || slot >= g.e.cap / g.e.slot_cap
            || position < 0i64 || position > g.e.slot_cap {
-          return Result<i32, Vec<u8>>::Err(lit("K: a slot needs --batch, and a slot and position in range" as *const u8, 57));
+          return Result<i32, Vec<u8>>::Err(lit("K: a slot needs --batch, and a slot and position in range", 57));
         }
         g.e.slot = slot;
         g.e.seek(position);
@@ -206,7 +206,7 @@ impl Device {
     match self {
       Device::Gpu(g) => {
         if g.e.pf.len() == 0 || g.e.pf[0].bt.len() == 0 {
-          return Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>>::Err(lit("B: a batched step needs --batch" as *const u8, 31));
+          return Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>>::Err(lit("B: a batched step needs --batch", 31));
         }
         let chosen = batch_step(&mut g.e, &g.model, tokens, slots, positions, 1i64)?;
         let mut logits = Vec<Vec<f32>>::new();
@@ -279,7 +279,7 @@ impl Resident {
       match self.followers[f].write_all(&l) {
         Result<i64, i32>::Ok(_n) => {}
         Result<i64, i32>::Err(_e) => {
-          return Result<i32, Vec<u8>>::Err(lit("a tensor-parallel follower stopped reading its commands" as *const u8, 55));
+          return Result<i32, Vec<u8>>::Err(lit("a tensor-parallel follower stopped reading its commands", 55));
         }
       }
     }
@@ -287,13 +287,13 @@ impl Resident {
   }
 
   pub fn reset(self : &mut Resident) -> Result<i32, Vec<u8>> {
-    self.tell(lit("R" as *const u8, 1))?;
+    self.tell(lit("R", 1))?;
     self.position = 0i64;
     return self.dev.reset();
   }
 
   pub fn rewind(self : &mut Resident, position : i64) -> Result<i32, Vec<u8>> {
-    let mut l = lit("W " as *const u8, 2);
+    let mut l = lit("W ", 2);
     dec(&mut l, position);
     self.tell(l)?;
     self.dev.rewind(position)?;
@@ -304,9 +304,9 @@ impl Resident {
   /// device_step(token), or device_step() with token -1; its ticket.
   pub fn device_step(self : &mut Resident, token : i32) -> Result<i64, Vec<u8>> {
     if token < 0 {
-      self.tell(lit("S" as *const u8, 1))?;
+      self.tell(lit("S", 1))?;
     } else {
-      let mut l = lit("D " as *const u8, 2);
+      let mut l = lit("D ", 2);
       dec(&mut l, token as i64);
       self.tell(l)?;
     }
@@ -320,14 +320,14 @@ impl Resident {
   pub fn device_token(self : &mut Resident, ticket : i64) -> Result<i32, Vec<u8>> {
     let t = self.dev.token_of(ticket)?;
     if t < 0 {
-      return Result<i32, Vec<u8>>::Err(lit("nonfinite logits" as *const u8, 16));
+      return Result<i32, Vec<u8>>::Err(lit("nonfinite logits", 16));
     }
     return Result<i32, Vec<u8>>::Ok(t);
   }
 
   /// forward(token, logits=True): one step from `token`, and its logits.
   pub fn forward(self : &mut Resident, token : i32) -> Result<Vec<f32>, Vec<u8>> {
-    let mut l = lit("F " as *const u8, 2);
+    let mut l = lit("F ", 2);
     dec(&mut l, token as i64);
     l.push(32u8);
     l.push(49u8);
@@ -345,7 +345,7 @@ impl Resident {
   /// forward(token, logits='greedy') with --mtp (ResidentSequenceModel.forward_greedy with no step
   /// ahead): `F token 2`, the next token.
   pub fn forward_greedy(self : &mut Resident, token : i32) -> Result<i32, Vec<u8>> {
-    let mut l = lit("F " as *const u8, 2);
+    let mut l = lit("F ", 2);
     dec(&mut l, token as i64);
     l.push(32u8);
     l.push(50u8);
@@ -359,7 +359,7 @@ impl Resident {
 
   /// Lockstep.speculative, then this rank's Speculator.step: `V token budget`, the step's tokens.
   pub fn speculative(self : &mut Resident, token : i32, budget : i64) -> Result<Vec<i64>, Vec<u8>> {
-    let mut l = lit("V " as *const u8, 2);
+    let mut l = lit("V ", 2);
     dec(&mut l, token as i64);
     l.push(32u8);
     dec(&mut l, budget);
@@ -372,7 +372,7 @@ impl Resident {
 
   /// prefill_chunk(tokens): `tokens` from the current position, with no logits.
   pub fn prefill_chunk(self : &mut Resident, tokens : &Vec<i32>) -> Result<i32, Vec<u8>> {
-    let mut l = lit("C 0" as *const u8, 3);
+    let mut l = lit("C 0", 3);
     for i in 0..tokens.len() {
       l.push(32u8);
       dec(&mut l, tokens[i] as i64);
@@ -387,7 +387,7 @@ impl Resident {
 
   /// `K slot position` (--batch): later prefill chunks go to `slot`, from `position`.
   pub fn seek(self : &mut Resident, slot : i64, position : i64) -> Result<i32, Vec<u8>> {
-    let mut l = lit("K " as *const u8, 2);
+    let mut l = lit("K ", 2);
     dec(&mut l, slot);
     l.push(32u8);
     dec(&mut l, position);
@@ -401,7 +401,7 @@ impl Resident {
   /// logits.
   pub fn batch(self : &mut Resident, slots : &Vec<i64>, positions : &Vec<i64>, tokens : &Vec<i64>,
                sampled : &Vec<i64>) -> Result<(Vec<i64>, Vec<Vec<f32>>), Vec<u8>> {
-    let mut l = lit("B" as *const u8, 1);
+    let mut l = lit("B", 1);
     for i in 0..slots.len() {
       l.push(32u8);
       dec(&mut l, slots[i]);
@@ -419,13 +419,13 @@ impl Resident {
   }
 
   pub fn preload(self : &mut Resident) -> Result<i64, Vec<u8>> {
-    self.tell(lit("P" as *const u8, 1))?;
+    self.tell(lit("P", 1))?;
     return self.dev.preload();
   }
 
   /// Tell the followers to stop, and close their inputs.
   pub fn close(self : &mut Resident) -> void {
-    let _q = self.tell(lit("Q" as *const u8, 1));
+    let _q = self.tell(lit("Q", 1));
     for f in 0..self.followers.len() {
       self.followers[f].close();
     }
@@ -435,7 +435,7 @@ impl Resident {
 /// A follower's side of one command line (without its newline); Err for a line it does not know.
 pub fn obey(dev : &mut Device, line : &Vec<u8>) -> Result<bool, Vec<u8>> {
   if line.len() == 0 {
-    return Result<bool, Vec<u8>>::Err(lit("an empty command" as *const u8, 16));
+    return Result<bool, Vec<u8>>::Err(lit("an empty command", 16));
   }
   let mut words = Vec<i64>::new();
   let mut i = 1;
@@ -451,7 +451,7 @@ pub fn obey(dev : &mut Device, line : &Vec<u8>) -> Result<bool, Vec<u8>> {
     while i < line.len() && line[i] != 32u8 {
       let c = line[i];
       if c < 48u8 || c > 57u8 || i - start > 10 {
-        return Result<bool, Vec<u8>>::Err(lit("a command with a bad number" as *const u8, 27));
+        return Result<bool, Vec<u8>>::Err(lit("a command with a bad number", 27));
       }
       v = v * 10i64 + ((c - 48u8) as i64);
       i = i + 1;
@@ -511,7 +511,7 @@ pub fn obey(dev : &mut Device, line : &Vec<u8>) -> Result<bool, Vec<u8>> {
   } else if op == 81u8 && n == 0 {
     return Result<bool, Vec<u8>>::Ok(false);
   } else {
-    return Result<bool, Vec<u8>>::Err(lit("an unknown command" as *const u8, 18));
+    return Result<bool, Vec<u8>>::Err(lit("an unknown command", 18));
   }
   return Result<bool, Vec<u8>>::Ok(true);
 }

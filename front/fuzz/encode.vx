@@ -1,0 +1,72 @@
+// libFuzzer target: front::tokenizer's `encode` of a prompt's text, with front/fuzz/small-tokenizer.json
+// (GLM-5.3's pre-tokenizer and added tokens, 743 tokens and 600 merges). The input is the text; a prompt
+// is always UTF-8 (json.vx checks), so other input is skipped. Decoding the ids must give the text
+// without its special added tokens, and Detok's stream of them that same text.
+// front/fuzz/build.sh builds it and front/fuzz/run.sh runs it. A panic stops the program: a crash for libFuzzer.
+import core::result;
+import std::string;
+import std::vec;
+import front::tokenizer;
+import fuzz::input;
+
+// The text with each special added token cut out, as decode drops them: at each byte at most one added
+// token matches (tokenizer.vx, step 1).
+fn without_special(t : &Tokenizer, text : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < text.len() {
+    let mut cut = 0;
+    for k in 0..t.added.len() {
+      let a = &t.added[k];
+      if t.added_special[k] && i + a.len() <= text.len() {
+        let mut all = true;
+        for j in 0..a.len() {
+          if text[i + j] != a[j] {
+            all = false;
+          }
+        }
+        if all {
+          cut = a.len();
+        }
+      }
+    }
+    if cut > 0 {
+      i = i + cut;
+    } else {
+      out.push(text[i]);
+      i = i + 1;
+    }
+  }
+  return out;
+}
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let text = input_of(data, len);
+  match String::from_utf8(&text) {
+    Result<String, Utf8Error>::Ok(_s) => {}
+    Result<String, Utf8Error>::Err(_e) => { return 0; }
+  }
+  let json = fixture();
+  let t = match load(&json) {
+    Result<Tokenizer, Vec<u8>>::Ok(t) => { t }
+    Result<Tokenizer, Vec<u8>>::Err(_message) => { panic("small-tokenizer.json does not load"); }
+  };
+  let ids = encode(&t, &text);
+  let back = decode_ids(&t, &ids);
+  let want = without_special(&t, &text);
+  if !same(&back, &want) {
+    panic("tokenizer: decode(encode(text)) is not the text without its special tokens");
+  }
+  let mut d = new_detok();
+  let mut streamed = Vec<u8>::new();
+  for i in 0..ids.len() {
+    let piece = detok_push(&mut d, &t, ids[i]);
+    append(&mut streamed, &piece);
+  }
+  let rest = detok_flush(&mut d, &t);
+  append(&mut streamed, &rest);
+  if !same(&streamed, &back) {
+    panic("tokenizer: Detok's stream is not decode_ids's text");
+  }
+  return 0;
+}

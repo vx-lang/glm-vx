@@ -103,13 +103,13 @@ fn value_at(bytes : &Vec<u8>, i : i32, depth : i32) -> Result<Parsed, JsonError>
     let end = number_end(bytes, i)?;
     return Result<Parsed, JsonError>::Ok(Parsed { value : Value::Number(i, end), end : end });
   }
-  if starts_with(bytes, i, &lit("true" as *const u8, 4)) {
+  if starts_with(bytes, i, &lit("true", 4)) {
     return Result<Parsed, JsonError>::Ok(Parsed { value : Value::Bool(true), end : i + 4 });
   }
-  if starts_with(bytes, i, &lit("false" as *const u8, 5)) {
+  if starts_with(bytes, i, &lit("false", 5)) {
     return Result<Parsed, JsonError>::Ok(Parsed { value : Value::Bool(false), end : i + 5 });
   }
-  if starts_with(bytes, i, &lit("null" as *const u8, 4)) {
+  if starts_with(bytes, i, &lit("null", 4)) {
     return Result<Parsed, JsonError>::Ok(Parsed { value : Value::Null, end : i + 4 });
   }
   return fail<Parsed>(i);

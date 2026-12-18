@@ -37,11 +37,11 @@ extern "C" {
 }
 
 // The `n` bytes of the literal `p` (front::bytes's `lit`).
-fn text(p : *const u8, n : i32) -> Vec<u8>
+fn text(p : *const i8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
-  match String::from_bytes(p, n) {
+  match String::from_bytes(p as *const u8, n) {
     Result<String, Utf8Error>::Ok(s) => { return s.to_bytes(); }
     Result<String, Utf8Error>::Err(_e) => { return Vec<u8>::new(); }
   }
@@ -217,7 +217,7 @@ fn new_pipe() -> Result<Vec<i32>, Vec<u8>> {
   fds.push(-1);
   // O_CLOEXEC (02000000): the child gets only the ends it dup2s onto 0 and 1.
   if unsafe { pipe2(fds.as_mut_ptr(), 524288) } != 0 {
-    return Result<Vec<i32>, Vec<u8>>::Err(text("proc_sys: pipe2 failed" as *const u8, 22));
+    return Result<Vec<i32>, Vec<u8>>::Err(text("proc_sys: pipe2 failed", 22));
   }
   return Result<Vec<i32>, Vec<u8>>::Ok(fds);
 }
@@ -249,7 +249,7 @@ pub fn start(_processes : &Processes, program : &String, args : &Vec<String>, pi
     actions.push(0u64);
   }
   if unsafe { posix_spawn_file_actions_init(actions.as_mut_ptr()) } != 0 {
-    return Result<Started, Vec<u8>>::Err(text("proc_sys: posix_spawn_file_actions_init failed" as *const u8, 46));
+    return Result<Started, Vec<u8>>::Err(text("proc_sys: posix_spawn_file_actions_init failed", 46));
   }
   if child_in.fd >= 0 {
     let _d = unsafe { posix_spawn_file_actions_adddup2(actions.as_mut_ptr(), child_in.fd, 0) };
@@ -269,12 +269,12 @@ pub fn start(_processes : &Processes, program : &String, args : &Vec<String>, pi
     argv.push(words[i].as_mut_ptr() as *mut i8);
   }
   argv.push(null_mut<i8>());
-  let mut name = text("environ" as *const u8, 7);
+  let mut name = text("environ", 7);
   name.push(0u8);
   let environ_at = unsafe { dlsym(null_mut<i8>(), name.as_mut_ptr() as *const i8) };
   if is_null_mut(environ_at) {
     let _x = unsafe { posix_spawn_file_actions_destroy(actions.as_mut_ptr()) };
-    return Result<Started, Vec<u8>>::Err(text("proc_sys: no environ" as *const u8, 20));
+    return Result<Started, Vec<u8>>::Err(text("proc_sys: no environ", 20));
   }
   let envp = unsafe { *environ_at };
   let mut pid = 0;
@@ -284,7 +284,7 @@ pub fn start(_processes : &Processes, program : &String, args : &Vec<String>, pi
   child_in.close();
   child_out.close();
   if rc != 0 {
-    let mut m = text("proc_sys: cannot start " as *const u8, 23);
+    let mut m = text("proc_sys: cannot start ", 23);
     let p = program.to_bytes();
     for i in 0..p.len() {
       m.push(p[i]);

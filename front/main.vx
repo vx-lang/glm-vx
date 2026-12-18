@@ -83,13 +83,13 @@ fn read_tokenizer(files : &Files, path : &String) -> Result<Tokenizer, Vec<u8>> 
   let mut f = match File::open(files, path, OpenMode::Read) {
     Result<File, FileError>::Ok(f) => { f }
     Result<File, FileError>::Err(_e) => {
-      return Result<Tokenizer, Vec<u8>>::Err(lit("glm-vx-front: cannot open TOKENIZER_JSON" as *const u8, 40));
+      return Result<Tokenizer, Vec<u8>>::Err(lit("glm-vx-front: cannot open TOKENIZER_JSON", 40));
     }
   };
   match read_file(&mut f) {
     Result<Vec<u8>, FileError>::Ok(bytes) => { return load(&bytes); }
     Result<Vec<u8>, FileError>::Err(_e) => {
-      return Result<Tokenizer, Vec<u8>>::Err(lit("glm-vx-front: cannot read TOKENIZER_JSON" as *const u8, 40));
+      return Result<Tokenizer, Vec<u8>>::Err(lit("glm-vx-front: cannot read TOKENIZER_JSON", 40));
     }
   }
 }
@@ -103,7 +103,7 @@ fn max_connections() -> i32 {
 fn main(root : Root, args : Vec<String>) -> i32 {
   let mut err = root.stderr;
   if args.len() < 3 || args.len() > 5 {
-    say(&mut err, lit("usage: glm-vx-front HOST:PORT MODEL [HEARTBEAT_MS [TOKENIZER_JSON]]" as *const u8, 67));
+    say(&mut err, lit("usage: glm-vx-front HOST:PORT MODEL [HEARTBEAT_MS [TOKENIZER_JSON]]", 67));
     return 2;
   }
   let model = args[2].to_bytes();
@@ -114,7 +114,7 @@ fn main(root : Root, args : Vec<String>) -> i32 {
     match u64::parse(&text, 0, text.len()) {
       Result<u64, ParseNumberError>::Ok(v) => { beat_ms = v; }
       Result<u64, ParseNumberError>::Err(_e) => {
-        say(&mut err, lit("glm-vx-front: HEARTBEAT_MS is not a number" as *const u8, 42));
+        say(&mut err, lit("glm-vx-front: HEARTBEAT_MS is not a number", 42));
         return 2;
       }
     }
@@ -134,7 +134,7 @@ fn main(root : Root, args : Vec<String>) -> i32 {
   let listener = match TcpListener::bind(&root.network, &args[1]) {
     Result<TcpListener, NetError>::Ok(l) => { l }
     Result<TcpListener, NetError>::Err(_e) => {
-      say(&mut err, lit("glm-vx-front: cannot listen there" as *const u8, 33));
+      say(&mut err, lit("glm-vx-front: cannot listen there", 33));
       return 1;
     }
   };

@@ -292,7 +292,7 @@ pub fn cu<T>(r : Result<T, CuError>) -> Result<T, Vec<u8>> {
   }
 }
 
-fn name_of(p : *const u8, n : i32) -> Vec<u8>
+fn name_of(p : *const i8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -300,18 +300,18 @@ requires initialized(p, n)
 }
 
 // "model.layers." + l + the `n` bytes of `p`.
-pub fn layer_name(l : i64, p : *const u8, n : i32) -> Vec<u8>
+pub fn layer_name(l : i64, p : *const i8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
   let tail = lit(p, n);
-  let mut out = lit("model.layers." as *const u8, 13);
+  let mut out = lit("model.layers.", 13);
   push_dec(&mut out, l);
   push_text(&mut out, &tail);
   return out;
 }
 
-pub fn plus(base : &Vec<u8>, p : *const u8, n : i32) -> Vec<u8>
+pub fn plus(base : &Vec<u8>, p : *const i8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -321,18 +321,18 @@ requires initialized(p, n)
   return out;
 }
 
-pub fn weight_key(base : &Vec<u8>, p : *const u8, n : i32) -> Vec<u8>
+pub fn weight_key(base : &Vec<u8>, p : *const i8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
   let tail = lit(p, n);
-  let mut out = lit("w:" as *const u8, 2);
+  let mut out = lit("w:", 2);
   push_text(&mut out, base);
   push_text(&mut out, &tail);
   return out;
 }
 
-fn ends_with(t : &Vec<u8>, p : *const u8, n : i32) -> bool
+fn ends_with(t : &Vec<u8>, p : *const i8, n : i32) -> bool
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -349,7 +349,7 @@ requires initialized(p, n)
   return true;
 }
 
-fn holds(t : &Vec<u8>, p : *const u8, n : i32) -> bool
+fn holds(t : &Vec<u8>, p : *const i8, n : i32) -> bool
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -375,21 +375,21 @@ requires initialized(p, n)
 /// kv_b_proj, the MLPs' and experts' gate_proj and up_proj, lm_head), 2 by columns (o_proj, the
 /// down_projs), 0 not at all (replicated).
 pub fn split_of(prefix : &Vec<u8>) -> i32 {
-  if ends_with(prefix, ".self_attn.q_b_proj" as *const u8, 19) || ends_with(prefix, ".self_attn.kv_b_proj" as *const u8, 20) {
+  if ends_with(prefix, ".self_attn.q_b_proj", 19) || ends_with(prefix, ".self_attn.kv_b_proj", 20) {
     return 1;
   }
-  if ends_with(prefix, ".self_attn.o_proj" as *const u8, 17) {
+  if ends_with(prefix, ".self_attn.o_proj", 17) {
     return 2;
   }
-  if holds(prefix, ".mlp." as *const u8, 5) {
-    if ends_with(prefix, ".gate_proj" as *const u8, 10) || ends_with(prefix, ".up_proj" as *const u8, 8) {
+  if holds(prefix, ".mlp.", 5) {
+    if ends_with(prefix, ".gate_proj", 10) || ends_with(prefix, ".up_proj", 8) {
       return 1;
     }
-    if ends_with(prefix, ".down_proj" as *const u8, 10) {
+    if ends_with(prefix, ".down_proj", 10) {
       return 2;
     }
   }
-  let head = lit("lm_head" as *const u8, 7);
+  let head = lit("lm_head", 7);
   if same_bytes(prefix, &head) {
     return 1;
   }
@@ -458,7 +458,7 @@ impl Engine {
   pub fn tensor(self : &Engine, name : &Vec<u8>) -> Result<i32, Vec<u8>> {
     let i = self.table.find(name);
     if i < 0 {
-      let mut what = lit("the model folder lacks " as *const u8, 23);
+      let mut what = lit("the model folder lacks ", 23);
       push_text(&mut what, name);
       return err<i32>(what);
     }
@@ -492,7 +492,7 @@ impl Engine {
     let shard = self.table.tensors[t].shard;
     let bytes = self.table.tensors[t].end - self.table.tensors[t].start;
     if skip < 0i64 || row_bytes < 0i64 || rows < 1i64 || stride < row_bytes || skip + (rows - 1i64) * stride + row_bytes > bytes {
-      return err<i32>(lit("a slice past the end of its tensor" as *const u8, 34));
+      return err<i32>(lit("a slice past the end of its tensor", 34));
     }
     let start = self.table.shards[shard].data_start + self.table.tensors[t].start + skip;
     self.pieces.push(Piece { buf : buf, at : at, shard : shard, from : start, bytes : row_bytes, widen : false, rows : rows,
@@ -523,21 +523,21 @@ impl Engine {
     let wi = self.info(w);
     let si = self.info(s);
     if (wi.dtype != 3 && wi.dtype != 4) || wi.rank != 2 || si.dtype != 0 || si.rank != 2 {
-      let mut what = lit("not a block-FP8 Linear: " as *const u8, 24);
+      let mut what = lit("not a block-FP8 Linear: ", 24);
       push_text(&mut what, prefix);
       return err<Fp8>(what);
     }
     let rows = wi.d0;
     let cols = wi.d1;
     if si.d0 != ceil_div(rows, 128i64) || si.d1 != ceil_div(cols, 128i64) {
-      return err<Fp8>(lit("FP8 scales of the wrong shape" as *const u8, 29));
+      return err<Fp8>(lit("FP8 scales of the wrong shape", 29));
     }
     let along = if split == 2 { cols } else { rows };
     let width = self.part_width(along, split);
     let start = self.part_start(along, split);
     if (split != 0 && width * self.tp_ranks != along) || start % 128i64 != 0i64
        || ((start + width) % 128i64 != 0i64 && start + width != along) {
-      let mut what = lit("not split over the ranks on its 128-wide FP8 scale blocks: " as *const u8, 59);
+      let mut what = lit("not split over the ranks on its 128-wide FP8 scale blocks: ", 59);
       push_text(&mut what, prefix);
       return err<Fp8>(what);
     }
@@ -577,14 +577,14 @@ impl Engine {
   /// heads, made at upload: the buffers `prefix:bf16_absorb:uk_t` (W_UK^T, [heads, rank, nope]) and
   /// `:uv` (W_UV, [heads, value, rank]), ResidentGLM's upload keys.
   pub fn absorb(self : &mut Engine, prefix : &Vec<u8>) -> Result<Absorb, Vec<u8>> {
-    let w = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
-    let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
+    let w = self.tensor(&plus(prefix, ".weight", 7))?;
+    let s = self.tensor(&plus(prefix, ".weight_scale_inv", 17))?;
     let part = self.fp8_part(prefix, w, s, 1)?;
     if part.rows != self.heads * (self.nope + self.value) || part.cols != self.rank {
-      return err<Absorb>(lit("kv_b_proj's part is not heads x (nope + value) rows of rank columns" as *const u8, 67));
+      return err<Absorb>(lit("kv_b_proj's part is not heads x (nope + value) rows of rank columns", 67));
     }
-    let uk = self.buf(weight_key(prefix, ":bf16_absorb:uk_t" as *const u8, 17), self.heads * self.rank * self.nope * 2i64)?;
-    let uv = self.buf(weight_key(prefix, ":bf16_absorb:uv" as *const u8, 15), self.heads * self.value * self.rank * 2i64)?;
+    let uk = self.buf(weight_key(prefix, ":bf16_absorb:uk_t", 17), self.heads * self.rank * self.nope * 2i64)?;
+    let uv = self.buf(weight_key(prefix, ":bf16_absorb:uv", 15), self.heads * self.value * self.rank * 2i64)?;
     let a = Absorb { uk : uk, uv : uv, codes : w, scales : s, row0 : self.part_start(self.info(w).d0, 1),
                      heads : self.heads, nope : self.nope, value : self.value, rank : self.rank };
     self.absorbs.push(a);
@@ -594,14 +594,14 @@ impl Engine {
   /// The block-FP8 Linear `prefix` (this rank's rows of it) dequantized to bfloat16 at upload
   /// (gpu/resident.py's _bf16_dequant): the buffer `prefix:bf16_dequant[0]`, ResidentGLM's name for it.
   pub fn bf16_dequant(self : &mut Engine, prefix : &Vec<u8>) -> Result<Bf16, Vec<u8>> {
-    let w = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
-    let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
+    let w = self.tensor(&plus(prefix, ".weight", 7))?;
+    let s = self.tensor(&plus(prefix, ".weight_scale_inv", 17))?;
     let split = split_of(prefix);
     if split == 2 {
-      return err<Bf16>(lit("a bfloat16 dequant split by columns" as *const u8, 35));
+      return err<Bf16>(lit("a bfloat16 dequant split by columns", 35));
     }
     let part = self.fp8_part(prefix, w, s, split)?;
-    let b = self.buf(weight_key(prefix, ":bf16_dequant[0]" as *const u8, 16), part.rows * part.cols * 2i64)?;
+    let b = self.buf(weight_key(prefix, ":bf16_dequant[0]", 16), part.rows * part.cols * 2i64)?;
     let row0 = if split == 0 { 0i64 } else { self.part_start(self.info(w).d0, split) };
     self.dequants.push(Dequant { buf : b, codes : w, scales : s, row0 : row0, rows : part.rows, cols : part.cols });
     return Result<Bf16, Vec<u8>>::Ok(Bf16 { buf : b, rows : part.rows, cols : part.cols });
@@ -610,8 +610,8 @@ impl Engine {
   // A block-FP8 Linear `prefix`: its codes (`prefix.weight`) and scales (`.weight_scale_inv`) as stored,
   // or this rank's part of them (split_of), in buffers named `codes_key` and `scales_key`.
   pub fn fp8(self : &mut Engine, prefix : &Vec<u8>, codes_key : Vec<u8>, scales_key : Vec<u8>) -> Result<Fp8, Vec<u8>> {
-    let w = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
-    let s = self.tensor(&plus(prefix, ".weight_scale_inv" as *const u8, 17))?;
+    let w = self.tensor(&plus(prefix, ".weight", 7))?;
+    let s = self.tensor(&plus(prefix, ".weight_scale_inv", 17))?;
     let split = split_of(prefix);
     let part = self.fp8_part(prefix, w, s, split)?;
     let codes = self.buf(codes_key, part.rows * part.cols)?;
@@ -621,8 +621,8 @@ impl Engine {
   }
 
   fn fp8_linear(self : &mut Engine, prefix : &Vec<u8>) -> Result<Fp8, Vec<u8>> {
-    let codes = weight_key(prefix, ":fp8:codes" as *const u8, 10);
-    let scales = weight_key(prefix, ":fp8:scales" as *const u8, 11);
+    let codes = weight_key(prefix, ":fp8:codes", 10);
+    let scales = weight_key(prefix, ":fp8:scales", 11);
     return self.fp8(prefix, codes, scales);
   }
 
@@ -633,9 +633,9 @@ impl Engine {
     let elements = info.elements;
     let widen = info.dtype == 2;
     if !widen && info.dtype != 0 {
-      return err<i32>(lit("a float32 weight that is not F32 or BF16" as *const u8, 40));
+      return err<i32>(lit("a float32 weight that is not F32 or BF16", 40));
     }
-    let b = self.buf(weight_key(name, "" as *const u8, 0), elements * 4i64)?;
+    let b = self.buf(weight_key(name, "", 0), elements * 4i64)?;
     self.piece(b, 0i64, t, widen);
     return Result<i32, Vec<u8>>::Ok(b);
   }
@@ -643,37 +643,37 @@ impl Engine {
   // A BF16 Linear `prefix` (`_bf16_weight`): its bits as stored, or this rank's rows of them
   // (split_of: lm_head).
   fn bf16_linear(self : &mut Engine, prefix : &Vec<u8>) -> Result<Bf16, Vec<u8>> {
-    let t = self.tensor(&plus(prefix, ".weight" as *const u8, 7))?;
+    let t = self.tensor(&plus(prefix, ".weight", 7))?;
     let info = self.info(t);
     if info.dtype != 2 || info.rank != 2 {
-      return err<Bf16>(lit("not a BF16 matrix" as *const u8, 17));
+      return err<Bf16>(lit("not a BF16 matrix", 17));
     }
     let split = split_of(prefix);
     if split == 2 {
-      return err<Bf16>(lit("a BF16 Linear split by columns" as *const u8, 29));
+      return err<Bf16>(lit("a BF16 Linear split by columns", 29));
     }
     let rows = self.part_width(info.d0, split);
     let first = self.part_start(info.d0, split);
     let cols = info.d1;
     if rows * (if split == 0 { 1i64 } else { self.tp_ranks }) != info.d0 {
-      return err<Bf16>(lit("a BF16 Linear whose rows do not split over the ranks" as *const u8, 52));
+      return err<Bf16>(lit("a BF16 Linear whose rows do not split over the ranks", 52));
     }
-    let b = self.buf(weight_key(prefix, ":bf16[0]" as *const u8, 8), rows * cols * 2i64)?;
+    let b = self.buf(weight_key(prefix, ":bf16[0]", 8), rows * cols * 2i64)?;
     self.piece_rows(b, 0i64, t, first * cols * 2i64, rows * cols * 2i64, 1i64, rows * cols * 2i64)?;
     return Result<Bf16, Vec<u8>>::Ok(Bf16 { buf : b, rows : rows, cols : cols });
   }
 
   // `_stacked_experts(prefix, name, shared=True)`: every routed expert's `name`, then the shared
   // expert's, back to back (codes, then scales, each as stored).
-  fn stacked(self : &mut Engine, layer : i64, proj : *const u8, n : i32) -> Result<Fp8, Vec<u8>>
+  fn stacked(self : &mut Engine, layer : i64, proj : *const i8, n : i32) -> Result<Fp8, Vec<u8>>
   requires valid(proj, n)
   requires initialized(proj, n)
   {
     let proj_name = lit(proj, n);
-    let mut first = layer_name(layer, ".mlp.experts.0." as *const u8, 15);
+    let mut first = layer_name(layer, ".mlp.experts.0.", 15);
     push_text(&mut first, &proj_name);
-    let w0 = self.tensor(&plus(&first, ".weight" as *const u8, 7))?;
-    let s0 = self.tensor(&plus(&first, ".weight_scale_inv" as *const u8, 17))?;
+    let w0 = self.tensor(&plus(&first, ".weight", 7))?;
+    let s0 = self.tensor(&plus(&first, ".weight_scale_inv", 17))?;
     let split = split_of(&first);
     let part0 = self.fp8_part(&first, w0, s0, split)?;
     let w0i = self.info(w0);
@@ -683,24 +683,24 @@ impl Engine {
     let code_bytes = rows * cols;
     let scale_bytes = ceil_div(rows, 128i64) * ceil_div(cols, 128i64) * 4i64;
     let count = self.experts + 1i64;
-    let mut base = layer_name(layer, ".mlp.experts:" as *const u8, 13);
+    let mut base = layer_name(layer, ".mlp.experts:", 13);
     push_text(&mut base, &proj_name);
-    let codes = self.buf(weight_key(&base, ":stacked:shared:codes" as *const u8, 21), code_bytes * count)?;
-    let scales = self.buf(weight_key(&base, ":stacked:shared:scales" as *const u8, 22), scale_bytes * count)?;
+    let codes = self.buf(weight_key(&base, ":stacked:shared:codes", 21), code_bytes * count)?;
+    let scales = self.buf(weight_key(&base, ":stacked:shared:scales", 22), scale_bytes * count)?;
     for e in 0..count {
-      let mut prefix = layer_name(layer, ".mlp.shared_experts." as *const u8, 20);
+      let mut prefix = layer_name(layer, ".mlp.shared_experts.", 20);
       if e < self.experts {
-        prefix = layer_name(layer, ".mlp.experts." as *const u8, 13);
+        prefix = layer_name(layer, ".mlp.experts.", 13);
         push_dec(&mut prefix, e);
         prefix.push(46u8);
       }
       push_text(&mut prefix, &proj_name);
-      let w = self.tensor(&plus(&prefix, ".weight" as *const u8, 7))?;
-      let s = self.tensor(&plus(&prefix, ".weight_scale_inv" as *const u8, 17))?;
+      let w = self.tensor(&plus(&prefix, ".weight", 7))?;
+      let s = self.tensor(&plus(&prefix, ".weight_scale_inv", 17))?;
       let wi = self.info(w);
       let si = self.info(s);
       if wi.d0 != w0i.d0 || wi.d1 != w0i.d1 || wi.bytes != w0i.bytes || si.bytes != s0i.bytes || split_of(&prefix) != split {
-        return err<Fp8>(lit("an expert of another shape" as *const u8, 26));
+        return err<Fp8>(lit("an expert of another shape", 26));
       }
       self.fp8_part(&prefix, w, s, split)?;
       self.fp8_part_pieces(codes, e * code_bytes, scales, e * scale_bytes, w, s, split)?;
@@ -709,49 +709,49 @@ impl Engine {
   }
 
   fn layer(self : &mut Engine, l : i64, full : bool, dense : bool) -> Result<Layer, Vec<u8>> {
-    let input_norm = self.f32_weight(&layer_name(l, ".input_layernorm.weight" as *const u8, 23))?;
-    let post_norm = self.f32_weight(&layer_name(l, ".post_attention_layernorm.weight" as *const u8, 32))?;
-    let q_a = self.fp8_linear(&layer_name(l, ".self_attn.q_a_proj" as *const u8, 19))?;
-    let kv_a = self.fp8_linear(&layer_name(l, ".self_attn.kv_a_proj_with_mqa" as *const u8, 29))?;
-    let wk = if full { self.fp8_linear(&layer_name(l, ".self_attn.indexer.wk" as *const u8, 21))? } else { no_fp8() };
-    let q_a_norm = self.f32_weight(&layer_name(l, ".self_attn.q_a_layernorm.weight" as *const u8, 31))?;
-    let kv_a_norm = self.f32_weight(&layer_name(l, ".self_attn.kv_a_layernorm.weight" as *const u8, 32))?;
-    let q_b = self.fp8_linear(&layer_name(l, ".self_attn.q_b_proj" as *const u8, 19))?;
-    let k_norm_w = if full { self.f32_weight(&layer_name(l, ".self_attn.indexer.k_norm.weight" as *const u8, 32))? } else { -1 };
-    let k_norm_b = if full { self.f32_weight(&layer_name(l, ".self_attn.indexer.k_norm.bias" as *const u8, 30))? } else { -1 };
-    let kv_b_prefix = layer_name(l, ".self_attn.kv_b_proj" as *const u8, 20);
-    let kv_b = self.fp8(&kv_b_prefix, weight_key(&kv_b_prefix, ":fp8_absorb:codes" as *const u8, 17),
-                        weight_key(&kv_b_prefix, ":fp8_absorb:scales" as *const u8, 18))?;
-    let o = self.fp8_linear(&layer_name(l, ".self_attn.o_proj" as *const u8, 17))?;
+    let input_norm = self.f32_weight(&layer_name(l, ".input_layernorm.weight", 23))?;
+    let post_norm = self.f32_weight(&layer_name(l, ".post_attention_layernorm.weight", 32))?;
+    let q_a = self.fp8_linear(&layer_name(l, ".self_attn.q_a_proj", 19))?;
+    let kv_a = self.fp8_linear(&layer_name(l, ".self_attn.kv_a_proj_with_mqa", 29))?;
+    let wk = if full { self.fp8_linear(&layer_name(l, ".self_attn.indexer.wk", 21))? } else { no_fp8() };
+    let q_a_norm = self.f32_weight(&layer_name(l, ".self_attn.q_a_layernorm.weight", 31))?;
+    let kv_a_norm = self.f32_weight(&layer_name(l, ".self_attn.kv_a_layernorm.weight", 32))?;
+    let q_b = self.fp8_linear(&layer_name(l, ".self_attn.q_b_proj", 19))?;
+    let k_norm_w = if full { self.f32_weight(&layer_name(l, ".self_attn.indexer.k_norm.weight", 32))? } else { -1 };
+    let k_norm_b = if full { self.f32_weight(&layer_name(l, ".self_attn.indexer.k_norm.bias", 30))? } else { -1 };
+    let kv_b_prefix = layer_name(l, ".self_attn.kv_b_proj", 20);
+    let kv_b = self.fp8(&kv_b_prefix, weight_key(&kv_b_prefix, ":fp8_absorb:codes", 17),
+                        weight_key(&kv_b_prefix, ":fp8_absorb:scales", 18))?;
+    let o = self.fp8_linear(&layer_name(l, ".self_attn.o_proj", 17))?;
     let mut gate = no_fp8();
     let mut up = no_fp8();
     let mut down = no_fp8();
     let mut router = no_bf16();
     let mut router_bias = -1;
     if dense {
-      gate = self.fp8_linear(&layer_name(l, ".mlp.gate_proj" as *const u8, 14))?;
-      up = self.fp8_linear(&layer_name(l, ".mlp.up_proj" as *const u8, 12))?;
-      down = self.fp8_linear(&layer_name(l, ".mlp.down_proj" as *const u8, 14))?;
+      gate = self.fp8_linear(&layer_name(l, ".mlp.gate_proj", 14))?;
+      up = self.fp8_linear(&layer_name(l, ".mlp.up_proj", 12))?;
+      down = self.fp8_linear(&layer_name(l, ".mlp.down_proj", 14))?;
     } else {
-      router = self.bf16_linear(&layer_name(l, ".mlp.gate" as *const u8, 9))?;
-      router_bias = self.f32_weight(&layer_name(l, ".mlp.gate.e_score_correction_bias" as *const u8, 33))?;
-      gate = self.stacked(l, "gate_proj" as *const u8, 9)?;
-      up = self.stacked(l, "up_proj" as *const u8, 7)?;
-      down = self.stacked(l, "down_proj" as *const u8, 9)?;
+      router = self.bf16_linear(&layer_name(l, ".mlp.gate", 9))?;
+      router_bias = self.f32_weight(&layer_name(l, ".mlp.gate.e_score_correction_bias", 33))?;
+      gate = self.stacked(l, "gate_proj", 9)?;
+      up = self.stacked(l, "up_proj", 7)?;
+      down = self.stacked(l, "down_proj", 9)?;
     }
-    let wq_b = if full { self.fp8_linear(&layer_name(l, ".self_attn.indexer.wq_b" as *const u8, 23))? } else { no_fp8() };
-    let wproj = if full { self.bf16_linear(&layer_name(l, ".self_attn.indexer.weights_proj" as *const u8, 31))? } else { no_bf16() };
-    let mut lat = lit("latents[" as *const u8, 8);
+    let wq_b = if full { self.fp8_linear(&layer_name(l, ".self_attn.indexer.wq_b", 23))? } else { no_fp8() };
+    let wproj = if full { self.bf16_linear(&layer_name(l, ".self_attn.indexer.weights_proj", 31))? } else { no_bf16() };
+    let mut lat = lit("latents[", 8);
     push_dec(&mut lat, l);
     lat.push(93u8);
     let latents = self.buf(lat, self.cap * self.rank * 2i64)?;
-    let mut rk = lit("rope_keys[" as *const u8, 10);
+    let mut rk = lit("rope_keys[", 10);
     push_dec(&mut rk, l);
     rk.push(93u8);
     let rope_keys = self.buf(rk, self.cap * self.rot * 2i64)?;
     let mut index_keys = -1;
     if full {
-      let mut ik = lit("index_keys[" as *const u8, 11);
+      let mut ik = lit("index_keys[", 11);
       push_dec(&mut ik, l);
       ik.push(93u8);
       index_keys = self.buf(ik, ceil_div(self.cap, 32i64) * 32i64 * self.index_dim * 4i64)?;
@@ -1262,7 +1262,7 @@ impl Engine {
   // becomes ((p0 + p1) + p2) + .. over the ranks, in place, in one tp_all_reduce launch.
   pub fn tp_sum(self : &mut Engine, x : i32) -> Result<i32, Vec<u8>> {
     if self.peer_first < 0 {
-      return err<i32>(lit("a cross-rank sum before the job's peer buffer (join)" as *const u8, 52));
+      return err<i32>(lit("a cross-rank sum before the job's peer buffer (join)", 52));
     }
     let n = self.hidden;
     let blocks = self.sum_blocks;
@@ -1292,19 +1292,19 @@ impl Engine {
   pub fn step(self : &mut Engine, token : i32) -> Result<i64, Vec<u8>> {
     let position = self.position;
     if position >= self.cap {
-      return err<i64>(lit("the sequence exceeds max_tokens" as *const u8, 31));
+      return err<i64>(lit("the sequence exceeds max_tokens", 31));
     }
     if token >= 0 {
       if token as i64 >= self.vocab {
-        return err<i64>(lit("a token past the vocabulary" as *const u8, 27));
+        return err<i64>(lit("a token past the vocabulary", 27));
       }
       let mut s = Vec<u8>::new();
       le32(&mut s, token as u32);
       le32(&mut s, position as u32);
       self.bufs.upload_at(self.state, 0i64, &s)?;
-      self.lk.note(&lit("U device.state" as *const u8, 14));
+      self.lk.note(&lit("U device.state", 14));
     } else if self.device_position != position {
-      return err<i64>(lit("a step without a token must follow a step" as *const u8, 41));
+      return err<i64>(lit("a step without a token must follow a step", 41));
     }
     let short = position + 1i64 <= self.index_topk;
     let key = if short { 0 } else { 1 };
@@ -1321,7 +1321,7 @@ impl Engine {
       }
     }
     if g >= 0 {
-      self.lk.note(&lit("G replay" as *const u8, 8));
+      self.lk.note(&lit("G replay", 8));
       if self.live {
         cu<i32>(self.graphs[g].launch(&self.stream[0]))?;
       }
@@ -1329,7 +1329,7 @@ impl Engine {
       self.body(short)?;
       self.warmed.push(key);
     } else {
-      self.lk.note(&lit("C capture" as *const u8, 9));
+      self.lk.note(&lit("C capture", 9));
       if self.live {
         cu<i32>(self.stream[0].begin_capture())?;
       }
@@ -1338,13 +1338,13 @@ impl Engine {
       if self.live {
         let graph = cu<Graph>(self.stream[0].end_capture())?;
         let _r = ran?;
-        self.lk.note(&lit("G replay" as *const u8, 8));
+        self.lk.note(&lit("G replay", 8));
         cu<i32>(graph.launch(&self.stream[0]))?;
         self.graphs.push(graph);
         self.graph_keys.push(key);
       } else {
         let _r = ran?;
-        self.lk.note(&lit("G replay" as *const u8, 8));
+        self.lk.note(&lit("G replay", 8));
       }
     }
     self.position = position + 1i64;
@@ -1353,7 +1353,7 @@ impl Engine {
     self.tickets = self.tickets + 1i64;
     let slot = (number % 4i64) as i32;
     self.slot_positions[slot] = position;
-    self.lk.note(&lit("D device.state" as *const u8, 14));
+    self.lk.note(&lit("D device.state", 14));
     if self.live {
       cu<i32>(self.bufs.mems[self.state].download_async(0u64, 8u64, &mut self.host[0], (8 * slot) as u64, &self.stream[0]))?;
       cu<i32>(self.stream[0].record(&self.events[slot]))?;
@@ -1364,7 +1364,7 @@ impl Engine {
   /// The token of `step`'s ticket `number`, waiting for that step only (live).
   pub fn token_of(self : &mut Engine, number : i64) -> Result<i32, Vec<u8>> {
     if number < self.tickets - 4i64 || number >= self.tickets {
-      return err<i32>(lit("a ticket that is no longer held" as *const u8, 31));
+      return err<i32>(lit("a ticket that is no longer held", 31));
     }
     let slot = (number % 4i64) as i32;
     cu<i32>(self.events[slot].synchronize())?;
@@ -1372,10 +1372,10 @@ impl Engine {
     let token = (b[0] as u32 | ((b[1] as u32) << 8u32) | ((b[2] as u32) << 16u32) | ((b[3] as u32) << 24u32)) as i32;
     let after = (b[4] as u32 | ((b[5] as u32) << 8u32) | ((b[6] as u32) << 16u32) | ((b[7] as u32) << 24u32)) as i64;
     if after != self.slot_positions[slot] + 1i64 {
-      return err<i32>(lit("a step left the wrong position" as *const u8, 30));
+      return err<i32>(lit("a step left the wrong position", 30));
     }
     if token < 0 {
-      return err<i32>(lit("nonfinite logits" as *const u8, 16));
+      return err<i32>(lit("nonfinite logits", 16));
     }
     return Result<i32, Vec<u8>>::Ok(token);
   }
@@ -1409,7 +1409,7 @@ impl Engine {
   /// Drop the steps from `position` on (at most the current position): ResidentGLM.rewind.
   pub fn rewind(self : &mut Engine, position : i64) -> Result<i32, Vec<u8>> {
     if position < 0i64 || position > self.position {
-      return err<i32>(lit("cannot rewind past the position" as *const u8, 31));
+      return err<i32>(lit("cannot rewind past the position", 31));
     }
     self.seek(position);
     return Result<i32, Vec<u8>>::Ok(0);
@@ -1427,7 +1427,7 @@ impl Engine {
     if self.live {
       join_job(files, network, self.tp_rank as i32, self.tp_ranks as i32);
       if job_ranks() as i64 != self.tp_ranks || job_rank() as i64 != self.tp_rank {
-        return err<i32>(lit("the job has another rank or size" as *const u8, 32));
+        return err<i32>(lit("the job has another rank or size", 32));
       }
     }
     let n = self.hidden;
@@ -1435,10 +1435,10 @@ impl Engine {
     let data = ceil_div(2i64 * n * 4i64, 256i64) * 256i64;
     let inbox = data + ceil_div(blocks * 4i64, 256i64) * 256i64;
     let total = inbox + 2i64 * 8i64 * n * 8i64;
-    self.peer_first = self.bufs.add_peers(&self.gpu, &lit("_tp_peers.data" as *const u8, 14), total, self.tp_ranks as i32)?;
+    self.peer_first = self.bufs.add_peers(&self.gpu, &lit("_tp_peers.data", 14), total, self.tp_ranks as i32)?;
     self.flags_at = data;
     self.sum_blocks = blocks;
-    self.epochs = self.filled(lit("_tp_peers.epochs" as *const u8, 16), zeros(blocks * 4i64))?;
+    self.epochs = self.filled(lit("_tp_peers.epochs", 16), zeros(blocks * 4i64))?;
     return Result<i32, Vec<u8>>::Ok(0);
   }
 
@@ -1460,10 +1460,10 @@ impl Engine {
     let key = if short { 0 } else { 1 };
     let last = position + warm + n;
     if !self.live || warm < 0i64 || n < 1i64 || last > self.cap || (short && last > self.index_topk) {
-      return err<Vec<f32>>(lit("a timing run past its graph's positions or max_tokens" as *const u8, 53));
+      return err<Vec<f32>>(lit("a timing run past its graph's positions or max_tokens", 53));
     }
     if self.device_position != position {
-      return err<Vec<f32>>(lit("a timing run must follow a step" as *const u8, 31));
+      return err<Vec<f32>>(lit("a timing run must follow a step", 31));
     }
     let mut g = -1;
     for i in 0..self.graph_keys.len() {
@@ -1472,7 +1472,7 @@ impl Engine {
       }
     }
     if g < 0 {
-      return err<Vec<f32>>(lit("a timing run before its graph was captured" as *const u8, 42));
+      return err<Vec<f32>>(lit("a timing run before its graph was captured", 42));
     }
     let start = cu<Event>(self.gpu[0].event())?;
     let end = cu<Event>(self.gpu[0].event())?;
@@ -1507,33 +1507,33 @@ impl Engine {
   pub fn plan_text(self : &Engine) -> Vec<u8> {
     let mut out = Vec<u8>::new();
     for b in 0..self.bufs.count() {
-      push_lit(&mut out, "B " as *const u8, 2);
+      push_lit(&mut out, "B ", 2);
       push_text(&mut out, &self.bufs.names[b]);
       out.push(32u8);
       push_dec(&mut out, self.bufs.bytes[b]);
       out.push(10u8);
     }
     for m in 0..self.bufs.map_names.len() {
-      push_lit(&mut out, "B " as *const u8, 2);
+      push_lit(&mut out, "B ", 2);
       push_text(&mut out, &self.bufs.map_names[m]);
-      push_lit(&mut out, " 256\n" as *const u8, 5);
+      push_lit(&mut out, " 256\n", 5);
     }
     // The peer buffers' parts; this rank's is zero when made (`Z name`), as PeerSum uploads it.
     for r in 0..self.bufs.peer_names.len() {
-      push_lit(&mut out, "B " as *const u8, 2);
+      push_lit(&mut out, "B ", 2);
       push_text(&mut out, &self.bufs.peer_names[r]);
       out.push(32u8);
       push_dec(&mut out, self.bufs.peer_bytes[r]);
       out.push(10u8);
       if self.bufs.peer_rank[r] as i64 == self.tp_rank {
-        push_lit(&mut out, "Z " as *const u8, 2);
+        push_lit(&mut out, "Z ", 2);
         push_text(&mut out, &self.bufs.peer_names[r]);
         out.push(10u8);
       }
     }
-    let hex = lit("0123456789abcdef" as *const u8, 16);
+    let hex = lit("0123456789abcdef", 16);
     for f in 0..self.fills.len() {
-      push_lit(&mut out, "F " as *const u8, 2);
+      push_lit(&mut out, "F ", 2);
       push_text(&mut out, &self.bufs.names[self.fills[f].buf]);
       out.push(32u8);
       let d = &self.fills[f].data;
@@ -1545,7 +1545,7 @@ impl Engine {
     }
     for p in 0..self.pieces.len() {
       let q = &self.pieces[p];
-      push_lit(&mut out, "W " as *const u8, 2);
+      push_lit(&mut out, "W ", 2);
       push_text(&mut out, &self.bufs.names[q.buf]);
       out.push(32u8);
       push_dec(&mut out, q.at);
@@ -1556,9 +1556,9 @@ impl Engine {
       out.push(32u8);
       push_dec(&mut out, q.bytes);
       if q.widen {
-        push_lit(&mut out, " 1 " as *const u8, 3);
+        push_lit(&mut out, " 1 ", 3);
       } else {
-        push_lit(&mut out, " 0 " as *const u8, 3);
+        push_lit(&mut out, " 0 ", 3);
       }
       push_dec(&mut out, q.rows);
       out.push(32u8);
@@ -1571,7 +1571,7 @@ impl Engine {
       let a = self.absorbs[i];
       let ct = &self.table.tensors[a.codes];
       let st = &self.table.tensors[a.scales];
-      push_lit(&mut out, "A " as *const u8, 2);
+      push_lit(&mut out, "A ", 2);
       push_text(&mut out, &self.bufs.names[a.uk]);
       out.push(32u8);
       push_text(&mut out, &self.bufs.names[a.uv]);
@@ -1603,7 +1603,7 @@ impl Engine {
       let d = self.dequants[i];
       let ct = &self.table.tensors[d.codes];
       let st = &self.table.tensors[d.scales];
-      push_lit(&mut out, "D " as *const u8, 2);
+      push_lit(&mut out, "D ", 2);
       push_text(&mut out, &self.bufs.names[d.buf]);
       out.push(32u8);
       push_text(&mut out, &self.table.shards[ct.shard].name);
@@ -1637,18 +1637,18 @@ impl Engine {
     for s in 0..self.table.shards.len() {
       let name = match String::from_utf8(&self.table.shards[s].name) {
         Result<String, Utf8Error>::Ok(n) => { n }
-        Result<String, Utf8Error>::Err(_e) => { return err<i64>(lit("a shard name that is not UTF-8" as *const u8, 30)); }
+        Result<String, Utf8Error>::Err(_e) => { return err<i64>(lit("a shard name that is not UTF-8", 30)); }
       };
       let f = match model.open_file(&name) {
         Result<File, FileError>::Ok(f) => { f }
-        Result<File, FileError>::Err(_e) => { return err<i64>(lit("cannot open a shard" as *const u8, 19)); }
+        Result<File, FileError>::Err(_e) => { return err<i64>(lit("cannot open a shard", 19)); }
       };
       let m = match f.map() {
         Result<Mapping, FileError>::Ok(m) => { m }
-        Result<Mapping, FileError>::Err(_e) => { return err<i64>(lit("cannot map a shard" as *const u8, 18)); }
+        Result<Mapping, FileError>::Err(_e) => { return err<i64>(lit("cannot map a shard", 18)); }
       };
       if m.len() != self.table.shards[s].size {
-        return err<i64>(lit("a shard changed size since the reader read it" as *const u8, 45));
+        return err<i64>(lit("a shard changed size since the reader read it", 45));
       }
       maps.push(m);
     }
@@ -1805,7 +1805,7 @@ fn dequant_bits(codes : &Mapping, codes_from : i64, scales : &Mapping, scales_fr
 }
 
 
-fn texts_equal(t : &Vec<u8>, p : *const u8, n : i32) -> bool
+fn texts_equal(t : &Vec<u8>, p : *const i8, n : i32) -> bool
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -1813,7 +1813,7 @@ requires initialized(p, n)
   return same_bytes(t, &w);
 }
 
-fn spawn_name(p : *const u8, n : i32) -> Vec<u8>
+fn spawn_name(p : *const i8, n : i32) -> Vec<u8>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -1835,7 +1835,7 @@ pub fn new_engine(live : bool, model : &Folder, build : &Folder, cap : i64, rope
 pub fn new_batch_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, slots : i64, rope : &Vec<u8>,
                         tp_rank : i64, tp_ranks : i64, mtp : bool) -> Result<Engine, Vec<u8>> {
   if slots < 1i64 || slots > 64i64 {
-    return err<Engine>(lit("--batch: 1 to 64 slots" as *const u8, 22));
+    return err<Engine>(lit("--batch: 1 to 64 slots", 22));
   }
   return make_engine(live, model, build, slot_cap, slots, rope, tp_rank, tp_ranks, mtp);
 }
@@ -1844,7 +1844,7 @@ fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, sl
                tp_ranks : i64, mtp : bool) -> Result<Engine, Vec<u8>> {
   let cap = slot_cap * slots;
   if tp_ranks < 1i64 || tp_ranks > 8i64 || tp_rank < 0i64 || tp_rank >= tp_ranks {
-    return err<Engine>(lit("a rank outside the job, or a job of more than 8 (tp_all_reduce's)" as *const u8, 65));
+    return err<Engine>(lit("a rank outside the job, or a job of more than 8 (tp_all_reduce's)", 65));
   }
   let bytes = read_model(model)?;
   let table = decode_table(&bytes)?;
@@ -1858,61 +1858,61 @@ fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, sl
     gpu.push(g);
     stream.push(s);
   }
-  let spawn_dir = match build.open_folder(&as_text(&lit("spawn" as *const u8, 5))) {
+  let spawn_dir = match build.open_folder(&as_text(&lit("spawn", 5))) {
     Result<Folder, FileError>::Ok(f) => { f }
-    Result<Folder, FileError>::Err(_e) => { return err<Engine>(lit("no spawn folder in the build folder" as *const u8, 35)); }
+    Result<Folder, FileError>::Err(_e) => { return err<Engine>(lit("no spawn folder in the build folder", 35)); }
   };
   // Vx 8b95 launches a spawn function only on GPU 0: its runtime takes a declared nvptx64 Topology
   // (gpu/spawn/machine-sm90.vx's Device) for Topology::GPU[0] and sets device 0 before each launch.
   // So on another GPU the direct kernels take the PTX path, with build_kernel.sh's PTX.
   let mut lk = Launcher::new(live, tp_rank == 0i64);
   let k = Kernels {
-    decode_inputs : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("decode_inputs" as *const u8, 13))?,
-    argmax_pair : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("argmax_pair" as *const u8, 11))?,
-    bf16_matvec4 : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("bf16_matvec4" as *const u8, 12))?,
-    decode_next : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("decode_next" as *const u8, 11))?,
-    cols_cvt : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_matvec_cols_cvt" as *const u8, 19))?,
-    tiles : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_matvec_cvt_tiles" as *const u8, 20))?,
-    tiles3 : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_matvec_cvt_tiles3" as *const u8, 21))?,
-    heads_cvt : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_matvec_heads_cvt" as *const u8, 20))?,
-    moe_gate_up : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_moe_cvt_gate_up" as *const u8, 19))?,
-    moe_down : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("moe_mma/fp8_moe_mma16_down_at" as *const u8, 29))?,
-    index_scores : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("index_mma/index_scores_mma_hist_at" as *const u8, 34))?,
-    kv_rows : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("kv_rows_bf16_at" as *const u8, 15))?,
-    flash_merge : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("mla_flash_merge_at" as *const u8, 18))?,
-    q_rope : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("mla_q_rope_bf16_at" as *const u8, 18))?,
-    mla_tc : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("mla_tc_at" as *const u8, 9))?,
-    router : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("router_bf16" as *const u8, 11))?,
-    topk : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("topk_select_bitmap_at" as *const u8, 21))?,
-    rmsnorm : lk.hand_kernel(&gpu, build, spawn_name("rmsnorm" as *const u8, 7))?,
-    rmsnorm_pair : lk.hand_kernel(&gpu, build, spawn_name("rmsnorm_pair" as *const u8, 12))?,
-    residual8 : lk.hand_kernel(&gpu, build, spawn_name("residual_rmsnorm8" as *const u8, 17))?,
-    index_key : lk.hand_kernel(&gpu, build, spawn_name("index_key_at" as *const u8, 12))?,
-    copy : lk.hand_kernel(&gpu, build, spawn_name("copy" as *const u8, 4))?,
-    rope : lk.hand_kernel(&gpu, build, spawn_name("rope_strided" as *const u8, 12))?,
-    scale : lk.hand_kernel(&gpu, build, spawn_name("scale" as *const u8, 5))?,
-    add : lk.hand_kernel(&gpu, build, spawn_name("add" as *const u8, 3))?,
-    tp_sum : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("tp_all_reduce" as *const u8, 13))?,
+    decode_inputs : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("decode_inputs", 13))?,
+    argmax_pair : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("argmax_pair", 11))?,
+    bf16_matvec4 : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("bf16_matvec4", 12))?,
+    decode_next : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("decode_next", 11))?,
+    cols_cvt : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_matvec_cols_cvt", 19))?,
+    tiles : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_matvec_cvt_tiles", 20))?,
+    tiles3 : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_matvec_cvt_tiles3", 21))?,
+    heads_cvt : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_matvec_heads_cvt", 20))?,
+    moe_gate_up : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("fp8_moe_cvt_gate_up", 19))?,
+    moe_down : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("moe_mma/fp8_moe_mma16_down_at", 29))?,
+    index_scores : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("index_mma/index_scores_mma_hist_at", 34))?,
+    kv_rows : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("kv_rows_bf16_at", 15))?,
+    flash_merge : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("mla_flash_merge_at", 18))?,
+    q_rope : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("mla_q_rope_bf16_at", 18))?,
+    mla_tc : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("mla_tc_at", 9))?,
+    router : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("router_bf16", 11))?,
+    topk : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("topk_select_bitmap_at", 21))?,
+    rmsnorm : lk.hand_kernel(&gpu, build, spawn_name("rmsnorm", 7))?,
+    rmsnorm_pair : lk.hand_kernel(&gpu, build, spawn_name("rmsnorm_pair", 12))?,
+    residual8 : lk.hand_kernel(&gpu, build, spawn_name("residual_rmsnorm8", 17))?,
+    index_key : lk.hand_kernel(&gpu, build, spawn_name("index_key_at", 12))?,
+    copy : lk.hand_kernel(&gpu, build, spawn_name("copy", 4))?,
+    rope : lk.hand_kernel(&gpu, build, spawn_name("rope_strided", 12))?,
+    scale : lk.hand_kernel(&gpu, build, spawn_name("scale", 5))?,
+    add : lk.hand_kernel(&gpu, build, spawn_name("add", 3))?,
+    tp_sum : lk.spawn_kernel(&gpu, &spawn_dir, spawn_name("tp_all_reduce", 13))?,
   };
-  let hidden = table.config_int("hidden_size" as *const u8, 11)?;
-  let all_heads = table.config_int("num_attention_heads" as *const u8, 19)?;
-  let q_rank = table.config_int("q_lora_rank" as *const u8, 11)?;
-  let rank = table.config_int("kv_lora_rank" as *const u8, 12)?;
-  let rot = table.config_int("qk_rope_head_dim" as *const u8, 16)?;
-  let nope = table.config_int("qk_nope_head_dim" as *const u8, 16)?;
-  let value = table.config_int("v_head_dim" as *const u8, 10)?;
-  let index_heads = table.config_int("index_n_heads" as *const u8, 13)?;
-  let index_dim = table.config_int("index_head_dim" as *const u8, 14)?;
-  let index_topk = table.config_int("index_topk" as *const u8, 10)?;
-  let experts = table.config_int("n_routed_experts" as *const u8, 16)?;
-  let top_k = table.config_int("num_experts_per_tok" as *const u8, 19)?;
-  let all_moe_inter = table.config_int("moe_intermediate_size" as *const u8, 21)?;
-  let all_dense_inter = table.config_int("intermediate_size" as *const u8, 17)?;
-  let vocab = table.config_int("vocab_size" as *const u8, 10)?;
+  let hidden = table.config_int("hidden_size", 11)?;
+  let all_heads = table.config_int("num_attention_heads", 19)?;
+  let q_rank = table.config_int("q_lora_rank", 11)?;
+  let rank = table.config_int("kv_lora_rank", 12)?;
+  let rot = table.config_int("qk_rope_head_dim", 16)?;
+  let nope = table.config_int("qk_nope_head_dim", 16)?;
+  let value = table.config_int("v_head_dim", 10)?;
+  let index_heads = table.config_int("index_n_heads", 13)?;
+  let index_dim = table.config_int("index_head_dim", 14)?;
+  let index_topk = table.config_int("index_topk", 10)?;
+  let experts = table.config_int("n_routed_experts", 16)?;
+  let top_k = table.config_int("num_experts_per_tok", 19)?;
+  let all_moe_inter = table.config_int("moe_intermediate_size", 21)?;
+  let all_dense_inter = table.config_int("intermediate_size", 17)?;
+  let vocab = table.config_int("vocab_size", 10)?;
   // A rank's heads and intermediate columns (gpu/tp.ShardedModel's config).
   if all_heads % tp_ranks != 0i64 || all_moe_inter % tp_ranks != 0i64 || all_dense_inter % tp_ranks != 0i64
      || vocab % tp_ranks != 0i64 {
-    return err<Engine>(lit("heads, intermediate sizes or a vocabulary that do not split over the ranks" as *const u8, 74));
+    return err<Engine>(lit("heads, intermediate sizes or a vocabulary that do not split over the ranks", 74));
   }
   let heads = all_heads / tp_ranks;
   let moe_inter = all_moe_inter / tp_ranks;
@@ -1920,22 +1920,22 @@ fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, sl
   // mla_tc_at's tile is 16 heads: a rank's heads padded with heads of zeros (#57), only under
   // tensor parallelism, as ResidentGLM allows.
   let mla_heads = ceil_div(heads, 16i64) * 16i64;
-  let layer_count = table.config_int("num_hidden_layers" as *const u8, 17)?;
-  let shared = table.config_int("n_shared_experts" as *const u8, 16)?;
-  let eps = table.config_float("rms_norm_eps" as *const u8, 12)?;
-  let scaling = table.config_float("routed_scaling_factor" as *const u8, 21)?;
+  let layer_count = table.config_int("num_hidden_layers", 17)?;
+  let shared = table.config_int("n_shared_experts", 16)?;
+  let eps = table.config_float("rms_norm_eps", 12)?;
+  let scaling = table.config_float("routed_scaling_factor", 21)?;
   let theta = table.rope_theta();
-  let indexers = table.config_texts("indexer_types" as *const u8, 13)?;
-  let mlps = table.config_texts("mlp_layer_types" as *const u8, 15)?;
+  let indexers = table.config_texts("indexer_types", 13)?;
+  let mlps = table.config_texts("mlp_layer_types", 15)?;
   // What this engine implements: GLM-5.3's attention shapes (mla_tc_at: rank 512, rope 64, heads a
   // multiple of 16; index_mma: 32 heads of 128), one shared expert folded in, and the step's table.
   if rank != 512i64 || rot != 64i64 || (tp_ranks == 1i64 && heads % 16i64 != 0i64) || index_heads != 32i64 || index_dim != 128i64
      || index_topk > 2048i64 || shared != 1i64 || hidden > 8192i64 || slot_cap > 65536i64
      || indexers.len() as i64 != layer_count || mlps.len() as i64 != layer_count {
-    return err<Engine>(lit("a model or size this engine does not implement" as *const u8, 46));
+    return err<Engine>(lit("a model or size this engine does not implement", 46));
   }
   let width = if moe_inter > dense_inter { moe_inter } else { dense_inter };
-  let nextn = if mtp { table.config_int("num_nextn_predict_layers" as *const u8, 24)? } else { 0i64 };
+  let nextn = if mtp { table.config_int("num_nextn_predict_layers", 24)? } else { 0i64 };
   let mut e = Engine {
     live : live, gpu : gpu, stream : stream, table : table, bufs : Bufs::new(live), lk : lk, k : k,
     pieces : Vec<Piece>::new(), fills : Vec<Fill>::new(), absorbs : Vec<Absorb>::new(), dequants : Vec<Dequant>::new(),
@@ -1965,38 +1965,38 @@ fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, sl
   let hp = mla_heads;
   // With mtp the MTP step's hidden state follows the step's inputs, so mtp_step uploads once too.
   let mtp_row = if mtp { hidden } else { 0i64 };
-  e.inputs = e.buf(name_of("_inputs" as *const u8, 7), (hidden + rot + 4i64 + mtp_row) * 4i64)?;
-  e.x_next = e.buf(name_of("x_next" as *const u8, 6), hidden * 4i64)?;
-  e.norm = e.buf(name_of("norm" as *const u8, 4), hidden * 4i64)?;
-  e.attn_out = e.buf(name_of("attn_out" as *const u8, 8), hidden * 4i64)?;
-  e.ffn_out = e.buf(name_of("ffn_out" as *const u8, 7), hidden * 4i64)?;
-  e.q_res = e.buf(name_of("q_res" as *const u8, 5), q_rank * 4i64)?;
-  e.query = e.buf(name_of("query" as *const u8, 5), heads * (nope + rot) * 4i64)?;
-  e.latent_q = e.filled(name_of("latent_q" as *const u8, 8), zeros(hp * rank * 4i64))?;
-  e.q_t = e.buf(name_of("q_t" as *const u8, 3), hp / 16i64 * 1024i64 * 8i64 * 2i64)?;
-  e.qr_t = e.buf(name_of("qr_t" as *const u8, 4), hp / 16i64 * 128i64 * 8i64 * 2i64)?;
-  e.numerator = e.buf(name_of("numerator" as *const u8, 9), hp * 64i64 * rank * 4i64)?;
-  e.stats = e.buf(name_of("stats" as *const u8, 5), hp * 64i64 * 2i64 * 4i64)?;
-  e.attended = e.buf(name_of("attended" as *const u8, 8), hp * rank * 4i64)?;
-  e.heads_out = e.buf(name_of("heads_out" as *const u8, 9), heads * value * 4i64)?;
-  e.iq = e.buf(name_of("iq" as *const u8, 2), index_heads * index_dim * 4i64)?;
-  e.iq_rot = e.buf(name_of("iq_rot" as *const u8, 6), index_heads * index_dim * 4i64)?;
-  e.qkv_a = e.buf(name_of("q_a" as *const u8, 3), (pad8(q_rank) + pad8(rank + rot) + pad8(index_dim)) * 4i64)?;
-  e.head_weights_raw = e.buf(name_of("head_weights_raw" as *const u8, 16), index_heads * 4i64)?;
-  e.head_weights = e.buf(name_of("head_weights" as *const u8, 12), index_heads * 4i64)?;
-  e.scores = e.buf(name_of("scores" as *const u8, 6), cap * 4i64)?;
-  e.score_bins = e.filled(name_of("score_bins" as *const u8, 10), zeros(4096i64 * 4i64))?;
-  e.selected = e.buf(name_of("selected" as *const u8, 8), index_topk * 4i64)?;
+  e.inputs = e.buf(name_of("_inputs", 7), (hidden + rot + 4i64 + mtp_row) * 4i64)?;
+  e.x_next = e.buf(name_of("x_next", 6), hidden * 4i64)?;
+  e.norm = e.buf(name_of("norm", 4), hidden * 4i64)?;
+  e.attn_out = e.buf(name_of("attn_out", 8), hidden * 4i64)?;
+  e.ffn_out = e.buf(name_of("ffn_out", 7), hidden * 4i64)?;
+  e.q_res = e.buf(name_of("q_res", 5), q_rank * 4i64)?;
+  e.query = e.buf(name_of("query", 5), heads * (nope + rot) * 4i64)?;
+  e.latent_q = e.filled(name_of("latent_q", 8), zeros(hp * rank * 4i64))?;
+  e.q_t = e.buf(name_of("q_t", 3), hp / 16i64 * 1024i64 * 8i64 * 2i64)?;
+  e.qr_t = e.buf(name_of("qr_t", 4), hp / 16i64 * 128i64 * 8i64 * 2i64)?;
+  e.numerator = e.buf(name_of("numerator", 9), hp * 64i64 * rank * 4i64)?;
+  e.stats = e.buf(name_of("stats", 5), hp * 64i64 * 2i64 * 4i64)?;
+  e.attended = e.buf(name_of("attended", 8), hp * rank * 4i64)?;
+  e.heads_out = e.buf(name_of("heads_out", 9), heads * value * 4i64)?;
+  e.iq = e.buf(name_of("iq", 2), index_heads * index_dim * 4i64)?;
+  e.iq_rot = e.buf(name_of("iq_rot", 6), index_heads * index_dim * 4i64)?;
+  e.qkv_a = e.buf(name_of("q_a", 3), (pad8(q_rank) + pad8(rank + rot) + pad8(index_dim)) * 4i64)?;
+  e.head_weights_raw = e.buf(name_of("head_weights_raw", 16), index_heads * 4i64)?;
+  e.head_weights = e.buf(name_of("head_weights", 12), index_heads * 4i64)?;
+  e.scores = e.buf(name_of("scores", 6), cap * 4i64)?;
+  e.score_bins = e.filled(name_of("score_bins", 10), zeros(4096i64 * 4i64))?;
+  e.selected = e.buf(name_of("selected", 8), index_topk * 4i64)?;
   let mut arange = Vec<u8>::new();
   for i in 0..index_topk {
     le32(&mut arange, i as u32);
   }
-  e.positions = e.filled(name_of("positions" as *const u8, 9), arange)?;
-  e.act = e.buf(name_of("act" as *const u8, 3), width * 4i64)?;
-  e.moe_sum = e.buf(name_of("moe_sum" as *const u8, 7), hidden * 4i64)?;
-  e.latent_new = e.buf(name_of("latent_new" as *const u8, 10), rank * 4i64)?;
-  e.router_logits = e.buf(name_of("router_logits" as *const u8, 13), experts * 4i64)?;
-  e.router_arrivals = e.filled(name_of("router_arrivals" as *const u8, 15), zeros(4i64))?;
+  e.positions = e.filled(name_of("positions", 9), arange)?;
+  e.act = e.buf(name_of("act", 3), width * 4i64)?;
+  e.moe_sum = e.buf(name_of("moe_sum", 7), hidden * 4i64)?;
+  e.latent_new = e.buf(name_of("latent_new", 10), rank * 4i64)?;
+  e.router_logits = e.buf(name_of("router_logits", 13), experts * 4i64)?;
+  e.router_arrivals = e.filled(name_of("router_arrivals", 15), zeros(4i64))?;
   let slots = top_k + 1i64;
   let mut ids = Vec<u8>::new();
   let mut weights = Vec<u8>::new();
@@ -2004,24 +2004,24 @@ fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, sl
     le32(&mut ids, if s < top_k { 0u32 } else { experts as u32 });
     le32(&mut weights, if s < top_k { 0u32 } else { (1.0f32).to_bits() });
   }
-  e.route_ids = e.filled(name_of("route_ids" as *const u8, 9), ids)?;
-  e.route_weights = e.filled(name_of("route_weights" as *const u8, 13), weights)?;
-  e.moe_act = e.buf(name_of("moe_act" as *const u8, 7), slots * moe_inter * 4i64)?;
-  e.logits = e.buf(name_of("logits" as *const u8, 6), vocab * 4i64)?;
-  e.expert_zero = e.filled(name_of("_expert_zero" as *const u8, 12), zeros(4i64))?;
-  e.greedy_pair = e.buf(name_of("_greedy_pair" as *const u8, 12), 8i64)?;
+  e.route_ids = e.filled(name_of("route_ids", 9), ids)?;
+  e.route_weights = e.filled(name_of("route_weights", 13), weights)?;
+  e.moe_act = e.buf(name_of("moe_act", 7), slots * moe_inter * 4i64)?;
+  e.logits = e.buf(name_of("logits", 6), vocab * 4i64)?;
+  e.expert_zero = e.filled(name_of("_expert_zero", 12), zeros(4i64))?;
+  e.greedy_pair = e.buf(name_of("_greedy_pair", 12), 8i64)?;
   if tp_ranks > 1i64 {
-    e.logits_local = e.buf(name_of("logits_local" as *const u8, 12), vocab / tp_ranks * 4i64)?;
-    e.greedy_pairs = e.buf(name_of("_greedy_pairs" as *const u8, 13), 2i64 * tp_ranks * 4i64)?;
+    e.logits_local = e.buf(name_of("logits_local", 12), vocab / tp_ranks * 4i64)?;
+    e.greedy_pairs = e.buf(name_of("_greedy_pairs", 13), 2i64 * tp_ranks * 4i64)?;
   }
   for l in 0..layer_count {
-    let full = texts_equal(&indexers[l as i32], "full" as *const u8, 4);
-    let dense = texts_equal(&mlps[l as i32], "dense" as *const u8, 5);
-    if !full && !texts_equal(&indexers[l as i32], "shared" as *const u8, 6) {
-      return err<Engine>(lit("an indexer type this engine does not implement" as *const u8, 46));
+    let full = texts_equal(&indexers[l as i32], "full", 4);
+    let dense = texts_equal(&mlps[l as i32], "dense", 5);
+    if !full && !texts_equal(&indexers[l as i32], "shared", 6) {
+      return err<Engine>(lit("an indexer type this engine does not implement", 46));
     }
     if l == 0i64 && !full {
-      return err<Engine>(lit("layer 0 must have a full indexer" as *const u8, 32));
+      return err<Engine>(lit("layer 0 must have a full indexer", 32));
     }
     let layer = e.layer(l, full, dense)?;
     e.layers.push(layer);
@@ -2029,26 +2029,26 @@ fn make_engine(live : bool, model : &Folder, build : &Folder, slot_cap : i64, sl
   if mtp {
     // The MTP layer: a full indexer's MoE layer (GlmMoeDsaModel.indexer_type and mlp_type past n_layers).
     if nextn < 1i64 {
-      return err<Engine>(lit("--mtp needs a config with num_nextn_predict_layers >= 1" as *const u8, 55));
+      return err<Engine>(lit("--mtp needs a config with num_nextn_predict_layers >= 1", 55));
     }
     let layer = e.layer(layer_count, true, false)?;
     e.layers.push(layer);
-    e.enorm = e.f32_weight(&layer_name(layer_count, ".enorm.weight" as *const u8, 13))?;
-    e.hnorm = e.f32_weight(&layer_name(layer_count, ".hnorm.weight" as *const u8, 13))?;
-    e.eh_proj = e.bf16_linear(&layer_name(layer_count, ".eh_proj" as *const u8, 8))?;
-    e.head_norm = e.f32_weight(&layer_name(layer_count, ".shared_head.norm.weight" as *const u8, 24))?;
-    e.mtp_input = e.buf(name_of("mtp_input" as *const u8, 9), 2i64 * hidden * 4i64)?;
+    e.enorm = e.f32_weight(&layer_name(layer_count, ".enorm.weight", 13))?;
+    e.hnorm = e.f32_weight(&layer_name(layer_count, ".hnorm.weight", 13))?;
+    e.eh_proj = e.bf16_linear(&layer_name(layer_count, ".eh_proj", 8))?;
+    e.head_norm = e.f32_weight(&layer_name(layer_count, ".shared_head.norm.weight", 24))?;
+    e.mtp_input = e.buf(name_of("mtp_input", 9), 2i64 * hidden * 4i64)?;
   }
-  e.final_norm = e.f32_weight(&name_of("model.norm.weight" as *const u8, 17))?;
-  e.lm_head = e.bf16_linear(&name_of("lm_head" as *const u8, 7))?;
-  e.embed = e.bf16_linear(&name_of("model.embed_tokens" as *const u8, 18))?;
-  e.embed32 = e.buf(name_of("device.embed32" as *const u8, 14), 4i64)?;
+  e.final_norm = e.f32_weight(&name_of("model.norm.weight", 17))?;
+  e.lm_head = e.bf16_linear(&name_of("lm_head", 7))?;
+  e.embed = e.bf16_linear(&name_of("model.embed_tokens", 18))?;
+  e.embed32 = e.buf(name_of("device.embed32", 14), 4i64)?;
   let rows = if rope.len() > 0 { dup(rope) } else { e.rope_table() };
   if rows.len() as i64 != cap * (rot + 4i64) * 4i64 {
-    return err<Engine>(lit("decode_inputs' table has the wrong size" as *const u8, 39));
+    return err<Engine>(lit("decode_inputs' table has the wrong size", 39));
   }
-  e.table_rows = e.filled(name_of("device.positions" as *const u8, 16), rows)?;
-  e.state = e.buf(name_of("device.state" as *const u8, 12), 8i64)?;
+  e.table_rows = e.filled(name_of("device.positions", 16), rows)?;
+  e.state = e.buf(name_of("device.state", 12), 8i64)?;
   if live {
     let h = cu<HostMemory>(e.gpu[0].host_memory(32u64))?;
     e.host.push(h);

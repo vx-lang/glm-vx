@@ -128,7 +128,8 @@ struct Scheduler {
 }
 
 pub fn new_scheduler(lim : Limits, res : Resident) -> Scheduler {
-  let seed = (Instant::now().as_nanos_i64() as u64) ^ unix_timestamp().to_bits();
+  let now = Instant::now();
+  let seed = (now.as_nanos_i64() as u64) ^ unix_timestamp().to_bits();
   let mut free = Vec<i64>::new();
   let mut k = lim.slots - 1i64;
   while k >= 0i64 {
@@ -202,7 +203,7 @@ impl Scheduler {
   }
 
   fn name(self : &mut Scheduler) -> Vec<u8> {
-    let mut n = lit("cmpl-" as *const u8, 5);
+    let mut n = lit("cmpl-", 5);
     for _k in 0..32 {
       let d = (self.names.next_u64() >> 60) as u8;
       n.push(if d < 10u8 { 48u8 + d } else { 87u8 + d });
@@ -215,7 +216,7 @@ impl Scheduler {
   pub fn submit(self : &mut Scheduler, out : &mut Out, gen : i64, s : Submission) -> void {
     let rid = s.rid;
     if s.text {
-      let _n = out.send(gen, error_frame(rid, 2u8, &lit("text needs --tokenizer; tiny demo accepts token IDs" as *const u8, 51)));
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("text needs --tokenizer; tiny demo accepts token IDs", 51)));
       return;
     }
     let mut valid = s.tokens.len() > 0;
@@ -225,25 +226,25 @@ impl Scheduler {
       }
     }
     if !valid {
-      let _n = out.send(gen, error_frame(rid, 2u8, &lit("prompt must be a nonempty array of valid token IDs" as *const u8, 50)));
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("prompt must be a nonempty array of valid token IDs", 50)));
       return;
     }
     if s.max_tokens < 1i64 {
-      let _n = out.send(gen, error_frame(rid, 2u8, &lit("max_tokens must be a positive integer" as *const u8, 37)));
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("max_tokens must be a positive integer", 37)));
       return;
     }
     if !finite(s.temperature) || s.temperature < 0.0f64 {
-      let _n = out.send(gen, error_frame(rid, 2u8, &lit("temperature must be finite and nonnegative" as *const u8, 42)));
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("temperature must be finite and nonnegative", 42)));
       return;
     }
     let amount = s.tokens.len() as i64 + s.max_tokens;
     if amount > self.lim.context {
-      let _n = out.send(gen, error_frame(rid, 2u8, &lit("request exceeds context limit" as *const u8, 29)));
+      let _n = out.send(gen, error_frame(rid, 2u8, &lit("request exceeds context limit", 29)));
       return;
     }
     let wait = self.waiting.len() > 0 || !self.fits(amount);
     if wait && (amount > self.lim.token_budget || self.waiting.len() as i64 >= self.lim.max_waiting) {
-      let _n = out.send(gen, error_frame(rid, 1u8, &lit("admission capacity exhausted" as *const u8, 28)));
+      let _n = out.send(gen, error_frame(rid, 1u8, &lit("admission capacity exhausted", 28)));
       return;
     }
     let mut tokens = Vec<i32>::with_capacity(s.tokens.len());
@@ -373,19 +374,19 @@ impl Scheduler {
 
   /// scheduler.py's status(), as server.py's /health holds it after its own fields.
   pub fn status_fields(self : &Scheduler, out : &mut Vec<u8>) -> void {
-    append(out, &lit("\"active_requests\": " as *const u8, 19));
+    append(out, &lit("\"active_requests\": ", 19));
     dec(out, self.active.len() as i64);
-    append(out, &lit(", \"waiting_requests\": " as *const u8, 22));
+    append(out, &lit(", \"waiting_requests\": ", 22));
     dec(out, self.waiting.len() as i64);
-    append(out, &lit(", \"reserved_tokens\": " as *const u8, 21));
+    append(out, &lit(", \"reserved_tokens\": ", 21));
     dec(out, self.reserved);
-    append(out, &lit(", \"max_sequences\": " as *const u8, 19));
+    append(out, &lit(", \"max_sequences\": ", 19));
     dec(out, if self.lim.slots > 0i64 { self.lim.slots } else { 1i64 });
-    append(out, &lit(", \"token_budget\": " as *const u8, 18));
+    append(out, &lit(", \"token_budget\": ", 18));
     dec(out, self.lim.token_budget);
-    append(out, &lit(", \"max_pending_events\": " as *const u8, 24));
+    append(out, &lit(", \"max_pending_events\": ", 24));
     dec(out, self.lim.max_pending_events);
-    append(out, &lit(", \"batched_prefill\": false, \"prefix_cache\": {\"budget_bytes\": 0, \"retained_bytes\": 0, \"entries\": 0, \"hits\": 0, \"misses\": 0, \"evictions\": 0, \"rejected\": 0}" as *const u8, 153));
+    append(out, &lit(", \"batched_prefill\": false, \"prefix_cache\": {\"budget_bytes\": 0, \"retained_bytes\": 0, \"entries\": 0, \"hits\": 0, \"misses\": 0, \"evictions\": 0, \"rejected\": 0}", 153));
   }
 
   // --- ResidentSequenceModel -----------------------------------------------------------------
@@ -523,7 +524,7 @@ impl Scheduler {
     }
     let bound = 1024i64 + self.active[0].max_events - 1i64;
     if self.unread(out) >= bound {
-      self.finish(out, 0u8, lit("client output queue is full" as *const u8, 27));
+      self.finish(out, 0u8, lit("client output queue is full", 27));
       return Result<i32, Vec<u8>>::Ok(0);
     }
     let started = self.active[0].started;
@@ -606,7 +607,7 @@ impl Scheduler {
     for i in 0..tokens.len() {
       let bound = 1024i64 + self.active[0].max_events - 1i64;
       if self.unread(out) >= bound {
-        self.finish(out, 0u8, lit("client output queue is full" as *const u8, 27));
+        self.finish(out, 0u8, lit("client output queue is full", 27));
         return Result<i32, Vec<u8>>::Ok(0);
       }
       if !self.emit(out, tokens[i] as i32) {
@@ -667,7 +668,7 @@ impl Scheduler {
       }
       let bound = 1024i64 + self.active[i].max_events - 1i64;
       if self.unread_at(i, out) >= bound {
-        self.finish_at(i, out, 0u8, lit("client output queue is full" as *const u8, 27));
+        self.finish_at(i, out, 0u8, lit("client output queue is full", 27));
         continue;
       }
       i = i + 1;
@@ -768,7 +769,7 @@ impl Scheduler {
         chosen.push(greedy[a]);
       } else {
         if j >= logits.len() {
-          return Result<i32, Vec<u8>>::Err(lit("a batched step without a sampled row's logits" as *const u8, 45));
+          return Result<i32, Vec<u8>>::Err(lit("a batched step without a sampled row's logits", 45));
         }
         let t = self.active[a].temperature;
         match sample(&logits[j], t, &mut self.active[a].rng) {
@@ -792,7 +793,7 @@ impl Scheduler {
     let mut a = count - 1;
     while a >= 0 {
       if chosen[a] < 0i64 {
-        self.finish_at(a, out, 0u8, lit("nonfinite logits" as *const u8, 16));
+        self.finish_at(a, out, 0u8, lit("nonfinite logits", 16));
       } else {
         let _more = self.emit_at(a, out, chosen[a] as i32);
       }

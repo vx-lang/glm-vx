@@ -132,7 +132,7 @@ fn find_merge(t : &Tokenizer, left : i32, right : i32) -> i32 {
 // ---- Loading tokenizer.json ----
 
 fn fail(what : Vec<u8>) -> Result<Tokenizer, Vec<u8>> {
-  let mut message = lit("tokenizer.json: " as *const u8, 16);
+  let mut message = lit("tokenizer.json: ", 16);
   for i in 0..what.len() {
     message.push(what[i]);
   }
@@ -278,8 +278,7 @@ fn insert_merge(t : &mut Tokenizer, left : i32, right : i32, rank : i32, id : i3
 }
 
 fn split_pattern() -> Vec<u8> {
-  return lit("(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
-             as *const u8, 115);
+  return lit("(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", 115);
 }
 
 // The pre-tokenizer must be GLM's: the split above, isolated, then the byte-level mapping alone.
@@ -288,7 +287,7 @@ fn split_pattern() -> Vec<u8> {
 fn check_pattern(v : &Value) -> bool {
   match v {
     Value::Object(pattern) => {
-      return pattern.len() == 1 && member_is_text(pattern, &lit("Regex" as *const u8, 5), &split_pattern());
+      return pattern.len() == 1 && member_is_text(pattern, &lit("Regex", 5), &split_pattern());
     }
     _ => { return false; }
   }
@@ -297,11 +296,11 @@ fn check_pattern(v : &Value) -> bool {
 fn check_split(v : &Value) -> bool {
   match v {
     Value::Object(split) => {
-      let at = find(split, &lit("pattern" as *const u8, 7));
+      let at = find(split, &lit("pattern", 7));
       return at >= 0 && check_pattern(&split[at].value)
-             && member_is_text(split, &lit("type" as *const u8, 4), &lit("Split" as *const u8, 5))
-             && member_is_text(split, &lit("behavior" as *const u8, 8), &lit("Isolated" as *const u8, 8))
-             && member_is_bool(split, &lit("invert" as *const u8, 6), false);
+             && member_is_text(split, &lit("type", 4), &lit("Split", 5))
+             && member_is_text(split, &lit("behavior", 8), &lit("Isolated", 8))
+             && member_is_bool(split, &lit("invert", 6), false);
     }
     _ => { return false; }
   }
@@ -310,9 +309,9 @@ fn check_split(v : &Value) -> bool {
 fn check_byte_level(v : &Value) -> bool {
   match v {
     Value::Object(level) => {
-      return member_is_text(level, &lit("type" as *const u8, 4), &lit("ByteLevel" as *const u8, 9))
-             && member_is_bool(level, &lit("add_prefix_space" as *const u8, 16), false)
-             && member_is_bool(level, &lit("use_regex" as *const u8, 9), false);
+      return member_is_text(level, &lit("type", 4), &lit("ByteLevel", 9))
+             && member_is_bool(level, &lit("add_prefix_space", 16), false)
+             && member_is_bool(level, &lit("use_regex", 9), false);
     }
     _ => { return false; }
   }
@@ -328,8 +327,8 @@ fn check_parts(v : &Value) -> bool {
 fn check_pre_tokenizer(v : &Value) -> bool {
   match v {
     Value::Object(members) => {
-      let at = find(members, &lit("pretokenizers" as *const u8, 13));
-      return at >= 0 && member_is_text(members, &lit("type" as *const u8, 4), &lit("Sequence" as *const u8, 8))
+      let at = find(members, &lit("pretokenizers", 13));
+      return at >= 0 && member_is_text(members, &lit("type", 4), &lit("Sequence", 8))
              && check_parts(&members[at].value);
     }
     _ => { return false; }
@@ -338,20 +337,20 @@ fn check_pre_tokenizer(v : &Value) -> bool {
 
 // The model must be byte-level BPE with GLM's settings.
 fn check_model(model : &Vec<Member>) -> bool {
-  return member_is_text(model, &lit("type" as *const u8, 4), &lit("BPE" as *const u8, 3))
-         && member_is_bool(model, &lit("ignore_merges" as *const u8, 13), true)
-         && member_is_bool(model, &lit("byte_fallback" as *const u8, 13), false)
-         && null_or_missing(model, &lit("dropout" as *const u8, 7))
-         && null_or_missing(model, &lit("continuing_subword_prefix" as *const u8, 25))
-         && null_or_missing(model, &lit("end_of_word_suffix" as *const u8, 18));
+  return member_is_text(model, &lit("type", 4), &lit("BPE", 3))
+         && member_is_bool(model, &lit("ignore_merges", 13), true)
+         && member_is_bool(model, &lit("byte_fallback", 13), false)
+         && null_or_missing(model, &lit("dropout", 7))
+         && null_or_missing(model, &lit("continuing_subword_prefix", 25))
+         && null_or_missing(model, &lit("end_of_word_suffix", 18));
 }
 
 // An added token that is matched as it is written: not stripped, not a single word, not normalized.
 fn check_added(token : &Vec<Member>) -> bool {
-  return member_is_bool(token, &lit("single_word" as *const u8, 11), false)
-         && member_is_bool(token, &lit("lstrip" as *const u8, 6), false)
-         && member_is_bool(token, &lit("rstrip" as *const u8, 6), false)
-         && member_is_bool(token, &lit("normalized" as *const u8, 10), false);
+  return member_is_bool(token, &lit("single_word", 11), false)
+         && member_is_bool(token, &lit("lstrip", 6), false)
+         && member_is_bool(token, &lit("rstrip", 6), false)
+         && member_is_bool(token, &lit("normalized", 10), false);
 }
 
 fn add_vocabulary(t : &mut Tokenizer, v : &Value, input : &Vec<u8>, back : &Vec<i32>) -> bool {
@@ -486,9 +485,9 @@ fn add_content(t : &mut Tokenizer, v : &Value, id : i32, special : bool) -> bool
 fn add_token(t : &mut Tokenizer, v : &Value, input : &Vec<u8>) -> bool {
   match v {
     Value::Object(token) => {
-      let c = find(token, &lit("content" as *const u8, 7));
-      let at = find(token, &lit("id" as *const u8, 2));
-      let special = lit("special" as *const u8, 7);
+      let c = find(token, &lit("content", 7));
+      let at = find(token, &lit("id", 2));
+      let special = lit("special", 7);
       return c >= 0 && at >= 0 && check_added(token) && member_is_a_bool(token, &special)
              && add_content(t, &token[c].value, small_int(&token[at].value, input), member_is_bool(token, &special, true));
     }
@@ -522,49 +521,49 @@ fn from_model(top : &Vec<Member>, v : &Value, input : &Vec<u8>) -> Result<Tokeni
   match v {
     Value::Object(model) => {
       if !check_model(model) {
-        return fail(lit("the model is not byte-level BPE with ignore_merges" as *const u8, 50));
+        return fail(lit("the model is not byte-level BPE with ignore_merges", 50));
       }
       let back = byte_of_char();
       let mut t = empty();
       for _b in 0..256 {
         t.byte_ids.push(-1);
       }
-      let vocab = find(model, &lit("vocab" as *const u8, 5));
+      let vocab = find(model, &lit("vocab", 5));
       if vocab < 0 || !add_vocabulary(&mut t, &model[vocab].value, input, &back) {
-        return fail(lit("the vocab is not byte-level tokens with ids 0..n" as *const u8, 48));
+        return fail(lit("the vocab is not byte-level tokens with ids 0..n", 48));
       }
-      let merges = find(model, &lit("merges" as *const u8, 6));
+      let merges = find(model, &lit("merges", 6));
       if merges < 0 || !add_merges(&mut t, &model[merges].value, &back) {
-        return fail(lit("a merge is not two tokens whose join is a token" as *const u8, 47));
+        return fail(lit("a merge is not two tokens whose join is a token", 47));
       }
-      let added = find(top, &lit("added_tokens" as *const u8, 12));
+      let added = find(top, &lit("added_tokens", 12));
       if added < 0 || !add_added(&mut t, &top[added].value, input) {
-        return fail(lit("an added token is not one that GLM's tokenizer has" as *const u8, 50));
+        return fail(lit("an added token is not one that GLM's tokenizer has", 50));
       }
       t.loaded = true;
       return Result<Tokenizer, Vec<u8>>::Ok(t);
     }
-    _ => { return fail(lit("no model" as *const u8, 8)); }
+    _ => { return fail(lit("no model", 8)); }
   }
 }
 
 fn from_root(v : &Value, input : &Vec<u8>) -> Result<Tokenizer, Vec<u8>> {
   match v {
     Value::Object(top) => {
-      if !null_or_missing(top, &lit("normalizer" as *const u8, 10)) {
-        return fail(lit("has a normalizer" as *const u8, 16));
+      if !null_or_missing(top, &lit("normalizer", 10)) {
+        return fail(lit("has a normalizer", 16));
       }
-      let pre = find(top, &lit("pre_tokenizer" as *const u8, 13));
+      let pre = find(top, &lit("pre_tokenizer", 13));
       if pre < 0 || !check_pre_tokenizer(&top[pre].value) {
-        return fail(lit("the pre_tokenizer is not GLM's" as *const u8, 30));
+        return fail(lit("the pre_tokenizer is not GLM's", 30));
       }
-      let m = find(top, &lit("model" as *const u8, 5));
+      let m = find(top, &lit("model", 5));
       if m < 0 {
-        return fail(lit("no model" as *const u8, 8));
+        return fail(lit("no model", 8));
       }
       return from_model(top, &top[m].value, input);
     }
-    _ => { return fail(lit("not an object" as *const u8, 13)); }
+    _ => { return fail(lit("not an object", 13)); }
   }
 }
 
@@ -572,7 +571,7 @@ fn from_root(v : &Value, input : &Vec<u8>) -> Result<Tokenizer, Vec<u8>> {
 pub fn load(input : &Vec<u8>) -> Result<Tokenizer, Vec<u8>> {
   match parse(input) {
     Result<Value, JsonError>::Ok(root) => { return from_root(&root, input); }
-    Result<Value, JsonError>::Err(_e) => { return fail(lit("not JSON" as *const u8, 8)); }
+    Result<Value, JsonError>::Err(_e) => { return fail(lit("not JSON", 8)); }
   }
 }
 

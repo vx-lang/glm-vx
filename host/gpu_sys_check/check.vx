@@ -54,7 +54,7 @@ fn direct(stream : &Stream, scale_out : &mut DeviceMemory, x : &mut DeviceMemory
 
 
 fn usage() -> i32 {
-  say("usage: gpu_sys_check direct DIR FP8_MATVEC_CVT_TILES_PTX [ORDINAL] | lifetimes SCALE_PTX | mixed-view | fp8-gemm DIR FP8_GEMM_DIR | peer | bf16-matmul DIR" as *const u8, 154);
+  say("usage: gpu_sys_check direct DIR FP8_MATVEC_CVT_TILES_PTX [ORDINAL] | lifetimes SCALE_PTX | mixed-view | fp8-gemm DIR FP8_GEMM_DIR | peer | bf16-matmul DIR", 154);
   return 2;
 }
 
@@ -73,28 +73,28 @@ pub fn run(files : &Files, network : &Network, args : &Vec<String>) -> i32 {
   }
   let mode = args[1].to_bytes();
   let mut result = Result<i32, i32>::Err(-1);
-  if same(&mode, &text("direct" as *const u8, 6)) && args.len() == 4 {
+  if same(&mode, &text("direct", 6)) && args.len() == 4 {
     result = direct_check(files, &args[2], &args[3], 0);
   }
-  if same(&mode, &text("direct" as *const u8, 6)) && args.len() == 5 {
+  if same(&mode, &text("direct", 6)) && args.len() == 5 {
     let ordinal = ordinal_of(&args[4]);
     if ordinal >= 0 {
       result = direct_check(files, &args[2], &args[3], ordinal);
     }
   }
-  if same(&mode, &text("lifetimes" as *const u8, 9)) && args.len() == 3 {
+  if same(&mode, &text("lifetimes", 9)) && args.len() == 3 {
     result = lifetimes_check(files, &args[2]);
   }
-  if same(&mode, &text("mixed-view" as *const u8, 10)) && args.len() == 2 {
+  if same(&mode, &text("mixed-view", 10)) && args.len() == 2 {
     result = mixed_view_check();
   }
-  if same(&mode, &text("fp8-gemm" as *const u8, 8)) && args.len() == 4 {
+  if same(&mode, &text("fp8-gemm", 8)) && args.len() == 4 {
     result = fp8_gemm_check(files, &args[2], &args[3]);
   }
-  if same(&mode, &text("peer" as *const u8, 4)) && args.len() == 2 {
+  if same(&mode, &text("peer", 4)) && args.len() == 2 {
     result = peer_check(files, network);
   }
-  if same(&mode, &text("bf16-matmul" as *const u8, 11)) && args.len() == 3 {
+  if same(&mode, &text("bf16-matmul", 11)) && args.len() == 3 {
     result = bf16_matmul_check(files, &args[2]);
   }
   match result {
@@ -168,26 +168,26 @@ fn direct_run(files : &Files, dir : &String, ptx_path : &String, ordinal : i32) 
   };
 
   // Inputs.
-  let mut x = match upload_file(&gpu, files, &file_in(dir, "scale_x.bin" as *const u8, 11)) {
+  let mut x = match upload_file(&gpu, files, &file_in(dir, "scale_x.bin", 11)) {
     Result<DeviceMemory, i32>::Ok(m) => { m }
     Result<DeviceMemory, i32>::Err(code) => { return code; }
   };
-  let mut weight = match upload_file(&gpu, files, &file_in(dir, "cvt_weight.bin" as *const u8, 14)) {
+  let mut weight = match upload_file(&gpu, files, &file_in(dir, "cvt_weight.bin", 14)) {
     Result<DeviceMemory, i32>::Ok(m) => { m }
     Result<DeviceMemory, i32>::Err(code) => { return code; }
   };
-  let mut scales = match upload_file(&gpu, files, &file_in(dir, "cvt_scales.bin" as *const u8, 14)) {
+  let mut scales = match upload_file(&gpu, files, &file_in(dir, "cvt_scales.bin", 14)) {
     Result<DeviceMemory, i32>::Ok(m) => { m }
     Result<DeviceMemory, i32>::Err(code) => { return code; }
   };
-  let mut cx = match upload_file(&gpu, files, &file_in(dir, "cvt_x.bin" as *const u8, 9)) {
+  let mut cx = match upload_file(&gpu, files, &file_in(dir, "cvt_x.bin", 9)) {
     Result<DeviceMemory, i32>::Ok(m) => { m }
     Result<DeviceMemory, i32>::Err(code) => { return code; }
   };
   let n = (x.bytes() / 4u64) as i32;
   let cols = (cx.bytes() / 4u64) as i32;
   if cols <= 0 || weight.bytes() % (cols as u64) != 0u64 {
-    say("cvt_weight.bin is not rows x cols codes" as *const u8, 39);
+    say("cvt_weight.bin is not rows x cols codes", 39);
     return 2;
   }
   let rows = (weight.bytes() / (cols as u64)) as i32;
@@ -301,15 +301,15 @@ fn direct_run(files : &Files, dir : &String, ptx_path : &String, ordinal : i32) 
   }
 
   let mut bad = 0;
-  bad = bad + save(files, dir, "vx_scale_direct.bin" as *const u8, 19, &scale_out);
-  bad = bad + save(files, dir, "vx_cvt_direct.bin" as *const u8, 17, &cvt_direct);
-  bad = bad + save(files, dir, "vx_cvt_ptx.bin" as *const u8, 14, &cvt_ptx);
-  bad = bad + save(files, dir, "vx_scale_graph.bin" as *const u8, 18, &scale_graph);
-  bad = bad + save(files, dir, "vx_cvt_direct_graph.bin" as *const u8, 23, &cvt_direct_graph);
-  bad = bad + save(files, dir, "vx_cvt_ptx_graph.bin" as *const u8, 20, &cvt_ptx_graph);
+  bad = bad + save(files, dir, "vx_scale_direct.bin", 19, &scale_out);
+  bad = bad + save(files, dir, "vx_cvt_direct.bin", 17, &cvt_direct);
+  bad = bad + save(files, dir, "vx_cvt_ptx.bin", 14, &cvt_ptx);
+  bad = bad + save(files, dir, "vx_scale_graph.bin", 18, &scale_graph);
+  bad = bad + save(files, dir, "vx_cvt_direct_graph.bin", 23, &cvt_direct_graph);
+  bad = bad + save(files, dir, "vx_cvt_ptx_graph.bin", 20, &cvt_ptx_graph);
   if bad != 0 {
     return 1;
   }
-  say("gpu_sys_check: done" as *const u8, 19);
+  say("gpu_sys_check: done", 19);
   return 0;
 }

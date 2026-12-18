@@ -61,7 +61,7 @@ fn next_state(state : u64, token : i64, position : i64) -> u64 {
   return mix64(state + ((token as u64) + 1u64) * golden() + (position as u64 + 1u64));
 }
 
-fn fail<T>(p : *const u8, n : i32) -> Result<T, Vec<u8>>
+fn fail<T>(p : *const i8, n : i32) -> Result<T, Vec<u8>>
 requires valid(p, n)
 requires initialized(p, n)
 {
@@ -113,7 +113,7 @@ impl HashModel {
 
   pub fn rewind(self : &mut HashModel, position : i64) -> Result<i32, Vec<u8>> {
     if position < 0i64 || position > self.position {
-      return fail<i32>("cannot rewind past the position" as *const u8, 31);
+      return fail<i32>("cannot rewind past the position", 31);
     }
     self.position = position;
     self.device_position = -1i64;
@@ -123,16 +123,16 @@ impl HashModel {
   /// A greedy step from `token`, or from the token the last step chose (-1); a ticket for token_of.
   pub fn step(self : &mut HashModel, token : i32) -> Result<i64, Vec<u8>> {
     if self.position >= self.cap {
-      return fail<i64>("the sequence exceeds max_tokens" as *const u8, 31);
+      return fail<i64>("the sequence exceeds max_tokens", 31);
     }
     let mut input = token;
     if token < 0 {
       if self.device_position != self.position {
-        return fail<i64>("a step without a token must follow a step" as *const u8, 41);
+        return fail<i64>("a step without a token must follow a step", 41);
       }
       input = self.chosen;
     } else if token as i64 >= self.vocab {
-      return fail<i64>("a token past the vocabulary" as *const u8, 27);
+      return fail<i64>("a token past the vocabulary", 27);
     }
     self.feed(input);
     self.chosen = self.argmax();
@@ -145,7 +145,7 @@ impl HashModel {
 
   pub fn token_of(self : &HashModel, number : i64) -> Result<i32, Vec<u8>> {
     if number < self.tickets - 4i64 || number >= self.tickets {
-      return fail<i32>("a ticket that is no longer held" as *const u8, 31);
+      return fail<i32>("a ticket that is no longer held", 31);
     }
     return Result<i32, Vec<u8>>::Ok(self.slots[(number % 4i64) as i32]);
   }
@@ -153,11 +153,11 @@ impl HashModel {
   /// Feed `tokens` with no logits (a prefill chunk).
   pub fn prefill(self : &mut HashModel, tokens : &Vec<i32>) -> Result<i32, Vec<u8>> {
     if self.position + tokens.len() as i64 > self.cap {
-      return fail<i32>("the sequence exceeds max_tokens" as *const u8, 31);
+      return fail<i32>("the sequence exceeds max_tokens", 31);
     }
     for i in 0..tokens.len() {
       if tokens[i] < 0 || tokens[i] as i64 >= self.vocab {
-        return fail<i32>("a token past the vocabulary" as *const u8, 27);
+        return fail<i32>("a token past the vocabulary", 27);
       }
       self.feed(tokens[i]);
     }
@@ -169,17 +169,17 @@ impl HashModel {
   pub fn speculate(self : &mut HashModel, token : i32, budget : i64) -> Result<Vec<i64>, Vec<u8>> {
     let start = self.position;
     if budget < 1i64 || self.drafts < 1i64 {
-      return fail<Vec<i64>>("a speculative step needs --mtp and a budget" as *const u8, 43);
+      return fail<Vec<i64>>("a speculative step needs --mtp and a budget", 43);
     }
     if token < 0 || token as i64 >= self.vocab {
-      return fail<Vec<i64>>("a token past the vocabulary" as *const u8, 27);
+      return fail<Vec<i64>>("a token past the vocabulary", 27);
     }
     let mut k = if self.drafts < budget - 1i64 { self.drafts } else { budget - 1i64 };
     if start == 1i64 {
       k = 0i64;
     }
     if start + k + 1i64 > self.cap {
-      return fail<Vec<i64>>("the sequence exceeds max_tokens" as *const u8, 31);
+      return fail<Vec<i64>>("the sequence exceeds max_tokens", 31);
     }
     let mut drafts = Vec<i64>::new();
     let mut state = next_state(self.h[start as i32], token as i64, start);
@@ -272,13 +272,13 @@ impl HashSlots {
   /// must be where the slot's sequence is.
   pub fn seek(self : &mut HashSlots, slot : i64, position : i64) -> Result<i32, Vec<u8>> {
     if slot < 0i64 || slot >= self.models.len() as i64 {
-      return fail<i32>("a slot out of range" as *const u8, 19);
+      return fail<i32>("a slot out of range", 19);
     }
     self.slot = slot;
     if position == 0i64 {
       self.models[slot as i32].reset();
     } else if position != self.models[slot as i32].position() {
-      return fail<i32>("a slot's sequence is not at that position" as *const u8, 41);
+      return fail<i32>("a slot's sequence is not at that position", 41);
     }
     return Result<i32, Vec<u8>>::Ok(0);
   }
@@ -293,17 +293,17 @@ impl HashSlots {
     for i in 0..slots.len() {
       let s = slots[i];
       if s < 0i64 || s >= self.models.len() as i64 {
-        return fail<(Vec<i64>, Vec<Vec<f32>>)>("a slot out of range" as *const u8, 19);
+        return fail<(Vec<i64>, Vec<Vec<f32>>)>("a slot out of range", 19);
       }
       for j in 0..i {
         if slots[j] == s {
-          return fail<(Vec<i64>, Vec<Vec<f32>>)>("a batched step with a slot twice" as *const u8, 32);
+          return fail<(Vec<i64>, Vec<Vec<f32>>)>("a batched step with a slot twice", 32);
         }
       }
       if positions[i] == 0i64 {
         self.models[s as i32].reset();
       } else if positions[i] != self.models[s as i32].position() {
-        return fail<(Vec<i64>, Vec<Vec<f32>>)>("a slot's sequence is not at that position" as *const u8, 41);
+        return fail<(Vec<i64>, Vec<Vec<f32>>)>("a slot's sequence is not at that position", 41);
       }
       let ticket = self.models[s as i32].step(tokens[i] as i32)?;
       let t = self.models[s as i32].token_of(ticket)?;
